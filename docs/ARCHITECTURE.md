@@ -17,19 +17,25 @@ KARMAN — личный органайзер «всё своё при себе»
 (значение приезжает при деплое из repo-var `DEPLOY_APP_PORT`), туда же смотрит `proxy_pass`
 в конфиге nginx.
 
+**Линза проекта** (карта модулей и связей, где живёт знание проекта, как принимается новое
+задание) — `docs/PROJECT_LENS.md`. Роли и порядок работы — `docs/EXPERT_COUNCIL.md`.
+
 ## Слои
 
-- `app/` — маршруты App Router.
-  - `(auth)/login` — страница входа (вне гарда).
-  - `(app)/*` — защищённые страницы (дашборд, кредиты, банки, документы). Гард в `(app)/layout.tsx`.
-  - `api/auth/{login,logout}`, `api/health` — Route Handlers (Node runtime).
+- `app/` — маршруты App Router: `(auth)/login` (вне гарда), `(app)/*` (защищённые страницы,
+  гард в `app/(app)/layout.tsx`), `api/*` (Route Handlers, Node runtime).
 - `proxy.ts` — Edge-гард (Next 16 «proxy», ранее middleware): дешёвая проверка JWT, редиректы.
 - `lib/db/` — `schema.ts` (Drizzle, отражает существующие таблицы), `client.ts` (пул pg).
 - `lib/auth/` — `password.ts` (Django pbkdf2), `jwt.ts` (jose, Edge-safe), `session.ts` (cookie),
   `current-user.ts` (`getCurrentUser` + БД, обёрнут в `cache()`), `rbac.ts` (`ownership`).
 - `lib/services/` — доступ к данным на **чтение** (вызывается из RSC).
 - `lib/actions/` — **мутации** (Server Actions): auth → validate (Zod) → service → `revalidatePath`.
-- `lib/validation/` — Zod-схемы. `lib/schedule`/`money`/`dates` — чистая бизнес-логика.
+- `lib/validation/` — Zod-схемы. Чистая бизнес-логика — `lib/services/schedule.ts`,
+  `lib/money.ts`, `lib/dates.ts`.
+
+**Карта модулей и разделов живёт в `docs/PROJECT_LENS.md`** — в одном экземпляре. Этот файл
+описывает решения и потоки; что из чего собрано и как устроен приём задания — линза и
+реестр экспертов (`docs/EXPERT_COUNCIL.md`).
 
 ## Поток данных
 
