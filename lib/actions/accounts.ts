@@ -13,14 +13,10 @@ import {
   correctActivationIndex,
   createAccount,
   createProject,
-  dailyUsage,
   deleteAccount,
   deleteProject,
   importAccounts,
   listAccounts,
-  listProjects,
-  projectUsage,
-  projectUsageByDay,
   updateAccount,
 } from '@/lib/services/accounts';
 import { parseAccountImport } from '@/lib/accounts/import';
@@ -141,28 +137,6 @@ export async function nextAccountAction(): Promise<
     };
   }
   return { ok: true, data: null };
-}
-
-export async function listAccountsAction(): Promise<
-  ActionResult<{
-    accounts: Awaited<ReturnType<typeof listAccounts>>;
-    projects: Awaited<ReturnType<typeof listProjects>>;
-    usage: Awaited<ReturnType<typeof projectUsage>>;
-    usageByDay: Awaited<ReturnType<typeof projectUsageByDay>>;
-    daily: Awaited<ReturnType<typeof dailyUsage>>;
-  }>
-> {
-  const user = await currentUserOrNull();
-  if (!user) return { ok: false, error: 'Требуется авторизация' };
-  if (!user.isSuperuser) return { ok: false, error: 'Раздел доступен только владельцу' };
-  const [accounts, projects, usage, usageByDay, daily] = await Promise.all([
-    listAccounts(user),
-    listProjects(user),
-    projectUsage(user),
-    projectUsageByDay(user),
-    dailyUsage(user),
-  ]);
-  return { ok: true, data: { accounts, projects, usage, usageByDay, daily } };
 }
 
 export async function createAccountAction(values: unknown): Promise<ActionResult<{ id: number }>> {

@@ -91,6 +91,22 @@ export async function dispatchDueReminders(): Promise<DispatchResult> {
       const fireSlot = row.nextFireAt!;
 
       // Claim слота — защита от двойной отправки.
+      //
+      // Слот, который остался 'pending' (Telegram ответил 429 — сообщение НЕ
+      // доставлено), забираем СНОВА. Раньше claim был `ON CONFLICT DO NOTHING`,
+      // и такой слот НАВСЕГДА оставался в журнале: следующий тик получал пусто,
+      // слот не отправлялся больше НИКОГДА, а расписание не сдвигалось (advance()
+      // в ветке 429 не зовётся) — и оставалось в due-сканировании навсегда.
+      //
+      // Условие обновления — только 'pending' (сообщение не доставлено, можно
+      // повторить). Уже отправленные и заведённые слоты (sent/failed/skipped) не
+      // трогаем: для них условие не выполняется, строка не возвращается, и защита
+      // от двойной отправки остаётся прежней.
+      //
+      // Побочный край, честно: если процесс умрёт между «Telegram принял» и
+      // записью 'sent', слот тоже останется 'pending' и уйдёт повторно — владелец
+      // получит напоминание дважды. Окно там — миллисекунды, и это лучше, чем
+      // прежнее «сообщение потеряно навсегда, расписание застряло».
       const claim = await db
         .insert(reminderDelivery)
         .values({
@@ -99,7 +115,11 @@ export async function dispatchDueReminders(): Promise<DispatchResult> {
           fireSlot,
           status: 'pending',
         })
-        .onConflictDoNothing({ target: [reminderDelivery.reminderId, reminderDelivery.fireSlot] })
+        .onConflictDoUpdate({
+          target: [reminderDelivery.reminderId, reminderDelivery.fireSlot],
+          set: { status: 'pending' },
+          setWhere: sql`${reminderDelivery.status} = 'pending'`,
+        })
         .returning({ id: reminderDelivery.id });
 
       if (claim.length === 0) {

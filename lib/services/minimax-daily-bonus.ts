@@ -11,6 +11,7 @@ import {
 } from '@/lib/minimax/claim';
 import { liveAccessToken } from './account-tokens';
 import { PACE_WINDOW_DAYS } from '@/lib/accounts/weekly';
+import { formatShortDate } from '@/lib/format';
 
 /**
  * Ежесуточный забор бонусов MiniMax + забор в момент выдачи.
@@ -445,33 +446,6 @@ export async function claimForIssue(params: {
 }
 
 /**
- * Очки аккаунта на сегодня из леджера — реальные, а не прогноз модели.
- *
- * null — строки нет (аккаунт сегодня не забирали) или неизвестно.
- */
-export async function bonusPointsForAccount(
-  accountId: number,
-  date: string,
-): Promise<{ points: number; remaining: number | null; dayNo: number } | null> {
-  const [row] = await db
-    .select({
-      points: accountsDailyBonus.points,
-      remaining: accountsDailyBonus.remaining,
-      dayNo: accountsDailyBonus.dayNo,
-    })
-    .from(accountsDailyBonus)
-    .where(
-      and(
-        eq(accountsDailyBonus.accountId, accountId),
-        eq(accountsDailyBonus.usedOn, date),
-      ),
-    )
-    .limit(1);
-  if (!row) return null;
-  return row;
-}
-
-/**
  * Записать выдачу: кому отдали аккаунт и сколько очков он нёс.
  *
  * Пишется в ту же строку леджера, что и забор, — вся история аккаунта за сутки в
@@ -759,11 +733,6 @@ const DAY_MS = 24 * 3_600_000;
  */
 const CELL_POINTS_LIVE_DAYS = 30;
 
-/** '2026-11-20' → '20.11' (подпись для глаза). */
-function shortDay(date: string): string {
-  return `${date.slice(8, 10)}.${date.slice(5, 7)}`;
-}
-
 export async function operationalBonusStats(
   now: Date = new Date(),
 ): Promise<OperationalBonusStats> {
@@ -949,7 +918,7 @@ export async function operationalBonusStats(
     from: fromIso,
     to: toIso,
     date,
-    label: `${shortDay(date)} → ${shortDay(toDate)}`,
+    label: `${formatShortDate(date)} → ${formatShortDate(toDate)}`,
     collected: collected[0]?.n ?? 0,
     collectedPoints: collected[0]?.points ?? 0,
     consumerTaken: consumer[0]?.n ?? 0,

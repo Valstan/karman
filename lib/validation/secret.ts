@@ -289,4 +289,3 @@ export type PassportIdentityCreateInput = z.infer<typeof passportIdentityCreateS
 export type SecretBootstrapCreateInput = z.infer<typeof secretBootstrapCreateSchema>;
 export type SecretDeriveInput = z.infer<typeof secretDeriveSchema>;
 export type SecretDeriveRestoreInput = z.infer<typeof secretDeriveRestoreSchema>;
-export type SecretDerivationsQueryInput = z.infer<typeof secretDerivationsQuerySchema>;

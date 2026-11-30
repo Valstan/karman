@@ -103,6 +103,7 @@
 
 import { moscowLocalToUtcIso, utcToMoscowLocal } from '@/lib/reminders/time';
 import { panelClaimable, panelClaimed } from '@/lib/minimax/panel';
+import { shiftDate } from './stats';
 
 /**
  * Часы ночного сброса суточного лимита MiniMax (московское время).
@@ -121,18 +122,6 @@ import { panelClaimable, panelClaimed } from '@/lib/minimax/panel';
 export const DAILY_RESET_HOURS = [0, 3] as const;
 
 /**
- * Сдвиг московской даты 'YYYY-MM-DD' на N дней.
- */
-function shiftMoscowDate(date: string, days: number): string {
-  const ms = Date.UTC(
-    Number(date.slice(0, 4)),
-    Number(date.slice(5, 7)) - 1,
-    Number(date.slice(8, 10)) + days,
-  );
-  return new Date(ms).toISOString().slice(0, 10);
-}
-
-/**
  * Ближайший безопасный ночной сброс после момента `at` — UTC-инстант.
  *
  * Для каждого часа-кандидата ищем ближайший сброс строго после `at`, потом
@@ -147,7 +136,7 @@ export function dailyResetAfter(at: Date, hours: readonly number[] = DAILY_RESET
     // Ближайший сброс этого часа после `at`.
     let next = Number.POSITIVE_INFINITY;
     for (const dayOffset of [0, 1]) {
-      const day = shiftMoscowDate(localDate, dayOffset);
+      const day = shiftDate(localDate, dayOffset);
       const ms = new Date(moscowLocalToUtcIso(`${day}T${hh}:00`)).getTime();
       if (ms > at.getTime() && ms < next) next = ms;
     }
@@ -181,7 +170,7 @@ export function freeBefore(now: Date, hours: readonly number[] = DAILY_RESET_HOU
     const hh = String(hour).padStart(2, '0');
     let last = Number.NEGATIVE_INFINITY;
     for (const dayOffset of [0, -1]) {
-      const day = shiftMoscowDate(localDate, dayOffset);
+      const day = shiftDate(localDate, dayOffset);
       const ms = new Date(moscowLocalToUtcIso(`${day}T${hh}:00`)).getTime();
       if (ms <= now.getTime() && ms > last) last = ms;
     }
@@ -397,7 +386,7 @@ export function operationalDayStart(at: Date): Date {
   const local = utcToMoscowLocal(at);
   const day = local.slice(0, 10);
   const hour = Number(local.slice(11, 13));
-  const dayStart = hour >= OPERATIONAL_DAY_HOUR ? day : shiftMoscowDate(day, -1);
+  const dayStart = hour >= OPERATIONAL_DAY_HOUR ? day : shiftDate(day, -1);
   return new Date(
     moscowLocalToUtcIso(`${dayStart}T${String(OPERATIONAL_DAY_HOUR).padStart(2, '0')}:00`),
   );

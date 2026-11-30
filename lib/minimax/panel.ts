@@ -22,14 +22,10 @@
  * берут и серверные сервисы, и клиентские компоненты.
  */
 
-/** День не начался. */
-export const PANEL_STATUS_NOT_STARTED = 1;
 /** Очки можно забрать прямо сейчас. */
 export const PANEL_STATUS_CLAIMABLE = 2;
 /** Очки забраны. */
 export const PANEL_STATUS_CLAIMED = 3;
-/** Клетка недоступна. */
-export const PANEL_STATUS_UNAVAILABLE = 4;
 
 /** «Очки можно забрать прямо сейчас» — по статусу клетки. */
 export function panelClaimable(status: number | null | undefined): boolean {

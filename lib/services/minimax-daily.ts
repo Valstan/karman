@@ -4,7 +4,6 @@ import { OWNER_TIMEZONE } from '@/lib/minimax/panel';
 import { liveAccessToken } from '@/lib/services/account-tokens';
 import {
   PANEL_STATE_TTL_MS,
-  deletePanelState,
   isFreshPanelState,
   readPanelStates,
   writePanelState,
@@ -144,18 +143,6 @@ export async function dailyStates(
   for (const [accountId, state] of stored) out.set(accountId, toDailyState(state));
   return out;
 }
-
-/**
- * Забыть состояние аккаунта (мы только что отдали его — очки забраны).
- *
- * Забываем во всех поясах: очки сгорели у аккаунта, а не «в одном из суток».
- * Пока состояния нет, действует эвристика ночной границы — а она после
- * активации говорит «сожжён» (аккаунт только что активирован).
- */
-export async function forgetDailyState(accountId: number): Promise<void> {
-  await deletePanelState(accountId);
-}
-
 
 function toDailyState(state: {
   account_id: number;

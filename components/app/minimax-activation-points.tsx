@@ -2,7 +2,7 @@
 
 import { Check } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { WEEKLY_ACTIVATION_POINTS, pointsForIndex } from '@/lib/accounts/weekly';
+import { WEEKLY_ACTIVATION_POINTS } from '@/lib/accounts/weekly';
 
 /**
  * Ряд из СЕМИ кнопок — выбор номера активации в неделе (заказ владельца
@@ -77,9 +77,4 @@ export function MinimaxActivationPoints({
       </div>
     </div>
   );
-}
-
-/** Очки за номер — для подписи рядом с рядом кнопок. */
-export function activationPointsLabel(index: number): string {
-  return `${index}-я активация — ${pointsForIndex(index)} очков`;
 }

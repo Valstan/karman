@@ -61,6 +61,3 @@ export const promptPurgeSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'Дата в формате ГГГГ-ММ-ДД')
     .optional(),
 });
-
-export type PromptCreateInput = z.infer<typeof promptCreateSchema>;
-export type PromptPurgeInput = z.infer<typeof promptPurgeSchema>;

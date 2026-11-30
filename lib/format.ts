@@ -71,6 +71,17 @@ function toIso(value: string): string {
     .replace(/([+-]\d{2})$/, '$1:00');
 }
 
+/**
+ * 'YYYY-MM-DD' → 'DD.MM' — короткая подпись даты (заголовок диапазона).
+ *
+ * Единая реализация: подпись «20.11 → 21.11» была заведена дважды, своими
+ * копиями в двух сервисах «Минимакса» (бонусный обход и трафик), и правка
+ * одной из них молча расходилась со второй.
+ */
+export function formatShortDate(value: string): string {
+  return `${value.slice(8, 10)}.${value.slice(5, 7)}`;
+}
+
 export function formatPercent(value: string | number | null | undefined): string {
   if (value === null || value === undefined || value === '') {
     return '—';

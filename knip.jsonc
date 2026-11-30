@@ -24,6 +24,7 @@
   // Прод-воркер напоминаний: запускается systemd (`karman-reminders`), а не из
   // package.json — knip сам этот вход не видит.
   // `migration_guard.mjs` — тоже: его запускает шаг деплоя в
-  // `.github/workflows/deploy-prod.yml`, а knip воркфлоу не читает.
-  "entry": ["scripts/reminders-worker.mjs", "scripts/migration_guard.mjs"]
+  // `.github/workflows/deploy-prod.yml`; knip этот workflow читает сам, и явная
+  // запись тут была избыточной (knip ругался на «redundant entry pattern»).
+  "entry": ["scripts/reminders-worker.mjs"]
 }

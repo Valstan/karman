@@ -4,10 +4,8 @@ import {
   cancelTokenFlow,
   claimToken,
   startNextTokenFlow,
-  tokenProgress,
   type ClaimResult,
   type NextTokenFlow,
-  type TokenProgress,
 } from '@/lib/services/account-tokens';
 import { currentUserOrNull, revalidateAll, type ActionResult } from './_internal';
 
@@ -22,15 +20,6 @@ import { currentUserOrNull, revalidateAll, type ActionResult } from './_internal
  * Раздел только владельца (там токены агента): проверка — и в действиях, и на
  * странице; отказ — 404, как у раздела секретов.
  */
-
-/** Прогресс: сколько токенов добыто, сколько осталось, состояние по аккаунтам. */
-export async function tokenProgressAction(): Promise<ActionResult<TokenProgress>> {
-  const user = await currentUserOrNull();
-  if (!user) return { ok: false, error: 'Требуется авторизация' };
-  if (!user.isSuperuser) return { ok: false, error: 'Раздел доступен только владельцу' };
-  const progress = await tokenProgress(user);
-  return { ok: true, data: progress };
-}
 
 /**
  * «Следующий» — завести device-flow для аккаунта БЕЗ токена.
