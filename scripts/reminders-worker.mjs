@@ -217,6 +217,25 @@ function sweepDoneToday(dir = STATE_DIR) {
 }
 
 /**
+ * Начало суток забора: час DAILY_BONUS_HOUR_MSK московской даты, в UTC.
+ *
+ * ЕДИНОЕ место, где час забора превращается в момент: и «прошло ли время», и
+ * «сколько ждать до следующего» берут его отсюда.
+ *
+ * Раньше «прошло ли» было написано константой `02:00Z` (это 05:00 МСК), а
+ * «сколько ждать» — по DAILY_BONUS_HOUR_MSK: переменная окружения честно меняла
+ * таймер и молча игнорировалась проверкой. При часе ≠ 5 точный таймер срабатывал,
+ * а проверка отвечала «ещё рано» — и забор уезжал на разницу часов (промт
+ * КАРМАНА #381).
+ */
+function dailyBonusStartUtc(now = new Date(), hourMsk = DAILY_BONUS_HOUR_MSK) {
+  // Полночь московской даты в UTC плюс смещение часа забора от неё
+  // (МСК = UTC+3, перехода на летнее время нет).
+  const midnight = Date.parse(`${moscowDate(now)}T00:00:00.000Z`);
+  return midnight + (hourMsk - 3) * 60 * 60_000;
+}
+
+/**
  * Прошёл ли час забора (05:00) в ТЕКУЩИХ МОСКОВСКИХ сутках.
  *
  * Считаем по московской дате, а не по UTC: в 01:56 МСК это 22:56 предыдущих
@@ -225,19 +244,16 @@ function sweepDoneToday(dir = STATE_DIR) {
  * начались (они с 03:00 МСК), и мы забрали бы клетку не того дня. Живая находка
  * 19.11, 01:56 МСК.
  */
-function dailyBonusTimePassed(now = new Date()) {
-  // 05:00 МСК московской даты в UTC — это 02:00 UTC того же календарного дня.
-  const start = new Date(`${moscowDate(now)}T02:00:00.000Z`);
-  return now.getTime() >= start.getTime();
+function dailyBonusTimePassed(now = new Date(), hourMsk = DAILY_BONUS_HOUR_MSK) {
+  return now.getTime() >= dailyBonusStartUtc(now, hourMsk);
 }
 
 /** Сколько миллисекунд до следующего DAILY_BONUS_HOUR_MSK по Москве (UTC+3). */
-function msUntilDailyBonus(now = new Date()) {
-  const hourUtc = (DAILY_BONUS_HOUR_MSK - 3 + 24) % 24;
-  const target = new Date(now);
-  target.setUTCHours(hourUtc, 0, 0, 0);
-  if (target.getTime() <= now.getTime()) target.setUTCDate(target.getUTCDate() + 1);
-  return target.getTime() - now.getTime();
+function msUntilDailyBonus(now = new Date(), hourMsk = DAILY_BONUS_HOUR_MSK) {
+  const start = dailyBonusStartUtc(now, hourMsk);
+  // Следующие сутки — ровно через сутки: перехода на летнее время нет.
+  const target = start > now.getTime() ? start : start + 86_400_000;
+  return target - now.getTime();
 }
 
 async function startPollLoop() {
@@ -302,6 +318,7 @@ if (isEntryPoint) {
 // Чистые помощники расписания — под тест (scripts/reminders-worker.test.ts).
 export {
   DAILY_BONUS_CHECK_MS,
+  dailyBonusStartUtc,
   dailyBonusTimePassed,
   moscowDate,
   msUntilDailyBonus,
