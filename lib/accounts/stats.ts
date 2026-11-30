@@ -267,6 +267,24 @@ export function shiftDate(usedOn: string, days: number): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+/**
+ * Календарный номер даты — число суток от эпохи (московские даты без времени).
+ *
+ * Единственный счётчик дней в модуле: раньше он был заведён отдельно в
+ * `weekly.ts`, а сдвиг даты — ещё и своей копией в `rotation.ts`. Две реализации
+ * одного и того же счёта разъезжались молча; теперь обе считают отсюда.
+ */
+export function dayNumber(date: string): number {
+  const parts = date.split('-');
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = Number(parts[2]);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
+    throw new Error(`Некорректная московская дата: ${date}`);
+  }
+  return Date.UTC(year, month - 1, day) / 86_400_000;
+}
+
 function byDateDesc(a: DailyUsage, b: DailyUsage): number {
   if (a.usedOn === b.usedOn) return 0;
   return a.usedOn < b.usedOn ? 1 : -1;

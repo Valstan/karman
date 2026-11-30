@@ -79,3 +79,47 @@ Vite/Express-эпохи не найдено** — миграция на Next 16 
 
 5 удалений (1 dep + 4 символа), 1 спящая фича в backlog. После чистки `npm run deadcode`
 показывает ровно `listPayments` (намеренно) — чистый baseline для месячной дельты.
+
+---
+
+## Триаж 2026-11-30 (промт КАРМАНА #298) — 18 кандидатов
+
+Спящая фича `listPayments` закрыта: страница `/payments` достроена и подключила её
+(письмо brain от 28.06). Baseline «ровно `listPayments`» с тех пор протух — и к
+30.11 `npm run deadcode` показывал **18** кандидатов: 1 файл, 11 экспортов, 6 типов.
+
+Триаж по #028 — git-история символа: у каждого кандидата ровно ОДИН коммит — тот,
+что его завёл (`git log -S<символ> -- <файл-владелец>`). Значит, потребителя не
+было никогда: born-unused, а не «хвост рефактора». Спящих фич среди них нет —
+каждая запись либо читает данные, либо держит контракт, который уже есть в другом
+месте; ни одна не ждёт «подключения» (решение владельца — как с `listPayments`).
+
+### Удалено (born-unused, 0 ссылок, подтверждено git-историей)
+
+| Символ | Файл | Вердикт |
+|---|---|---|
+| `MinimaxAccountRow` (файл) | `components/app/minimax-account-row.tsx` | Компонент осиротел при перестройке страницы «Минимакса» (PR #361): строка аккаунта переехала в `minimax-panel.tsx`, а файл остался. Потребителей нет ни в коде, ни в тестах. |
+| `activationPointsLabel` | `components/app/minimax-activation-points.tsx` | Подпись «N-я активация — … очков» для места, которого нет: ряд кнопок подписывает себя сам. |
+| `accountOwnerId` | `lib/accounts/panel-state.ts` | Отдельный запрос за владельцем аккаунта; при обходе сотни аккаунтов владелец и так известен заранее (`syncDailyStates`). |
+| `deletePanelState` | `lib/accounts/panel-state.ts` | Забывание состояния панели — вызывал только `forgetDailyState`, а тот после удаления осиротел сам (цепь #028 приём 2). |
+| `tokenProgressAction` | `lib/actions/account-tokens.ts` | Server Action чтения прогресса: страница берёт прогресс серверно, действие никто не звал. |
+| `listAccountsAction` | `lib/actions/accounts.ts` | То же для списка аккаунтов и статистики: дублировало то, что страница уже читает серверно. |
+| `PANEL_STATUS_NOT_STARTED`, `PANEL_STATUS_UNAVAILABLE` | `lib/minimax/panel.ts` | Статусы 1 и 4 панели MiniMax в коде не сверяются никогда; протокол (все четыре статуса) описан прозой в шапке модуля. |
+| `hasToken` | `lib/services/account-tokens.ts` | Проверка «есть ли токен» — комментарий обещал «используется в ручках выдачи», но в ручках её нет: свою проверку там делает `liveAccessToken` (нет пары токенов → нет доступа). Комментарий устарел. |
+| `projectActivationCounts` | `lib/services/accounts.ts` | Счётчик активаций по проектам: его заменил `projectUsage` (тот же журнал, но со сведением синонимов в группы). |
+| `bonusPointsForAccount` | `lib/services/minimax-daily-bonus.ts` | Чтение очков аккаунта из леджера: обход читает те же строки своей выборкой. |
+| `forgetDailyState` | `lib/services/minimax-daily.ts` | Тонкая обёртка над `deletePanelState`; обёртка осиротела вместе с ней. |
+| `AccountActivationIndexInput`, `MinimaxObservationInput`, `MinimaxRenewInput` | `lib/validation/account.ts` | `z.infer`-алиасы без импортов: сами схемы живые, тип-контракты — нет. |
+| `PromptCreateInput`, `PromptPurgeInput` | `lib/validation/prompt.ts` | То же. |
+| `SecretDerivationsQueryInput` | `lib/validation/secret.ts` | То же — и ровно тот случай, о котором предупреждает комментарий в этом файле («нужен тип у новой схемы — допиши строку»). |
+
+### Попутно
+
+- **Избыточная запись входа в knip**: `scripts/migration_guard.mjs` knip и так находит
+  сам (по workflow деплоя) — запись убрана, конфиг приведён к тому, что он делает.
+- **`npm run deadcode` теперь показывает НОЛЬ кандидатов** — чистый baseline.
+
+### Итог
+
+18 удалений (1 файл + 11 экспортов + 6 типов), спящих фич нет, baseline — ноль.
+

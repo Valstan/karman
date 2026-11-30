@@ -9,6 +9,7 @@ import {
   secretsProject,
 } from '@/lib/db/schema';
 import { moscowToday, operationalDayStart } from '@/lib/accounts/rotation';
+import { formatShortDate } from '@/lib/format';
 import { CLAIM_RESULT_CLAIMED } from '@/lib/minimax/claim';
 import { parseIssueDetail, type TrafficIssue, type TrafficStats } from '@/lib/accounts/traffic';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
@@ -59,11 +60,6 @@ const DAY_MS = 24 * 3_600_000;
 
 /** Сколько выдач показываем в списке «последние 10». */
 const RECENT_LIMIT = 10;
-
-/** '2026-11-20' → '20.11' (подпись для глаза). */
-function shortDay(date: string): string {
-  return `${date.slice(8, 10)}.${date.slice(5, 7)}`;
-}
 
 /**
  * Метка времени Postgres ('2026-11-19 07:00:00+00') → ISO.
@@ -213,7 +209,7 @@ export async function trafficStats(
     .slice(0, RECENT_LIMIT);
 
   return {
-    label: `${shortDay(moscowToday(from))} → ${shortDay(moscowToday(to))}`,
+    label: `${formatShortDate(moscowToday(from))} → ${formatShortDate(moscowToday(to))}`,
     total: totalRows[0]?.n ?? 0,
     spent: handedIds.size + consumerIds.size + manualIds.size,
     handed: handedIds.size,

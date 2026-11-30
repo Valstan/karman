@@ -954,13 +954,3 @@ export async function tokenWindowData(
       row.verificationUriComplete ?? verificationLink(row.verificationUri, row.userCode),
   };
 }
-
-/** Проверка «есть ли у аккаунта токен» — используется в ручках выдачи. */
-export async function hasToken(accountId: number): Promise<boolean> {
-  const [row] = await db
-    .select({ id: accountToken.id })
-    .from(accountToken)
-    .where(eq(accountToken.accountId, accountId))
-    .limit(1);
-  return row !== undefined;
-}

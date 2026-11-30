@@ -90,7 +90,7 @@
  * Модуль чистый (без БД и без server-only) — юнит-тестируется.
  */
 
-import { shiftDate } from './stats';
+import { dayNumber, shiftDate } from './stats';
 
 /** Сколько активаций (чек-инов) аккаунт может сделать за одну неделю. */
 export const WEEKLY_ACTIVATION_LIMIT = 7;
@@ -381,18 +381,6 @@ function legacyDerivedIndex(sorted: WeeklyCheckIn[], row: WeeklyCheckIn): number
     (item) => item.date >= cycleStart && item.date <= cycleEnd && item.date <= row.date,
   ).length;
   return position;
-}
-
-/** Календарный номер даты — число суток от эпохи (московские даты без времени). */
-function dayNumber(date: string): number {
-  const parts = date.split('-');
-  const year = Number(parts[0]);
-  const month = Number(parts[1]);
-  const day = Number(parts[2]);
-  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
-    throw new Error(`Некорректная московская дата: ${date}`);
-  }
-  return Date.UTC(year, month - 1, day) / 86_400_000;
 }
 
 // --- Сводки по запасу больше нет (заказ владельца 21.11) ---------------------

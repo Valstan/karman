@@ -1,7 +1,7 @@
 import 'server-only';
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
-import { accountPanelState, accountsAccount } from '@/lib/db/schema';
+import { accountPanelState } from '@/lib/db/schema';
 import { PANEL_STATUS_CLAIMED } from '@/lib/minimax/panel';
 
 /**
@@ -182,29 +182,6 @@ export async function writePanelState(
 }
 
 /**
- * Забыть состояние панели аккаунта — очки только что сгорели (выдали аккаунт
- * или владелец активировал его сам).
- *
- * Смысл: панель ещё не знает, что очки забрали, а мы уже знаем. Оставить
- * «очки есть» — значит отдать аккаунт, у которого очков нет.
- *
- * Без пояса — забыть во всех поясах: очки сгорели для аккаунта, а не «в одном
- * из суток».
- */
-export async function deletePanelState(accountId: number, timezoneId?: string): Promise<void> {
-  await db
-    .delete(accountPanelState)
-    .where(
-      timezoneId
-        ? and(
-            eq(accountPanelState.accountId, accountId),
-            eq(accountPanelState.timezoneId, timezoneId),
-          )
-        : eq(accountPanelState.accountId, accountId),
-    );
-}
-
-/**
  * Пометить ответ панели «очки сожжены» — после того, как аккаунт отдан
  * потребителю или активирован владельцем.
  *
@@ -238,19 +215,4 @@ export async function markPanelStatesClaimed(
       updatedAt: stamp,
     })
     .where(eq(accountPanelState.accountId, accountId));
-}
-
-/**
- * Владелец аккаунта — нужен для записи состояния (в строке лежит `user_id`).
- *
- * Отдельный запрос, а не джойн: запись состояния идёт пачками при сверке, и
- * владелец там известен заранее (см. `syncDailyStates`).
- */
-export async function accountOwnerId(accountId: number): Promise<number | null> {
-  const [row] = await db
-    .select({ userId: accountsAccount.userId })
-    .from(accountsAccount)
-    .where(eq(accountsAccount.id, accountId))
-    .limit(1);
-  return row?.userId ?? null;
 }

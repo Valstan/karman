@@ -1139,25 +1139,3 @@ export async function importAccounts(
 
   return result;
 }
-
-/** Сколько активаций было у каждого проекта за всё время (для списка проектов). */
-export async function projectActivationCounts(
-  user: SessionUser,
-): Promise<Map<number, { activations: number; tokens: number }>> {
-  const rows = await db
-    .select({
-      projectId: accountsUsage.projectId,
-      tokens: accountsUsage.tokens,
-    })
-    .from(accountsUsage)
-    .where(ownership(user, accountsUsage.userId));
-  const map = new Map<number, { activations: number; tokens: number }>();
-  for (const row of rows) {
-    if (row.projectId === null) continue;
-    const current = map.get(row.projectId) ?? { activations: 0, tokens: 0 };
-    current.activations += 1;
-    current.tokens += row.tokens;
-    map.set(row.projectId, current);
-  }
-  return map;
-}

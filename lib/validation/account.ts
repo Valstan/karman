@@ -150,7 +150,4 @@ export type AccountActivateInput = z.infer<typeof accountActivateSchema> & {
    */
   source?: AccountUsageSource;
 };
-export type AccountActivationIndexInput = z.infer<typeof accountActivationIndexSchema>;
 export type ProjectCreateInput = z.infer<typeof projectCreateSchema>;
-export type MinimaxObservationInput = z.infer<typeof minimaxObservationSchema>;
-export type MinimaxRenewInput = z.infer<typeof minimaxRenewSchema>;
