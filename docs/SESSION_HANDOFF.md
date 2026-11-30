@@ -152,11 +152,11 @@
   систему целиком) и `docs/notes/2026-11-30-council-rehearsal.md` (обкатка совета на
   мелком/крупном/спорном).
 - **Связанные коммиты сессии:**
-  - система мозга проекта (промт КАРМАНА #194) — ветка `docs/karman-brain-system`: линза
-    `docs/PROJECT_LENS.md`, реестр `docs/EXPERT_COUNCIL.md`, гейт
-    `lib/project/lens-sync.test.ts`, раздел в `AGENTS.md`, два разбора в `docs/notes/`,
-    указатели в `docs/ARCHITECTURE.md` и `.claude/commands/start.md`, строка описи в
-    `docs/gates.md` (номер PR — в этом файле ниже по merge);
+  - система мозга проекта (промт КАРМАНА #194) — **PR #410**, ветка
+    `docs/karman-brain-system`: линза `docs/PROJECT_LENS.md`, реестр
+    `docs/EXPERT_COUNCIL.md`, гейт `lib/project/lens-sync.test.ts`, раздел в `AGENTS.md`,
+    два разбора в `docs/notes/`, указатели в `docs/ARCHITECTURE.md` и
+    `.claude/commands/start.md`, строка описи в `docs/gates.md`;
   - `7923d12` (#405) — пара «начитка + план» одним промтом: правило в сервисе, миграция
     0037 (`prompt_part`), контракт `part_of`/`merged`/`part_id`, потолок тела 40 000, письмо
     brain'у, правка PENDING (в проде с 25.11, миграция применена, деплой зелёный);
