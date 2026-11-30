@@ -35,7 +35,8 @@
  * владельцу; пока она показана отдельно и не прячется.
  */
 
-import { isSpent, isUnavailable } from './rotation';
+import { isSpent } from './rotation';
+import { availableIds } from './pool';
 import type { PoolLine } from './pool-stats';
 import { plural } from './pool-stats';
 
@@ -182,9 +183,11 @@ export type IssuableCounts = {
 /**
  * Сколько аккаунтов можно выдать сейчас.
  *
- * `ready` считается по тем же правилам, что и кнопка выдачи (`availableCount` в
- * `lib/accounts/pool.ts`): занятые сессией и с исчерпанной неделей в счёт не
- * идут, как и аккаунты без добытой пары токенов — отдавать их нечего.
+ * `ready` считается по тем же правилам, что и кнопка выдачи — берём ГОТОВОЕ
+ * множество из `availableIds` (`lib/accounts/pool.ts`): правило одно на весь
+ * проект, иначе блок «Текучка» и кнопка показывали бы разные числа об одном и
+ * том же пуле (промт КАРМАНА #381). Занятые сессией и с исчерпанной неделей в
+ * счёт не идут, как и аккаунты без добытой пары токенов — отдавать их нечего.
  *
  * `withPoints` — подмножество: из готовых те, у кого очки ещё целы (панель или
  * леджер). Аккаунт может быть свободен, а его очки уже сожжены потребителем —
@@ -195,18 +198,15 @@ export function issuableCounts(
   now: Date = new Date(),
   tokenReadyIds?: ReadonlySet<number> | number[],
 ): IssuableCounts {
-  const ready = tokenReadyIds ? new Set(tokenReadyIds) : null;
-  let count = 0;
+  const readyIds = availableIds(accounts, now, tokenReadyIds);
   let withPoints = 0;
   for (const account of accounts) {
+    if (!readyIds.has(account.id)) continue;
     // Очки при выборе НЕ проверяются (заказ владельца 20.11): их проверяет
-    // забор `signin/claim` в момент выдачи. Структурные отсечки остаются.
-    if (isUnavailable(account, now, { pointsMatter: false })) continue;
-    if (ready && !ready.has(account.id)) continue;
-    count += 1;
+    // забор `signin/claim` в момент выдачи. Структурные отсечки — в готовых.
     if (!isSpent(account, now)) withPoints += 1;
   }
-  return { ready: count, withPoints };
+  return { ready: readyIds.size, withPoints };
 }
 
 /** Число с неразрывными пробелами — так владелец привык читать очки. */

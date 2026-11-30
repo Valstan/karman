@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { availableCount } from '@/lib/accounts/pool';
 import {
   issuableCounts,
   parseIssueDetail,
@@ -114,6 +115,28 @@ describe('сколько аккаунтов можно выдать', () => {
     );
     expect(counts.ready).toBe(2);
     expect(counts.withPoints).toBe(1);
+  });
+
+  it('«готовы» — то же число, что у кнопки выдачи (одно правило, одно место)', () => {
+    // Правило «готов к выдаче» живёт в `availableIds` (`lib/accounts/pool.ts`).
+    // Блок «Текучка» и кнопка выдачи на странице «Минимакса» считают его рядом
+    // (components/app/minimax-panel.tsx) — и раньше считали каждый по-своему.
+    // Теперь числа обязаны совпадать на любом наборе, а не совпасть случайно
+    // (промт КАРМАНА #381).
+    const accounts = [
+      { id: 1, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
+      // Клетку забрал потребитель — очки сгорели у него.
+      { id: 2, usedAt: null, bonusOurs: false },
+      // Неделя исчерпана.
+      { id: 3, usedAt: null, weekExhausted: true, bonusOurs: true },
+      // Занят сессией.
+      { id: 4, usedAt: '2026-11-23T09:00:00.000Z', bonusOurs: true },
+    ];
+    for (const tokenReadyIds of [undefined, [1, 2], [1, 2, 3, 4]]) {
+      expect(issuableCounts(accounts, NOW, tokenReadyIds).ready).toBe(
+        availableCount(accounts, NOW, tokenReadyIds),
+      );
+    }
   });
 });
 

@@ -243,6 +243,45 @@ export function pickPoolAccount<T extends PoolRow>(
 }
 
 /**
+ * Аккаунт в том виде, которого достаточно, чтобы посчитать «готов к выдаче».
+ *
+ * Форма — ровно та, о которой думает `isUnavailable`, плюс `id` (по нему
+ * аккаунт опознаётся в списке готовых). Списка полей здесь намеренно нет:
+ * копия описания — это второе место, где правило может разойтись с оригиналом
+ * (промт КАРМАНА #381).
+ */
+export type AvailableAccount = { id: number } & Parameters<typeof isUnavailable>[0];
+
+/**
+ * id аккаунтов, готовых к выдаче прямо сейчас.
+ *
+ * Правило одно на весь проект: «готов» = не занят сессией, неделя не исчерпана,
+ * очки НЕ проверяются (их проверяет забор `signin/claim` в момент выдачи) и —
+ * если фильтр задан — есть добытая пара токенов (без неё отдавать нечего: вход
+ * в MiniMax делает владелец).
+ *
+ * Раньше это правило было написано дважды — здесь и в блоке «Текучка»
+ * (`lib/accounts/traffic.ts`), а страница «Минимакса» считала оба числа рядом.
+ * Второе место разъехалось бы с первым, поэтому теперь оно одно.
+ */
+export function availableIds(
+  accounts: readonly AvailableAccount[],
+  now: Date = new Date(),
+  tokenReadyIds?: ReadonlySet<number> | number[],
+): Set<number> {
+  const ready = tokenReadyIds ? new Set(tokenReadyIds) : null;
+  const ids = new Set<number>();
+  for (const account of accounts) {
+    // Занятый (окно простоя не истекло) и с исчерпанной неделей в выдачу не идут —
+    // ровно те же правила, что у отдачи в пуле.
+    if (isUnavailable(account, now, { pointsMatter: false })) continue;
+    if (ready && !ready.has(account.id)) continue;
+    ids.add(account.id);
+  }
+  return ids;
+}
+
+/**
  * Сколько аккаунтов готовы к выдаче — для кнопки выдачи в интерфейсе владельца.
  *
  * Одна карусель — одно число (заказ владельца 20.11: две кнопки на 400 и на 1000
@@ -252,20 +291,11 @@ export function pickPoolAccount<T extends PoolRow>(
  * Очки здесь не проверяются — их проверяет забор в момент выдачи.
  */
 export function availableCount(
-  accounts: PoolRow[],
+  accounts: readonly AvailableAccount[],
   now: Date = new Date(),
   tokenReadyIds?: ReadonlySet<number> | number[],
 ): number {
-  const ready = tokenReadyIds ? new Set(tokenReadyIds) : null;
-  let count = 0;
-  for (const account of accounts) {
-    // Занятый (окно простоя не истекло) и с исчерпанной неделей в выдачу не идут —
-    // ровно те же правила, что у отдачи в пуле.
-    if (isUnavailable(account, now, { pointsMatter: false })) continue;
-    if (ready && !ready.has(account.id)) continue;
-    count += 1;
-  }
-  return count;
+  return availableIds(accounts, now, tokenReadyIds).size;
 }
 
 /**
