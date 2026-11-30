@@ -393,6 +393,36 @@ describe('пара «начитка + план» в хранилище', () => {
     expect(живые[0]!.body).toContain('порядок верхний уровень');
   });
 
+  it('ссылка на план ЧУЖОГО раздела не вливает текст в чужую задачу', async () => {
+    // Живой случай 30.11: задание раздела SARAFAN в теле содержало «#025» —
+    // сервер прочитал это как ссылку на запись №25 и влил текст в промт
+    // раздела MatricaRMZ (тема «СИЗ»). Пара «начитка + план» — внутри
+    // одного раздела; ссылка на план другого раздела — просто ссылка.
+    const первая = await createPrompt(owner, { project: 'MatricaRMZ', body: начитка }, 'brain');
+    const план = await createPrompt(
+      owner,
+      { project: 'MatricaRMZ', title: 'План: нумерация', body: `Основание: «${начитка}»` },
+      'brain',
+    );
+    expect(план.partId).toBeDefined();
+
+    const чужой = await createPrompt(
+      owner,
+      {
+        project: 'SARAFAN',
+        title: 'Сарафан: задание своего раздела',
+        body: `Задание раздела SARAFAN: правило 025, отсылка к плану #${план.partId}.`,
+      },
+      'brain',
+    );
+    expect(чужой.merged).toBeUndefined();
+    expect(чужой.id).not.toBe(первая.id);
+    expect(чужой.project).toBe('SARAFAN');
+    const живые = await listPrompts(owner, { archived: false });
+    expect(живые.find((p) => p.id === первая.id)!.body).not.toContain('SARAFAN');
+    expect(живые.some((p) => p.project === 'SARAFAN')).toBe(true);
+  });
+
   it('явная привязка part_of важнее узнавания по заголовку', async () => {
     const первая = await createPrompt(owner, { project: 'MatricaRMZ', body: 'Начитка' }, 'brain');
     const чужой = await createPrompt(owner, { project: 'MatricaRMZ', body: 'Другая начитка' }, 'brain');

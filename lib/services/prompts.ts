@@ -311,10 +311,15 @@ async function resolveMergeTarget(
 
   if (ids.length > 0) {
     // План, уже влитый в промт: продолжение задачи — идём в тот же промт.
+    // ⚠️ Раздел сверяем ОБЯЗАТЕЛЬНО (живой случай 30.11): «#025» в теле —
+    // это ссылка на запись №25, а не на раздел, и без сверки текст из раздела
+    // SARAFAN вливался в задачу раздела MatricaRMZ. Пара «начитка + план» —
+    // всегда внутри одного раздела.
     const [merged] = await db
       .select({ promptId: promptPart.promptId })
       .from(promptPart)
-      .where(inArray(promptPart.partId, ids))
+      .innerJoin(prompt, eq(prompt.id, promptPart.promptId))
+      .where(and(inArray(promptPart.partId, ids), eq(prompt.project, project)))
       .limit(1);
     if (merged) return { id: merged.promptId };
 
@@ -330,10 +335,13 @@ async function resolveMergeTarget(
 
   // Продолжение задачи: «Ответы владельца по плану id 65».
   if (planIds.length > 0) {
+    // Раздел — тоже (живой случай 30.11): продолжение одной задачи не должно
+    // переезжать в чужой раздел.
     const [merged] = await db
       .select({ promptId: promptPart.promptId })
       .from(promptPart)
-      .where(inArray(promptPart.partId, planIds))
+      .innerJoin(prompt, eq(prompt.id, promptPart.promptId))
+      .where(and(inArray(promptPart.partId, planIds), eq(prompt.project, project)))
       .limit(1);
     if (merged) return { id: merged.promptId };
   }
