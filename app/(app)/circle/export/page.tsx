@@ -3,6 +3,7 @@ import { ArrowLeft } from 'lucide-react';
 import { requireUser } from '@/lib/auth/current-user';
 import { listVisibleDocuments, listVisiblePeople } from '@/lib/services/circle';
 import { CircleExportPanel } from '@/components/app/circle-export-panel';
+import { moscowToday } from '@/lib/moscow';
 
 /**
  * Экран выгрузки. Данные приходят сюда уже отфильтрованными по согласиям
@@ -19,7 +20,7 @@ export default async function CircleExportPage() {
     listVisiblePeople(user),
     listVisibleDocuments(user),
   ]);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = moscowToday();
 
   return (
     <div className="flex flex-col gap-6">

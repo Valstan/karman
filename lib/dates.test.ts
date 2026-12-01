@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { addMonths, daysBetween, daysUntil } from './dates';
+import { addMonths, daysBetween, daysUntil, todayStr } from './dates';
 import { documentExpiryBadge } from './constants';
 
 describe('dates', () => {
@@ -22,6 +22,13 @@ describe('dates', () => {
     expect(daysUntil('2026-06-10', '2026-06-04')).toBe(6);
     expect(daysUntil('2026-06-04', '2026-06-04')).toBe(0);
     expect(daysUntil('2026-06-01', '2026-06-04')).toBe(-3);
+  });
+
+  it('todayStr — московские сутки, а не локальные часы машины', () => {
+    // 2026-11-02T21:30Z = 2026-11-03T00:30 МСК: «сегодня» уже третье ноября,
+    // хотя по локальным часам машины в UTC это ещё второе.
+    expect(todayStr(new Date('2026-11-02T21:30:00Z'))).toBe('2026-11-03');
+    expect(todayStr(new Date('2026-11-02T20:59:00Z'))).toBe('2026-11-02');
   });
 });
 

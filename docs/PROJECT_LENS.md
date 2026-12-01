@@ -9,7 +9,7 @@
 > потоки и ссылается на эту карту — второй копии карты в репозитории нет.
 
 **Владелец карты:** координатор дежурной смены (см. `docs/EXPERT_COUNCIL.md`).
-**Синхронизировано с кодом:** 2026-11-30.
+**Синхронизировано с кодом:** 2026-12-01.
 
 ## 1. Что это за проект
 
@@ -115,12 +115,15 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 - `lib/files/` — имена файлов.
 - `lib/profile/` — поля профиля.
 - `lib/documents/` — шаблоны документов.
-- `lib/api/` — общие помощники HTTP (IP клиента, разбор запроса).
+- `lib/api/` — общие помощники HTTP: IP клиента (`lib/api/client-ip.ts`), разбор запроса
+  (`lib/api/request.ts`) и общий разбор Bearer-токенов машинных каналов
+  (`lib/api/bearer.ts`).
 - `lib/project/` — гейты проектных договорённостей; сейчас здесь живёт
   `lib/project/lens-sync.test.ts` — гейт «линза совпадает с кодом».
 
 Общие чистые утилиты: `lib/money.ts` (деньги — строками, без float), `lib/dates.ts`,
-`lib/csv.ts`, `lib/csv-parse.ts`, `lib/format.ts`, `lib/constants.ts`, `lib/utils.ts`.
+`lib/csv.ts`, `lib/csv-parse.ts`, `lib/format.ts`, `lib/constants.ts`, `lib/utils.ts`,
+`lib/moscow.ts` (московское время — единственный календарь проекта).
 
 Интерфейс:
 

@@ -19,6 +19,14 @@ describe('sanitizeFileName', () => {
     expect(sanitizeFileName('a..b.jpg')).toBe('a.b.jpg');
   });
 
+  it('снимает ведущую точку и после пробелов — иначе файл уходит в архив скрытым', () => {
+    // Край: обрезка пробелов стояла ПОСЛЕ снятия точек, и имя «  .env»
+    // доезжало до записи архива с ведущей точкой — скрытым файлом.
+    expect(sanitizeFileName('  .env')).toBe('env');
+    expect(sanitizeFileName(' . .env')).toBe('env');
+    expect(sanitizeFileName('  ...hidden.jpg')).toBe('hidden.jpg');
+  });
+
   it('вырезает символы, запрещённые в именах файлов', () => {
     expect(sanitizeFileName('от 12:30 <копия>?.jpg')).toBe('от 1230 копия.jpg');
   });

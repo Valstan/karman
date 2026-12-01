@@ -21,7 +21,11 @@ export function sanitizeFileName(value: string): string {
   const withoutIllegal = withoutSeparators.replace(/[:*?"<>|]/g, '');
   return withoutIllegal
     .replace(/\.{2,}/g, '.')
-    .replace(/^\.+/, '')
+    // Ведущие точки снимаются ВМЕСТЕ с пробелами, которые их открывают: при
+    // обрезке пробелов в конце точка оставалась ведущей («  .env» → «.env»),
+    // и в архиве файл выходил скрытым — ровно то, чего правило хотело не
+    // допустить (см. doc выше).
+    .replace(/^[.\s]+/, '')
     .trim();
 }
 

@@ -8,6 +8,7 @@ import {
 } from '@/lib/services/documents';
 import { getOwnProfile } from '@/lib/services/profile';
 import { displayName } from '@/lib/profile/fields';
+import { moscowToday } from '@/lib/moscow';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { DocumentFormDialog } from '@/components/app/document-form-dialog';
@@ -30,7 +31,7 @@ export default async function DocumentsPage() {
     listOwnExportDocuments(user),
     getOwnProfile(user),
   ]);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = moscowToday();
   const me = { userId: user.id, name: displayName(profile, user.username), profile };
 
   return (
