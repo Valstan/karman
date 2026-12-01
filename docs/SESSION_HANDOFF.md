@@ -101,15 +101,15 @@
   `docs/notes/2026-11-30-council-194-brain-system.md` (задание через систему целиком) и
   `docs/notes/2026-11-30-council-rehearsal.md` (обкатка совета на мелком/крупном/спорном).
 - **Связанные коммиты сессии:**
-  - **учёт аккаунтов и очков: одна правда (промт КАРМАНА #458) — PR (номер проставится в
-    следующем коммите; тело PR несёт пометку «Промт КАРМАНА #458»), коммит `87ddfbc`**, ветка
-    `feat/accounting-single-truth` от `3463625`: новая пара `lib/accounts/accounting.ts`
-    (правила) + `lib/services/accounting.ts` (чтение и запись), миграция
-    `0038_accounts_daily_bonus_spent.sql` (аддитивно, с бэкапом), перевод сводов и блоков
-    «Текучка»/«Пул и бонусы» на леджер, гейты `lib/accounts/accounting.test.ts` и
-    `lib/services/accounting.test.ts`, разбор — `docs/notes/458-accounting-audit.md`, письмо
-    владельцу — `docs/notes/458-owner-letter.md`, пробы — `scripts/accounting-probe.mjs` и
-    `scripts/prod-accounting-probe.mjs` (вторая — только SELECT, отказ на записи);
+  - **учёт аккаунтов и очков: одна правда (промт КАРМАНА #458) — PR #421**, коммиты `87ddfbc`,
+    `6220f41`, `571b07d`, `f255af2`, ветка `feat/accounting-single-truth` от `3463625`: новая пара
+    `lib/accounts/accounting.ts` (правила) + `lib/services/accounting.ts` (чтение и запись),
+    миграция `0038_accounts_daily_bonus_spent.sql` (аддитивно, с бэкапом), перевод сводов и
+    блоков «Текучка»/«Пул и бонусы» на леджер, гейты `lib/accounts/accounting.test.ts` и
+    `lib/services/accounting.test.ts` (включая запись списания), разбор —
+    `docs/notes/458-accounting-audit.md`, письмо владельцу — `docs/notes/458-owner-letter.md`,
+    пробы — `scripts/accounting-probe.mjs` и `scripts/prod-accounting-probe.mjs` (вторая —
+    только SELECT, отказ на записи);
   - **безопасное обслуживание (промт КАРМАНА #445) — PR #419 смержен (`b9f11e2`)**, ветка
     `refactor/maintenance-445` снесена локально и на origin: `lib/moscow.ts` (одно «сегодня»
     по МСК), `lib/api/bearer.ts` (общий разбор Bearer), `formatIsoDate` в `lib/format.ts`
@@ -140,7 +140,11 @@
     владельцем;
   - `mailbox/to-brain/2026-11-23-minimax-traffic-section.md` — блок «Текучка»: поток по
     операционному окну, «последние 10» из существующего аудита.
-- **Открытые PR:** нет — #419 смержен, все прочие PR прошлых ниток смержены.
+- **Открытые PR:** #421 — учёт аккаунтов и очков (промт КАРМАНА #458), ветка
+  `feat/accounting-single-truth`. Дальше: зелёные гейты → `gh pr merge --squash` **без**
+  `--delete-branch` (грабля M237: со `--squash` он сносит рабочий worktree полосы) → ветку
+  снести руками (`git branch -d` и `git push origin --delete`). #419 и прочие PR прошлых ниток
+  смержены.
 - **Открытые вопросы для пользователя:**
   - **архив промтов КАРМАНА #445, #427 и #194 в разделе `KARMAN`** — токена `PROMPTS_TOKEN_KARMAN`
     на машине агента нет, адрес сервиса в secrets; по правилу «не открылся — не архивируй»
