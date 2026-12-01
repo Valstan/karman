@@ -19,22 +19,35 @@ export function formatMoney(value: string | number | null | undefined): string {
 }
 
 /**
+ * 'YYYY-MM-DD' → 'DD.MM.YYYY'; null, если значение не дата.
+ *
+ * Единственная реализация разбора даты в проекте: и таблица документов, и
+ * карточка документа, и выгрузка круга печатают дату по этому правилу. Правило
+ * было написано трижды — здесь, в `lib/profile/fields.ts` и своей копией в
+ * `app/(app)/documents/[id]/page.tsx`, — и правка одной копии молча расходилась
+ * с остальными.
+ *
+ * Разбор СТРОГИЙ (`^ГГГГ-ММ-ДД$`), а не `split('-')`: у метки времени
+ * `split` отдавал день вместе с хвостом, и строка `2026-09-03 05:44:50+00`
+ * печаталась как `03 05:44:50+00.09.2026`. Здесь такая строка — не дата и
+ * возвращается как есть.
+ */
+export function formatIsoDate(value: string | null | undefined): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value ?? '');
+  return match ? `${match[3]}.${match[2]}.${match[1]}` : null;
+}
+
+/**
  * 'YYYY-MM-DD' → 'DD.MM.YYYY' (без таймзонных конверсий).
  *
  * Только для колонок типа `date`. Метке времени (`timestamptz`) этот формат
- * не подходит: `split('-')` отдаёт день вместе с хвостом, и строка
- * `2026-09-03 05:44:50+00` печатается как `03 05:44:50+00.09.2026`.
- * Для меток времени — `formatDateTime` ниже.
+ * не подходит: для меток времени — `formatDateTime` ниже.
  */
 export function formatDate(value: string | null | undefined): string {
   if (!value) {
     return '—';
   }
-  const [y, m, d] = value.split('-');
-  if (!y || !m || !d) {
-    return value;
-  }
-  return `${d}.${m}.${y}`;
+  return formatIsoDate(value) ?? value;
 }
 
 /**

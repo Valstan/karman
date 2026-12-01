@@ -1,5 +1,5 @@
-import { timingSafeEqual } from 'node:crypto';
 import { runtimeSecret } from '@/lib/ecosystem/runtime-secrets';
+import { bearerValue, secretsEqual } from '@/lib/api/bearer';
 
 /**
  * Вход relay Телефона (`/api/hotline`, `/api/hotline/presence`).
@@ -25,6 +25,9 @@ export async function hotlineConfigured(): Promise<boolean> {
 /**
  * Constant-time сравнение Bearer-токена запроса с общим секретом relay.
  * Возвращает false, если секрет не сконфигурирован (см. hotlineConfigured).
+ *
+ * Разбор Bearer и сверка — общие (`lib/api/bearer.ts`): правило было написано
+ * здесь, в `lib/prompts/auth.ts` и в `lib/prompts/section-auth.ts` тремя копиями.
  */
 export async function checkHotlineBearer(
   authHeader: string | null | undefined,
@@ -33,14 +36,9 @@ export async function checkHotlineBearer(
   if (!secret) {
     return false;
   }
-  const prefix = 'Bearer ';
-  if (!authHeader || !authHeader.startsWith(prefix)) {
+  const provided = bearerValue(authHeader);
+  if (provided === null) {
     return false;
   }
-  const provided = Buffer.from(authHeader.slice(prefix.length));
-  const expected = Buffer.from(secret);
-  if (provided.length !== expected.length) {
-    return false;
-  }
-  return timingSafeEqual(provided, expected);
+  return secretsEqual(provided, secret);
 }

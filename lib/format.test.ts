@@ -1,5 +1,22 @@
 import { describe, it, expect } from 'vitest';
-import { formatDate, formatDateTime, formatNumber } from './format';
+import { formatDate, formatDateTime, formatIsoDate, formatNumber } from './format';
+
+describe('formatIsoDate — единственный разбор даты', () => {
+  it('YYYY-MM-DD → DD.MM.YYYY', () => {
+    expect(formatIsoDate('2026-09-03')).toBe('03.09.2026');
+  });
+
+  it('не-дата → null (что печатать, решает вызывающий)', () => {
+    expect(formatIsoDate('скоро')).toBeNull();
+    expect(formatIsoDate(null)).toBeNull();
+    expect(formatIsoDate(undefined)).toBeNull();
+    expect(formatIsoDate('')).toBeNull();
+  });
+
+  it('метка времени не дата — и не превращается в мусор', () => {
+    expect(formatIsoDate('2026-09-03 05:44:50+00')).toBeNull();
+  });
+});
 
 describe('formatDate — только колонки типа date', () => {
   it('YYYY-MM-DD → DD.MM.YYYY', () => {
@@ -14,6 +31,12 @@ describe('formatDate — только колонки типа date', () => {
 
   it('не-дата возвращается как есть, а не ломается', () => {
     expect(formatDate('скоро')).toBe('скоро');
+  });
+
+  it('метка времени возвращается как есть, а не хвостом от split', () => {
+    // Регрессия: `split('-')` отдавал день вместе с хвостом, и на экране стояло
+    // «03 05:44:50+00.09.2026». Разбор теперь строгий.
+    expect(formatDate('2026-09-03 05:44:50+00')).toBe('2026-09-03 05:44:50+00');
   });
 });
 

@@ -16,6 +16,8 @@
  * шаблоны с теми же реквизитами, и одно и то же жило в двух местах.
  */
 
+import { formatIsoDate } from '@/lib/format';
+
 export type ProfileFieldKind = 'text' | 'date' | 'multiline';
 
 export type ProfileField = {
@@ -104,11 +106,14 @@ export function profileFieldGroups(): { group: ProfileField['group']; fields: Pr
  * привычному виду 31.12.1980 — ISO в распечатке для человека нечитаем, а
  * `toLocaleDateString` здесь неприменим: он зависит от часового пояса, и
  * `1980-12-31` западнее Москвы превратится в 30 декабря.
+ *
+ * Разбор даты — общий (`formatIsoDate` из `lib/format.ts`): своя копия правила
+ * здесь расходилась с таблицей документов, где дата печаталась по тому же
+ * правилу, но разными словами.
  */
 export function formatProfileValue(kind: ProfileFieldKind, value: string | null): string {
   const raw = (value ?? '').trim();
   if (raw === '') return '';
   if (kind !== 'date') return raw;
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
-  return match ? `${match[3]}.${match[2]}.${match[1]}` : raw;
+  return formatIsoDate(raw) ?? raw;
 }

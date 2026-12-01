@@ -102,6 +102,7 @@
  */
 
 import { moscowLocalToUtcIso, utcToMoscowLocal } from '@/lib/reminders/time';
+import { moscowToday } from '@/lib/moscow';
 import { panelClaimable, panelClaimed } from '@/lib/minimax/panel';
 import { shiftDate } from './stats';
 
@@ -129,7 +130,7 @@ export const DAILY_RESET_HOURS = [0, 3] as const;
  * нет (можно отдать аккаунт, чей бонус ещё не обновился).
  */
 export function dailyResetAfter(at: Date, hours: readonly number[] = DAILY_RESET_HOURS): Date {
-  const localDate = utcToMoscowLocal(at).slice(0, 10);
+  const localDate = moscowToday(at);
   const nextPerHour: number[] = [];
   for (const hour of hours) {
     const hh = String(hour).padStart(2, '0');
@@ -164,7 +165,7 @@ export function bonusRestoredAt(usedAt: string | null): string | null {
  * ранний из двух последних сбросов.
  */
 export function freeBefore(now: Date, hours: readonly number[] = DAILY_RESET_HOURS): Date {
-  const localDate = utcToMoscowLocal(now).slice(0, 10);
+  const localDate = moscowToday(now);
   const lastPerHour: number[] = [];
   for (const hour of hours) {
     const hh = String(hour).padStart(2, '0');
@@ -202,10 +203,14 @@ export const ACTIVATED_PREVIEW_LIMIT = 5;
  * (`tokens`) — менять их значило бы тащить миграцию ради слов.
  */
 
-/** Московская дата 'YYYY-MM-DD' для момента времени. */
-export function moscowToday(now: Date = new Date()): string {
-  return utcToMoscowLocal(now).slice(0, 10);
-}
+/**
+ * Московская дата 'YYYY-MM-DD' для момента времени.
+ *
+ * Правило живёт в `lib/moscow.ts` — здесь оно переэкспортировано, потому что
+ * домен «Минимакса» ссылается на него отовсюду и переименовывать импорт у
+ * десятка модулей ради единственного определения смысла не имеет.
+ */
+export { moscowToday };
 
 /**
  * Когда аккаунт снова станет свободен (ISO) или null — если он ещё не
