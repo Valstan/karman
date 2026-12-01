@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { availableCount } from '@/lib/accounts/pool';
+import { formatNumber } from '@/lib/format';
 import {
   issuableCounts,
   parseIssueDetail,
@@ -153,9 +154,8 @@ describe('строки блока «Текучка»', () => {
   };
 
   // Числа в подписях форматируются тем же локалем, что и весь интерфейс
-  // (`toLocaleString('ru-RU')`): в нём разделитель тысяч — УЗКИЙ неразрывный
-  // пробел, и руками набранный обычный пробел в строке не совпадёт.
-  const num = (value: number): string => value.toLocaleString('ru-RU');
+  // (`formatNumber` — общая реализация; разделитель тысяч — неразрывный
+  // пробел, и руками набранный обычный пробел в строке не совпадёт).
 
   it('называет окно суток явно', () => {
     const lines = trafficLines(stats, { ready: 158, withPoints: 141 });
@@ -175,7 +175,7 @@ describe('строки блока «Текучка»', () => {
     expect(lines[2]).toEqual({
       label: 'Потрачено сегодня',
       value:
-        `57 аккаунтов — отдали 52 на ${num(78_000)} очков · клетку забрал потребитель — 3 · ` +
+        `57 аккаунтов — отдали 52 на ${formatNumber(78_000)} очков · клетку забрал потребитель — 3 · ` +
         'вручную владельцем — 2',
     });
   });

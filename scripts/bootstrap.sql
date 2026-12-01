@@ -1,6 +1,21 @@
 -- Локальная схема + сид для разработки на Windows (docker-compose).
 -- Зеркалит lib/db/schema.ts. На боевой БД НЕ выполняется (там схема от Django).
 -- Применяется автоматически при первом старте контейнера postgres.
+--
+-- ПРАВИЛО ФАЙЛА (промт КАРМАНА #427): этот файл — копия боевой схемы, и он
+-- разошёлся с оригиналом. `credits_payment` не имел колонки `created_at`
+-- (она есть в боевой БД — Django создал её), поэтому ЛЮБОЙ insert в платежи
+-- падал с «column "created_at" of relation "credits_payment" does not exist»,
+-- а домен кредитов нельзя было ни проверить, ни покрыть тестом. Ещё 14
+-- колонок были nullable здесь и NOT NULL в боевой БД — локально база была
+-- СЛАБЕЕ прода, и строка, которую прода отверг бы, локально проходила.
+-- Сверка schema.ts ↔ боевой БД (pg_dump, 2026-06-04) — источник истины;
+-- держим этот файл по ней. Автоматическая сверка — гейт
+-- `lib/db/schema-drift.test.ts`.
+--
+-- Дефолты в этом файле — ЛОКАЛЬНЫЕ (в боевой БД их нет, значения передаёт
+-- Drizzle через .$defaultFn). Поэтому NOT NULL здесь всегда идёт с дефолтом:
+-- сид ниже вставляет строки без этих колонок.
 
 -- ---------------------------------------------------------------------------
 -- Схема
@@ -17,18 +32,18 @@ CREATE TABLE IF NOT EXISTS auth_user (
   is_staff     BOOLEAN NOT NULL DEFAULT FALSE,
   is_active    BOOLEAN NOT NULL DEFAULT TRUE,
   session_epoch INTEGER NOT NULL DEFAULT 0,
-  date_joined  TIMESTAMPTZ DEFAULT NOW()
+  date_joined  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS credits_bank (
   id         SERIAL PRIMARY KEY,
   name       VARCHAR(255) NOT NULL,
-  address    VARCHAR(500),
-  phone      VARCHAR(50),
-  email      VARCHAR(254),
-  website    VARCHAR(255),
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
+  address    VARCHAR(500) NOT NULL DEFAULT '',
+  phone      VARCHAR(50) NOT NULL DEFAULT '',
+  email      VARCHAR(254) NOT NULL DEFAULT '',
+  website    VARCHAR(255) NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS credits_credit (
@@ -52,12 +67,13 @@ CREATE TABLE IF NOT EXISTS credits_payment (
   id               SERIAL PRIMARY KEY,
   credit_id        INTEGER NOT NULL REFERENCES credits_credit(id) ON DELETE CASCADE,
   amount           NUMERIC(14, 2) NOT NULL,
-  principal_amount NUMERIC(14, 2),
-  interest_amount  NUMERIC(14, 2),
+  principal_amount NUMERIC(14, 2) NOT NULL,
+  interest_amount  NUMERIC(14, 2) NOT NULL,
   due_date         DATE NOT NULL,
   paid_date        DATE,
   status           VARCHAR(20) NOT NULL DEFAULT 'scheduled',
-  updated_at       TIMESTAMPTZ DEFAULT NOW()
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS documents_documentcategory (
@@ -65,7 +81,7 @@ CREATE TABLE IF NOT EXISTS documents_documentcategory (
   name        VARCHAR(100) NOT NULL,
   description VARCHAR(2000) NOT NULL DEFAULT '',
   icon        VARCHAR(50) NOT NULL DEFAULT '',
-  created_at  TIMESTAMPTZ DEFAULT NOW()
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS documents_document (
@@ -76,15 +92,15 @@ CREATE TABLE IF NOT EXISTS documents_document (
   document_number   VARCHAR(100) NOT NULL DEFAULT '',
   issue_date        DATE,
   expiry_date       DATE,
-  issuing_authority VARCHAR(255),
+  issuing_authority VARCHAR(255) NOT NULL DEFAULT '',
   front_image       VARCHAR(100),
   back_image        VARCHAR(100),
   additional_files  VARCHAR(100),
   is_active         BOOLEAN NOT NULL DEFAULT TRUE,
   user_id           INTEGER NOT NULL REFERENCES auth_user(id),
   category_id       INTEGER NOT NULL REFERENCES documents_documentcategory(id),
-  created_at        TIMESTAMPTZ DEFAULT NOW(),
-  updated_at        TIMESTAMPTZ DEFAULT NOW()
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 -- ---------------------------------------------------------------------------

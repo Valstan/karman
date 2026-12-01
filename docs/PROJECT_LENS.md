@@ -77,7 +77,9 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 Ядро и правила:
 
 - `lib/db/` — схема Drizzle (`schema.ts`), пул `pg`, миграции, журнал миграций, разбор
-  ошибок БД.
+  ошибок БД. Гейт `lib/db/schema-drift.test.ts` сверяет `schema.ts` с реально поднятой
+  базой: копия схемы `scripts/bootstrap.sql` обязана совпадать с кодом по составу
+  колонок и по nullability.
 - `lib/auth/` — пароли (Django pbkdf2), JWT (jose), сессия, текущий пользователь, RBAC и
   владение, OIDC, 2FA, step-up, login-guard.
 - `lib/security/` — гейты и защита: таблица путей записи, координаты прода, таблицы

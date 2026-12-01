@@ -8,6 +8,7 @@ import {
   documentsDocument,
 } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
+import { creditDisplayName } from '@/lib/services/credits';
 import { DOCUMENT_EXPIRY_SOON_DAYS } from '@/lib/constants';
 import type { CreditStatus, PaymentStatus } from '@/lib/db/schema';
 
@@ -144,7 +145,7 @@ export async function getDashboard(user: SessionUser): Promise<DashboardData> {
 
   const activeCredits: ActiveCreditCard[] = creditRows.map((c) => ({
     id: c.id,
-    name: c.rawName?.trim() ? c.rawName : c.bankName,
+    name: creditDisplayName(c.rawName, c.bankName),
     bankName: c.bankName,
     amount: c.amount,
     status: c.status,
@@ -184,7 +185,7 @@ export async function getDashboard(user: SessionUser): Promise<DashboardData> {
 
   const upcomingPayments: UpcomingPayment[] = upcomingRows.map(({ rawCreditName, ...r }) => ({
     ...r,
-    creditName: rawCreditName?.trim() ? rawCreditName : r.bankName,
+    creditName: creditDisplayName(rawCreditName, r.bankName),
   }));
 
   // Документы с истекающим (или истёкшим) сроком действия.

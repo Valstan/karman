@@ -10,6 +10,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { buildChampionship, championshipLeaders } from '@/lib/accounts/stats';
+import { formatNumber } from '@/lib/format';
 import type { GroupUsageDay } from '@/lib/services/accounts';
 
 /**
@@ -58,7 +59,7 @@ export function MinimaxChampionship({ rows }: { rows: GroupUsageDay[] }) {
           {leaders.map((leader, index) => (
             <span key={`${leader.group}-${index}`}>
               {index > 0 ? ' · ' : ''}
-              {leader.group} — {leader.score} ({leader.points.toLocaleString('ru-RU')}{' '}
+              {leader.group} — {leader.score} ({formatNumber(leader.points)}{' '}
               очк.)
             </span>
           ))}
@@ -81,7 +82,7 @@ export function MinimaxChampionship({ rows }: { rows: GroupUsageDay[] }) {
               <TableCell className="text-muted-foreground">{index + 1}</TableCell>
               <TableCell>{row.group}</TableCell>
               <TableCell className="text-right font-medium">{row.points}</TableCell>
-              <TableCell className="text-right">{row.spent.toLocaleString('ru-RU')}</TableCell>
+              <TableCell className="text-right">{formatNumber(row.spent)}</TableCell>
               <TableCell className="text-right">{row.topDays}</TableCell>
               <TableCell className="text-right">{row.wins}</TableCell>
             </TableRow>
