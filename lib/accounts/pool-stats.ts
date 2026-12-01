@@ -37,6 +37,12 @@ import { formatNumber } from '@/lib/format';
 export type BonusStatsView = {
   /** Подпись окна: '21.11 → 22.11'. */
   label: string;
+  /**
+   * Первый день, за который данные ЕСТЬ (null — данных нет).
+   *
+   * Дни до него — «нет данных», а не ноль: графики их не рисуют.
+   */
+  firstDay: string | null;
   /** Сколько клеток забрали мы за сутки. */
   collected: number;
   /** Сколько очков забрали мы за сутки. */

@@ -53,12 +53,16 @@ export default async function MinimaxPage() {
   // Сводка по бонусам за ОПЕРАЦИОННЫЕ сутки — окно 05:00→05:00 МСК (заказ
   // владельца 21.11): утренний обход забирает бонусы по всем аккаунтам, днём
   // аккаунты раздаются, а по этим цифрам видно, сколько очков собрали, сколько
-  // отдали и сколько осталось неиспользованным.
-  const bonus = await operationalBonusStats(now);
+  // отдали, сколько СГОРЕЛО (фактический расход) и сколько осталось.
+  //
+  // И «Пул и бонусы», и «Текучка» читают ОДИН источник — леджер
+  // (`lib/services/accounting.ts`), поэтому цифры в разных блоках обязаны
+  // совпадать (промт КАРМАНА #458).
+  const bonus = await operationalBonusStats(user, now);
 
   // «Текучка» (заказ владельца 23.11): поток аккаунтов за те же операционные
-  // сутки — сколько всего, сколько потрачено, и последние выдачи (кому, какой
-  // проект, сколько очков). Окно то же, что у блока «Пул и бонусы».
+  // сутки — сколько всего, сколько потрачено (очки сгорели), и последние выдачи
+  // (кому, сколько очков).
   const traffic = await trafficStats(user, now);
 
   return (
@@ -84,6 +88,7 @@ export default async function MinimaxPage() {
         traffic={traffic}
         bonusStats={{
           label: bonus.label,
+          firstDay: bonus.firstDay,
           collected: bonus.collected,
           collectedPoints: bonus.collectedPoints,
           consumerTaken: bonus.consumerTaken,

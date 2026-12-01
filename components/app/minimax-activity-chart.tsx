@@ -30,11 +30,20 @@ export const CHART_DAYS = 90;
 export function MinimaxActivityChart({
   days,
   serverNow,
+  firstDay,
 }: {
   /** Свод по дням (свежие сверху), как приходит из сервиса. */
   days: DailyUsage[];
   /** Момент, на котором сервер посчитал данные (ISO) — конец графика. */
   serverNow: string;
+  /**
+   * Первый день, за который данные есть (null — данных нет вовсе).
+   *
+   * Дни ДО него — не «день без работы», а «данных ещё нет»: леджер появился
+   * не с начала окна. Рисовать их нулём значило бы соврать владельцу про
+   * «тихий» период, который на деле был просто тишиной в учёте.
+   */
+  firstDay?: string | null;
 }) {
   const [metric, setMetric] = useState<'activations' | 'tokens'>('activations');
 
@@ -42,8 +51,8 @@ export function MinimaxActivityChart({
     // Конец ряда — московская дата серверного момента: иначе серверная и
     // клиентская отрисовки разошлись бы на сутки в полночь.
     const endDate = utcToMoscowLocal(serverNow).slice(0, 10);
-    return fillDailySeries(days, CHART_DAYS, endDate);
-  }, [days, serverNow]);
+    return fillDailySeries(days, CHART_DAYS, endDate, firstDay);
+  }, [days, serverNow, firstDay]);
 
   const values = series.map((day) => day[metric]);
   const max = Math.max(1, ...values);

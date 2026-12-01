@@ -448,7 +448,7 @@ export function MinimaxPanel({
           {
             id: 'sums',
             title: 'Суммы по дням',
-            node: <MinimaxDailySums days={daily} serverNow={serverNow} />,
+            node: <MinimaxDailySums days={daily} serverNow={serverNow} firstDay={bonusStats.firstDay} />,
           },
           {
             id: 'byDay',
@@ -458,7 +458,7 @@ export function MinimaxPanel({
           {
             id: 'chart',
             title: 'Активность за 90 дней',
-            node: <MinimaxActivityChart days={daily} serverNow={serverNow} />,
+            node: <MinimaxActivityChart days={daily} serverNow={serverNow} firstDay={bonusStats.firstDay} />,
           },
           {
             id: 'projects',

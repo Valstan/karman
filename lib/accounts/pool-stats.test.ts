@@ -24,6 +24,7 @@ describe('текст блока «Пул и бонусы»', () => {
   /** Живые числа с прода, 21.11 (окно 05:00 → 05:00 МСК). */
   const stats: BonusStatsView = {
     label: '21.11 → 22.11',
+    firstDay: '2026-11-18',
     collected: 135,
     collectedPoints: 85_200,
     consumerTaken: 1,
