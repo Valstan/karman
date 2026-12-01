@@ -150,10 +150,18 @@ export async function updateReminder(user: SessionUser, input: ReminderUpdateInp
         status: 'active', // повторное сохранение возвращает в активное
       })
       .where(eq(reminder.id, id));
-    await tx
+    const updated = await tx
       .update(reminderSchedule)
       .set({ spec, nextFireAt, fireCount: 0, lastFiredAt: null })
-      .where(eq(reminderSchedule.reminderId, id));
+      .where(eq(reminderSchedule.reminderId, id))
+      .returning({ id: reminderSchedule.id });
+    // Строки расписания может не быть («сирота»: напоминание создано, расписание
+    // потерялось). Раньше UPDATE не задевал ничего, а метод возвращал true — правка
+    // владельца терялась молча, и напоминание так и не срабатывало. Теперь
+    // недостающее расписание создаётся: правка обязана дойти до дела.
+    if (updated.length === 0) {
+      await tx.insert(reminderSchedule).values({ reminderId: id, spec, nextFireAt });
+    }
   });
   return true;
 }

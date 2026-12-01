@@ -47,6 +47,30 @@ export function reminderSyncEnabled(): boolean {
 }
 
 /**
+ * Починка расписания дайджеста: строки расписания может ОТСУТСТВОВАТЬ.
+ *
+ * Раньше починка была только UPDATE'ом по `reminder_id`, и при отсутствующей строке
+ * он не задевал ничего — а счётчик «починено» и след в логе всё равно рапортовали
+ * об успехе. То есть след врал ровно тогда, когда чинить было нечего, а дайджест
+ * молча не срабатывал (в due-scan сканируется расписание, а его нет).
+ *
+ * Теперь починка либо чинит существующую строку, либо создаёт недостающую.
+ */
+async function repairDigestSchedule(reminderId: number, now: string): Promise<void> {
+  const nextFireAt = computeNextFire(DIGEST_SPEC, now, 0);
+  const updated = await db
+    .update(reminderSchedule)
+    .set({ nextFireAt })
+    .where(eq(reminderSchedule.reminderId, reminderId))
+    .returning({ id: reminderSchedule.id });
+  if (updated.length === 0) {
+    await db
+      .insert(reminderSchedule)
+      .values({ reminderId, spec: DIGEST_SPEC, nextFireAt });
+  }
+}
+
+/**
  * Обеспечивает по одному ежедневному дайджест-напоминанию на каждого пользователя
  * с привязанным активным Telegram-чатом; удаляет дайджесты отвязавшихся. Контент
  * собирается на отправке (reminder-render); если в этот день нечего сообщить —
@@ -101,30 +125,38 @@ export async function reconcileDomainReminders(): Promise<DomainReminderSyncResu
       // Дайджест ежедневный и бессрочный — next_fire не должен быть null. Чиним, если так
       // (напр. после исправления движка). Иначе не трогаем — сохраняем прогресс/паузу.
       if (existing.nextFireAt === null) {
-        await db
-          .update(reminderSchedule)
-          .set({ nextFireAt: computeNextFire(DIGEST_SPEC, now, 0) })
-          .where(eq(reminderSchedule.reminderId, existing.id));
+        await repairDigestSchedule(existing.id, now);
         repaired += 1;
       }
       continue;
     }
-    const [row] = await db
-      .insert(reminder)
-      .values({
-        userId,
-        title: 'Сводка KARMAN',
-        bodyTemplate: '',
-        sourceType: 'digest',
-        ruleId: RULE_DIGEST,
-        priority: 'normal',
-        silent: false,
-        status: 'active',
-      })
-      .returning({ id: reminder.id });
-    await db
-      .insert(reminderSchedule)
-      .values({ reminderId: row!.id, spec: DIGEST_SPEC, nextFireAt: computeNextFire(DIGEST_SPEC, now, 0) });
+    // Создание дайджеста — ОДНОЙ транзакцией: напоминание и его расписание суть
+    // одна единица, и половинная запись (напоминание есть, расписания нет) ломает
+    // напоминание тихо — в due-scan оно не попадает, и ежедневная сводка просто
+    // перестаёт приходить. Две вставки без общей транзакции оставляли такую
+    // «сироту» при обрыве между ними (рестарт воркера, деплой, разрыв соединения).
+    await db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(reminder)
+        .values({
+          userId,
+          title: 'Сводка KARMAN',
+          bodyTemplate: '',
+          sourceType: 'digest',
+          ruleId: RULE_DIGEST,
+          priority: 'normal',
+          silent: false,
+          status: 'active',
+        })
+        .returning({ id: reminder.id });
+      await tx
+        .insert(reminderSchedule)
+        .values({
+          reminderId: row!.id,
+          spec: DIGEST_SPEC,
+          nextFireAt: computeNextFire(DIGEST_SPEC, now, 0),
+        });
+    });
     created += 1;
   }
 
