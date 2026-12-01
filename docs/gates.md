@@ -15,7 +15,7 @@
 |---|---|---|
 | `typecheck` (`tsc --noEmit`, strict + `noUncheckedIndexedAccess`) | несоответствие типов, необработанный `undefined` при индексации | ✅ 2026-08-03: `const probe: number = 'строка'` → TS2322, exit 2 |
 | `lint` (`eslint . --max-warnings 0`, flat `eslint-config-next` 16) | rules-of-hooks, set-state-in-effect, exhaustive-deps (warning = провал из-за `--max-warnings 0`), правила Next/core-web-vitals | ✅ 2026-08-03: хук под условием → `react-hooks/rules-of-hooks` error; `npm run lint` exit 1 |
-| `test` (`vitest run`) | регрессии доменной логики `lib/` — 1150 тестов в 109 файлах (на 01.12, после #502) | ✅ 2026-08-03: `expect(2+2).toBe(5)` → exit 1 |
+| `test` (`vitest run`) | регрессии доменной логики `lib/` — 1149 тестов в 108 файлах (на 01.12, после #502; считано по CI — локально на машине владельца прибавляется один черновик `.agents/scratch-debug.test.ts`, он вне git, в гейт не входит) | ✅ 2026-08-03: `expect(2+2).toBe(5)` → exit 1 |
 | `build` (`next build`) | ошибки сборки, невалидный JSX/маршруты, отказ prerender | ✅ ловил вживую при миграции на Next 16 |
 | CI job `gates` (`.github/workflows/ci.yml`) | те же четыре гейта на PR — защита от «локально забыл прогнать» | ✅ красный виден в истории PR |
 | Защита ветки `main` (GitHub, `enforce_admins: true`) | прямой push в `main` мимо PR и мимо зелёного CI — в том числе владельцем | ✅ 2026-08-03: `git push origin HEAD:main` → `GH006 ... protected branch hook declined` |
