@@ -117,12 +117,13 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 - `lib/passport/` — проверка паспортного токена и JWKS.
 - `lib/circle/` — состояние круга (приглашения, согласия).
 - `lib/family/` — родство и раскладка дерева.
-- `lib/export/` — сборка выгрузок (`.docx`, `.txt`).
+- `lib/export/` — сборка выгрузок (`.docx`, `.txt`, `.zip`, «Поделиться»).
 - `lib/search/` — поиск по спискам (tiered).
 - `lib/storage/` — медиа на ФС: пути и хранение.
 - `lib/files/` — имена файлов.
 - `lib/profile/` — поля профиля.
-- `lib/documents/` — шаблоны документов.
+- `lib/documents/` — шаблоны документов; пакетная загрузка файлов (правило «частичный
+  отказ остаётся частичным») — `lib/documents/upload.ts`.
 - `lib/api/` — общие помощники HTTP: IP клиента (`lib/api/client-ip.ts`), разбор запроса
   (`lib/api/request.ts`) и общий разбор Bearer-токенов машинных каналов
   (`lib/api/bearer.ts`).
