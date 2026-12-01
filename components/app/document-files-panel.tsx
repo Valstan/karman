@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { ConfirmDialog } from '@/components/app/confirm-dialog';
+import { uploadFilesInBatch } from '@/lib/documents/upload';
 import type { DocumentFileItem } from '@/lib/services/documents';
 
 /**
@@ -54,42 +55,58 @@ export function DocumentFilesPanel({
     }
 
     setBusy(true);
-    let uploaded = 0;
-    const errors: string[] = [];
-    for (const [index, file] of picked.entries()) {
-      setProgress({ done: index, total: picked.length });
-      const body = new FormData();
-      body.append('file', file);
-      const res = await fetch(`/api/documents/${documentId}/files`, { method: 'POST', body });
-      if (res.ok) {
-        uploaded += 1;
-      } else {
-        const payload = (await res.json().catch(() => null)) as { message?: string } | null;
-        errors.push(`${file.name}: ${payload?.message ?? 'не удалось загрузить'}`);
-      }
-    }
-    setProgress(null);
-    setBusy(false);
+    try {
+      // Пакетная загрузка — в отдельном модуле (`lib/documents/upload.ts`):
+      // правило «неудача одного файла не отменяет остальные» проверяется гейтом.
+      // Здесь только то, что знает браузер: как поднять запрос и что показать.
+      const { uploaded, errors } = await uploadFilesInBatch(
+        picked,
+        async (file) => {
+          const body = new FormData();
+          body.append('file', file);
+          const res = await fetch(`/api/documents/${documentId}/files`, { method: 'POST', body });
+          if (res.ok) return { ok: true };
+          const payload = (await res.json().catch(() => null)) as { message?: string } | null;
+          return { ok: false, message: payload?.message ?? 'не удалось загрузить' };
+        },
+        (done, total) => setProgress({ done, total }),
+      );
 
-    // Сообщаем и про успех, и про отказ: молчаливая частичная загрузка —
-    // худший исход, человек уходит с мыслью, что всё на месте.
-    if (uploaded > 0) toast.success(`Загружено файлов: ${uploaded}`);
-    for (const error of errors.slice(0, 3)) toast.error(error);
-    if (errors.length > 3) toast.error(`…и ещё ${errors.length - 3}`);
-    router.refresh();
+      // Сообщаем и про успех, и про отказ: молчаливая частичная загрузка —
+      // худший исход, человек уходит с мыслью, что всё на месте.
+      if (uploaded > 0) toast.success(`Загружено файлов: ${uploaded}`);
+      for (const error of errors.slice(0, 3)) toast.error(error);
+      if (errors.length > 3) toast.error(`…и ещё ${errors.length - 3}`);
+      router.refresh();
+    } finally {
+      // `finally`, а не хвост функции: оборванная связь бросает исключение из
+      // запроса, и без этого панель оставалась бы в состоянии «загружаю»
+      // навсегда — кнопки мертвы, повторить нельзя.
+      setProgress(null);
+      setBusy(false);
+    }
   }
 
   async function remove(fileId: number) {
     setBusy(true);
-    const res = await fetch(`/api/documents/${documentId}/files/${fileId}`, { method: 'DELETE' });
-    setBusy(false);
-    if (!res.ok) {
-      const payload = (await res.json().catch(() => null)) as { message?: string } | null;
-      toast.error(payload?.message ?? 'Не удалось удалить файл');
-      return;
+    try {
+      const res = await fetch(`/api/documents/${documentId}/files/${fileId}`, { method: 'DELETE' });
+      if (!res.ok) {
+        const payload = (await res.json().catch(() => null)) as { message?: string } | null;
+        toast.error(payload?.message ?? 'Не удалось удалить файл');
+        return;
+      }
+      toast.success('Файл удалён');
+      router.refresh();
+    } catch {
+      // Обрыв связи — не «файл не удалился по другой причине»: сообщаем честно.
+      // Без этого catch исключение уходило наружу, `setBusy(false)` не
+      // выполнялся, и панель залипала в состоянии «занято» — ни удалить, ни
+      // выбрать файл больше нельзя.
+      toast.error('Не удалось удалить файл — нет связи с сервером');
+    } finally {
+      setBusy(false);
     }
-    toast.success('Файл удалён');
-    router.refresh();
   }
 
   return (
