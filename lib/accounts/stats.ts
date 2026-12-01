@@ -226,12 +226,25 @@ export function aggregateDailyUsage(rows: UsageRecord[]): DailyUsage[] {
  *
  * Дни без активаций дорисовываются нулями: иначе кривая графика рвётся, и по
  * ней нельзя понять, что в какой-то день работы не было.
+ *
+ * `notBefore` — первый день, за который данные ЕСТЬ. Дни до него в ряд не
+ * входят: там не «ноль», там «нет данных» (лежера ещё не было), и рисовать
+ * ноль — значит соврать. Без этого параметра поведение прежнее: ровно `count`
+ * дней.
  */
-export function fillDailySeries(days: DailyUsage[], count: number, endDate: string): DailyUsage[] {
+export function fillDailySeries(
+  days: DailyUsage[],
+  count: number,
+  endDate: string,
+  notBefore?: string | null,
+): DailyUsage[] {
   const byDate = new Map(days.map((day) => [day.usedOn, day]));
   const series: DailyUsage[] = [];
-  for (let offset = count - 1; offset >= 0; offset -= 1) {
-    const usedOn = shiftDate(endDate, -offset);
+  let start = shiftDate(endDate, -(count - 1));
+  if (notBefore && notBefore > start) start = notBefore;
+  for (let offset = 0; offset < count; offset += 1) {
+    const usedOn = shiftDate(start, offset);
+    if (usedOn > endDate) break;
     series.push(byDate.get(usedOn) ?? { usedOn, activations: 0, projects: 0, tokens: 0 });
   }
   return series;

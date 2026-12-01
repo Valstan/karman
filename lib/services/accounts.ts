@@ -11,10 +11,7 @@ import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import { decryptSecret, encryptSecret } from '@/lib/secrets/crypto';
 import { isUniqueViolation } from '@/lib/db/pg-error';
 import { defaultAccountTitle } from '@/lib/accounts/import';
-import {
-  aggregateDailyUsage,
-  type DailyUsage,
-} from '@/lib/accounts/stats';
+import { type DailyUsage } from '@/lib/accounts/stats';
 import {
   availableAt,
   dailyResetAfter,
@@ -26,13 +23,17 @@ import {
   type AccountRotationRow,
 } from '@/lib/accounts/rotation';
 import {
-  canonicalProjectName,
-  groupUsage,
-  isCommonProject,
-  summarizeGroups,
   type GroupDayUsage,
   type GroupSummary,
 } from '@/lib/accounts/project-groups';
+import {
+  ledgerApiUsageByDay,
+  ledgerDailyUsage,
+  ledgerProjectUsage,
+  ledgerProjectUsageByDay,
+  markCellSpent,
+} from '@/lib/services/accounting';
+import type { ApiUsageDay as AccountingApiUsageDay } from '@/lib/accounts/accounting';
 
 // Типы свода журнала — наружу из сервиса: их читают клиентские блоки статистики.
 export type { GroupDayUsage, GroupSummary };
@@ -826,6 +827,15 @@ export async function activateAccount(
   // Помеченный ответ правдив сразу, а сверка вернёт «очки есть» после
   // ночного сброса, и аккаунт вернётся в оборот сам.
   if (activated) await markPanelStatesClaimed(input.id, now);
+  // Владелец включил аккаунт — очки его клетки СГОРЕЛИ: он на них работает.
+  //
+  // Это единственный сигнал расхода со стороны владельца. До 01.12 (промт
+  // КАРМАНА #458) списание не писалось НИГДЕ, и «расход» считался по выдаче, а не
+  // по сжиганию очков. Потребительскую сторону пишет наблюдение потребителя
+  // (`lib/services/minimax.ts` → `markCellSpent`).
+  if (activated && (input.source ?? 'owner') === 'owner') {
+    await markCellSpent({ accountId: input.id, by: 'owner', at: now });
+  }
   return activated;
 }
 
@@ -934,7 +944,7 @@ export async function deleteProject(user: SessionUser, projectId: number): Promi
  * поровну между проектами программирования и сами не показываются.
  */
 export async function projectUsage(user: SessionUser): Promise<GroupSummary[]> {
-  return summarizeGroups(await projectUsageByDay(user));
+  return ledgerProjectUsage(user);
 }
 
 /**
@@ -948,29 +958,7 @@ export async function projectUsage(user: SessionUser): Promise<GroupSummary[]> {
 export type GroupUsageDay = GroupDayUsage;
 
 export async function projectUsageByDay(user: SessionUser): Promise<GroupUsageDay[]> {
-  const rows = await db
-    .select({
-      projectId: accountsUsage.projectId,
-      projectName: accountsProject.name,
-      usedOn: accountsUsage.usedOn,
-      activations: sql<number>`count(*)::int`,
-      tokens: sql<number>`coalesce(sum(${accountsUsage.tokens}), 0)::int`,
-    })
-    .from(accountsUsage)
-    .leftJoin(accountsProject, eq(accountsUsage.projectId, accountsProject.id))
-    .where(ownership(user, accountsUsage.userId))
-    .groupBy(accountsUsage.projectId, accountsProject.name, accountsUsage.usedOn)
-    .orderBy(desc(accountsUsage.usedOn), desc(sql<number>`count(*)`));
-  return groupUsage(
-    rows.map((row) => ({
-      usedOn: row.usedOn,
-      projectId: row.projectId,
-      projectName: row.projectName,
-      activations: row.activations,
-      tokens: row.tokens,
-    })),
-    { shareCommon: true },
-  );
+  return ledgerProjectUsageByDay(user);
 }
 
 /**
@@ -982,77 +970,23 @@ export async function projectUsageByDay(user: SessionUser): Promise<GroupUsageDa
  * которые я трачу на программирование, но также по дням смотреть, чтобы в какие дни
  * по сколько аккаунтов и очков тратится на Сарафане».
  *
- * Различаем по МЕТКЕ в строке журнала (`accounts_usage.source = 'api'`), а не по
- * названию проекта: у владельца проект «САРАФАН» (кириллица — программирование), у
- * комнаты «SARAFAN» (латиница) — разница в одном символе, а не различие.
+ * Различаем по ПОЛУЧАТЕЛЮ клетки в леджере (`handed_to_project_id` пуст — значит
+ * отдали владельцу, не комнате), а не по названию проекта: у владельца проект
+ * «САРАФАН» (кириллица — программирование), у комнаты «SARAFAN» (латиница) —
+ * разница в одном символе, а не различие.
  *
  * Общие очки (комната Мозга, «brain») в этот блок НЕ идут: он показывает волны
  * ПРОЕКТОВ, а расход Мозга — программирование (заказ владельца 21.11; та же
  * мысль в `CONSUMER_ROLES`, `lib/accounts/consumer-tiers.ts`).
+ *
+ * **Источник — леджер** (`accounts_daily_bonus`), тот же, что у блоков «Пул и
+ * бонусы» и «Текучка»: раньше блок считал по журналу активаций, и цифры в
+ * разных блоках расходились (промт КАРМАНА #458).
  */
-export type ApiUsageDay = {
-  /** Москва-дата активации ('YYYY-MM-DD'). */
-  usedOn: string;
-  /** Сколько аккаунтов ушло по запросам проектов в этот день. */
-  activations: number;
-  /** Сколько очков на них ушло. */
-  tokens: number;
-  /** Группы проектов, чьи запросы привели к этим активациям. */
-  projects: {
-    /** Название группы проекта (после сведения синонимов). */
-    group: string;
-    activations: number;
-    tokens: number;
-  }[];
-};
+export type ApiUsageDay = AccountingApiUsageDay;
 
 export async function apiUsageByDay(user: SessionUser): Promise<ApiUsageDay[]> {
-  const rows = await db
-    .select({
-      usedOn: accountsUsage.usedOn,
-      projectId: accountsUsage.projectId,
-      projectName: accountsProject.name,
-      activations: sql<number>`count(*)::int`,
-      tokens: sql<number>`coalesce(sum(${accountsUsage.tokens}), 0)::int`,
-    })
-    .from(accountsUsage)
-    .leftJoin(accountsProject, eq(accountsUsage.projectId, accountsProject.id))
-    .where(and(ownership(user, accountsUsage.userId), eq(accountsUsage.source, 'api')))
-    .groupBy(accountsUsage.usedOn, accountsUsage.projectId, accountsProject.name)
-    .orderBy(desc(accountsUsage.usedOn));
-
-  // Сведение в группы: «SARAFAN» и «setka» — один продсервер Сарафана (21.11).
-  const grouped = groupUsage(
-    rows.map((row) => ({
-      usedOn: row.usedOn,
-      projectId: row.projectId,
-      projectName: row.projectName,
-      activations: row.activations,
-      tokens: row.tokens,
-    })),
-    { shareCommon: false },
-  );
-
-  // Свернуть по дню: внутри дня — группы проектов (по сколько аккаунтов и очков
-  // от каждой).
-  const byDay = new Map<string, ApiUsageDay>();
-  for (const row of grouped) {
-    const day = byDay.get(row.usedOn) ?? {
-      usedOn: row.usedOn,
-      activations: 0,
-      tokens: 0,
-      projects: [],
-    };
-    day.activations += row.activations;
-    day.tokens += row.tokens;
-    day.projects.push({
-      group: row.group,
-      activations: row.activations,
-      tokens: row.tokens,
-    });
-    byDay.set(row.usedOn, day);
-  }
-  return [...byDay.values()];
+  return ledgerApiUsageByDay(user);
 }
 
 /**
@@ -1069,24 +1003,7 @@ export async function apiUsageByDay(user: SessionUser): Promise<ApiUsageDay[]> {
  * считаются.
  */
 export async function dailyUsage(user: SessionUser): Promise<DailyUsage[]> {
-  const rows = await db
-    .select({
-      usedOn: accountsUsage.usedOn,
-      projectName: accountsProject.name,
-      tokens: accountsUsage.tokens,
-    })
-    .from(accountsUsage)
-    .leftJoin(accountsProject, eq(accountsUsage.projectId, accountsProject.id))
-    .where(ownership(user, accountsUsage.userId));
-  return aggregateDailyUsage(
-    rows.map((row) => ({
-      usedOn: row.usedOn,
-      group: isCommonProject(row.projectName)
-        ? null
-        : (canonicalProjectName(row.projectName) ?? null),
-      tokens: row.tokens,
-    })),
-  );
+  return ledgerDailyUsage(user);
 }
 
 /**

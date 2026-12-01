@@ -1,7 +1,7 @@
 import 'server-only';
-import { and, eq, gte, inArray, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
-import { accountsAccount, accountsDailyBonus, accountsProject } from '@/lib/db/schema';
+import { accountsAccount, accountsDailyBonus } from '@/lib/db/schema';
 import { moscowToday, operationalDayStart } from '@/lib/accounts/rotation';
 import { OWNER_TIMEZONE } from '@/lib/minimax/panel';
 import {
@@ -10,8 +10,9 @@ import {
   claimDailyBonus,
 } from '@/lib/minimax/claim';
 import { liveAccessToken } from './account-tokens';
-import { PACE_WINDOW_DAYS } from '@/lib/accounts/weekly';
+import { accountingView, accountingViewAll } from './accounting';
 import { formatShortDate } from '@/lib/format';
+import type { SessionUser } from '@/lib/auth/rbac';
 
 /**
  * Ежесуточный забор бонусов MiniMax + забор в момент выдачи.
@@ -187,7 +188,15 @@ export async function sweepDailyBonus(
 type BonusRowWrite = {
   userId: number;
   accountId: number;
-  /** Московская дата суток (ключ строки). */
+  /**
+   * Московская дата суток (ключ строки в БД).
+   *
+   * Ключ строки леджера — `UNIQUE (account_id, used_on)`, и менять его нельзя:
+   * живая проба продан 01.12.2026 показала, что под ключом «аккаунт × операционные
+   * сутки» у 74 аккаунтов в одних сутках оказалось бы ДВЕ клетки (забор в 05:00
+   * МСК клетки N и забор потребителя в 00:00–03:00 МСК клетки N+1) — такой
+   * индекс стёр бы вторую клетку.
+   */
   date: string;
   /** Клетка вендора (1..7). */
   dayNo: number;
@@ -259,7 +268,24 @@ async function writeBonusRow(row: BonusRowWrite): Promise<void> {
     }
   }
 
-  // 2. Строки с таким забором нет — пишем строку за московскую дату.
+  // 2. Строки с таким забором нет — ищем строку за московскую дату.
+  //
+  //    Ищем по ТОЧНОМУ ключу строки — `(account_id, used_on)`. Именно он стоит
+  //    уникальным индексом в БД (`accounts_daily_bonus_account_day_uq`), и
+  //    искать по чему-то другому нельзя: живая проба продан 01.12.2026 показала,
+  //    что у 74 аккаунтов в одних операционных сутках лежат ДВЕ клетки (забор
+  //    в 05:00 МСК клетки N и забор потребителя в 00:00–03:00 МСК клетки N+1).
+  //    Поиск по «аккаунт × операционные сутки» нашёл бы одну из двух и стёр бы
+  //    вторую — то есть сломал бы выдачу.
+  //
+  //    Граница суток при этом не теряется: день клетки считается ПРОИЗВОДНО от
+  //    момента забора (`operationalDayKey`, `lib/accounts/accounting.ts`), и
+  //    именно он определяет, в какие сутки попадёт забор в отчётности. Окно
+  //    00:00–03:00 МСК не выбрасывает бонус в чужой день — день выводится из
+  //    момента, а не из календарной даты строки.
+  //
+  //    Обратной записи истории нет: переписывать прошлое без решения владельца
+  //    нельзя.
   const [existing] = await db
     .select({
       id: accountsDailyBonus.id,
@@ -454,7 +480,10 @@ export async function claimForIssue(params: {
  * **Строка — по забору, а не по дате.** Отметку о выдаче пишем в строку с тем же
  * `claim_id`: вендорские сутки и наши московские — разные календари (в окне
  * 00:00–03:00 МСК наши сутки уже сменились, а вендорские — ещё нет), и строка «по
- * дате» оказалась бы не про ту клетку. Без `claimId` — по дате (как раньше).
+ * дате» оказалась бы не про ту клетку.
+ *
+ * Без `claimId` ищем по дате строки (`used_on`) — как и раньше: это точный ключ
+ * строки леджера, и никакая другая строка под него не подставится.
  */
 export async function markBonusHanded(
   accountId: number,
@@ -498,24 +527,37 @@ export async function markBonusHanded(
     .where(eq(accountsDailyBonus.id, row.id));
 }
 
-/** Сводка за сутки: забрали / отдали / потрачено / осталось. */
+/**
+ * Сводка за сутки: забрали / отдали / потрачено / осталось.
+ *
+ * **Из того же леджера и по тем же правилам**, что и все остальные блоки
+ * (промт КАРМАНА #458): «потрачено» — это очки, которые ФАКТИЧЕСКИ сгорели, а
+ * «осталось» — остаток по единому источнику. Раньше здесь жила вторая трактовка
+ * «потрачено» (очки клеток, которые забрал потребитель мимо нас), и из-за неё
+ * в логе обхода и на экране стояли разные числа об одном и том же.
+ */
 export type DailyBonusStats = {
+  /** Ключ операционных суток ('YYYY-MM-DD'). */
   date: string;
-  /** Строк в леджере (аккаунтов, чей бонус забирали). */
+  /** Сколько аккаунтов клетку забрали за сутки. */
   accounts: number;
   /** Забрали мы (claim_result = 1). */
   claimed: number;
-  /** Уже было получено сегодня. */
+  /** Клетку забрал потребитель мимо нас (claim_result ≠ 1). */
   already: number;
-  /** Очков в банке (номинал). */
+  /** Очки клеток, которые забрал потребитель мимо нас. */
+  alreadyPoints: number;
+  /** Очки забрали мы за сутки. */
   points: number;
   /** Сколько аккаунтов отдали. */
   handed: number;
   /** Сколько очков отдали. */
   handedPoints: number;
-  /** Очки тех аккаунтов, чью клетку забрал потребитель (потрачены). */
+  /** Сколько клеток СГОРЕЛО (фактический расход). */
+  spent: number;
+  /** Сколько очков сгорело (фактический расход). */
   spentPoints: number;
-  /** Осталось неиспользованным. */
+  /** Осталось в банке: наши клетки, которые мы ещё не отдали. */
   leftPoints: number;
   /**
    * Сколько аккаунтов несут тысячные очки — по ЛЕДЖЕРУ (правда), а не по модели
@@ -529,90 +571,57 @@ export type DailyBonusStats = {
 };
 
 /**
- * Статистика за московские сутки.
+ * Сводка за сутки — из ЕДИНОГО источника правды (леджер `accounts_daily_bonus`).
  *
- * **«Потрачено» — это очки тех аккаунтов, чью клетку забрал НЕ мы** (потребитель):
- * клетка вендора сдвигается только в день использования, поэтому у пропущенного
- * аккаунта клетка стоит на месте и даёт очки, которые потребитель забрал и потратил
- * (возможно, вчера). Панель остатка НЕ показывает (`points` клетки — её номинал),
- * поэтому единственный верный признак — `claim_result` из ответа на забор.
- *
- * «Осталось» — очки, которые забрали мы и которые ещё лежат на аккаунтах (минус
- * отданные потребителям).
+ * @param date ключ операционных суток ('YYYY-MM-DD'). Обход идёт в 05:00 МСК, и
+ *   его московская дата в этот момент совпадает с ключом суток.
  */
 export async function dailyBonusStats(
   date: string = moscowToday(),
 ): Promise<DailyBonusStats> {
-  const rows = await db
-    .select({
-      dayNo: accountsDailyBonus.dayNo,
-      points: accountsDailyBonus.points,
-      remaining: accountsDailyBonus.remaining,
-      claimResult: accountsDailyBonus.claimResult,
-      handedAt: accountsDailyBonus.handedAt,
-      handedPoints: accountsDailyBonus.handedPoints,
-      projectId: accountsDailyBonus.handedToProjectId,
-    })
-    .from(accountsDailyBonus)
-    .where(eq(accountsDailyBonus.usedOn, date));
+  const view = await accountingViewAll(new Date(), { from: date, to: date });
+  const day = view.report.days.find((item) => item.day === date);
+  const cells = view.cells.filter((cell) => cell.claimedDay === date);
 
-  const ours = rows.filter((r) => r.claimResult === CLAIM_RESULT_CLAIMED);
-  const theirs = rows.filter((r) => r.claimResult !== CLAIM_RESULT_CLAIMED);
-  const stats: DailyBonusStats = {
-    date,
-    accounts: rows.length,
-    claimed: ours.length,
-    already: theirs.length,
-    points: ours.reduce((sum, r) => sum + r.points, 0),
-    handed: rows.filter((r) => r.handedAt !== null).length,
-    handedPoints: rows.reduce((sum, r) => sum + (r.handedPoints ?? 0), 0),
-    // Очки, ушедшие к потребителю без нашего забора: их клетку забрали и потратили
-    // без нас (обычно — ночью, пока аккаунт не использовали).
-    spentPoints: theirs.reduce((sum, r) => sum + r.points, 0),
-    // Тысячные — по номиналу клетки из леджера (ответ вендора), а не по модели.
-    thousands: rows.filter((r) => r.points >= 1000).length,
-    leftPoints: Math.max(
-      0,
-      ours.reduce((sum, r) => sum + r.points, 0) -
-        rows.reduce((sum, r) => sum + (r.handedPoints ?? 0), 0),
-    ),
-    byCell: [],
-    byProject: [],
-  };
-
-  const cells = new Map<number, { accounts: number; points: number }>();
-  for (const row of rows) {
-    const cell = cells.get(row.dayNo) ?? { accounts: 0, points: 0 };
-    cell.accounts += 1;
-    cell.points += row.points;
-    cells.set(row.dayNo, cell);
+  const byCell = new Map<number, { accounts: number; points: number }>();
+  for (const cell of cells) {
+    const item = byCell.get(cell.cell) ?? { accounts: 0, points: 0 };
+    item.accounts += 1;
+    item.points += cell.points;
+    byCell.set(cell.cell, item);
   }
-  stats.byCell = [...cells.entries()]
-    .map(([cell, v]) => ({ cell, ...v }))
-    .sort((a, b) => a.cell - b.cell);
 
-  const projectIds = [...new Set(rows.map((r) => r.projectId).filter((v): v is number => v !== null))];
-  const projects = projectIds.length
-    ? await db
-        .select({ id: accountsProject.id, name: accountsProject.name })
-        .from(accountsProject)
-        .where(inArray(accountsProject.id, projectIds))
-    : [];
-  const nameById = new Map(projects.map((p) => [p.id, p.name]));
   const byProject = new Map<string, { accounts: number; points: number }>();
-  for (const row of rows) {
-    if (row.handedAt === null) continue;
-    const name = row.projectId === null ? '(без комнаты)' : (nameById.get(row.projectId) ?? '—');
+  for (const cell of view.cells) {
+    if (!cell.handed || cell.handedDay !== date) continue;
+    const name =
+      cell.projectId === null ? '(без комнаты)' : (view.projectNames.get(cell.projectId) ?? '—');
     const item = byProject.get(name) ?? { accounts: 0, points: 0 };
     item.accounts += 1;
-    item.points += row.handedPoints ?? 0;
+    item.points += cell.handedPoints ?? 0;
     byProject.set(name, item);
   }
-  stats.byProject = [...byProject.entries()]
-    .map(([project, v]) => ({ project, ...v }))
-    .sort((a, b) => b.accounts - a.accounts);
 
-  return stats;
+  return {
+    date,
+    accounts: day?.claimedAccounts ?? 0,
+    claimed: day?.collected ?? 0,
+    already: day?.consumerClaimed ?? 0,
+    alreadyPoints: day?.consumerClaimedPoints ?? 0,
+    points: day?.collectedPoints ?? 0,
+    handed: day?.handed ?? 0,
+    handedPoints: day?.handedPoints ?? 0,
+    spent: day?.spent ?? 0,
+    spentPoints: day?.spentPoints ?? 0,
+    leftPoints: view.report.balance.points,
+    thousands: day?.thousands ?? 0,
+    byCell: [...byCell.entries()]
+      .map(([cell, v]) => ({ cell, ...v }))
+      .sort((a, b) => a.cell - b.cell),
+    byProject: [...byProject.entries()]
+      .map(([project, v]) => ({ project, ...v }))
+      .sort((a, b) => b.accounts - a.accounts),
+  };
 }
 
 /**
@@ -667,6 +676,13 @@ export type OperationalBonusStats = {
   to: string;
   /** Московская дата начала суток ('YYYY-MM-DD'). */
   date: string;
+  /**
+   * Первый день, за который данные ЕСТЬ (null — данных нет вовсе).
+   *
+   * Дни ДО него — не «ноль», а «нет данных»: лежера ещё не было. Графики и
+   * таблицы не рисуют их нулём (см. `fillDailySeries`).
+   */
+  firstDay: string | null;
   /** Подпись окна: '20.11 → 21.11'. */
   label: string;
   /** Сколько клеток забрали МЫ за сутки. */
@@ -724,231 +740,89 @@ export type OperationalBonusStats = {
 const DAY_MS = 24 * 3_600_000;
 
 /**
- * Сколько суток живёт очко клетки (окно сгорания у вендора).
+ * Сводка по **операционным суткам** — окну 05:00→05:00 МСК (заказ владельца 21.11,
+ * переписано 01.12.2026 по промту КАРМАНА #458).
  *
- * Ответ вендора на забор отдаёт `expire_at_ms`: клетка 18.11 дожила до 17.12 —
- * месяц. Значит «осталось на аккаунтах» — это не одно число, а два: клетки
- * текущих суток (свежие) и клетки прошлых суток (тоже ещё живые, но это уже
- * вчерашний забор).
+ * ## Почему не календарный день
+ *
+ * У Кармана сутки начинаются в 05:00 МСК: в этот момент утренний обход забирает
+ * бонус по всем аккаунтам, и с этого момента очки на них свежие. Значит «сегодня» у
+ * владельца — это окно `[D 05:00, D+1 05:00)`, а не календарная дата D.
+ *
+ * ## Откуда цифры
+ *
+ * **Из одного источника — леджера `accounts_daily_bonus`** (канонический отчёт
+ * `lib/services/accounting.ts`). Раньше свод собирался девятью отдельными
+ * запросами по разным окнам, а «потрачено» в соседнем блоке считалось из трёх
+ * пересекающихся групп — из-за этого цифры в разных блоках расходились. Теперь
+ * оба блока читают ОДНИ и те же числа, и расхождение между ними равно нулю.
+ *
+ * ## Что считаем по окну, а что — «на сейчас»
+ *
+ * - **Поток** (окно): сколько забрали, сколько отдали, сколько забрал потребитель —
+ *   по времени события (`claimed_at` / `handed_at` / `spent_at`).
+ * - **Остаток** (на сейчас, не окно): наши клетки, которые ещё не отдали. Это сток,
+ *   а не поток: он копится сутками и в окно не вписывается.
  */
-const CELL_POINTS_LIVE_DAYS = 30;
-
 export async function operationalBonusStats(
+  user: SessionUser,
   now: Date = new Date(),
 ): Promise<OperationalBonusStats> {
+  const { report, cells, projectNames } = await accountingView(user, now);
   const from = operationalDayStart(now);
   const to = new Date(from.getTime() + DAY_MS);
   const fromIso = from.toISOString();
   const toIso = to.toISOString();
 
-  // Окно суток по времени события: забор (claimed_at) и выдача (handed_at).
-  const claimedInWindow = and(
-    gte(accountsDailyBonus.claimedAt, fromIso),
-    lt(accountsDailyBonus.claimedAt, toIso),
-  );
-  const handedInWindow = and(
-    gte(accountsDailyBonus.handedAt, fromIso),
-    lt(accountsDailyBonus.handedAt, toIso),
-  );
+  const today = report.days.find((day) => day.day === report.today);
 
-  const [
-    collected,
-    consumer,
-    claimedAccounts,
-    handed,
-    stock,
-    thousands,
-    projects,
-    paceRows,
-    cellRows,
-  ] = await Promise.all([
-    // Забрали мы.
-    db
-      .select({
-        n: sql<number>`count(*)::int`,
-        points: sql<number>`coalesce(sum(${accountsDailyBonus.points}), 0)::int`,
-      })
-      .from(accountsDailyBonus)
-      .where(and(eq(accountsDailyBonus.claimResult, CLAIM_RESULT_CLAIMED), claimedInWindow)),
-    // Клетку забрал потребитель (обычно ночью) — эти очки ушли мимо нас.
-    db
-      .select({
-        n: sql<number>`count(*)::int`,
-        points: sql<number>`coalesce(sum(${accountsDailyBonus.points}), 0)::int`,
-      })
-      .from(accountsDailyBonus)
-      .where(and(ne(accountsDailyBonus.claimResult, CLAIM_RESULT_CLAIMED), claimedInWindow)),
-    // Сколько РАЗНЫХ аккаунтов клетку забрали за сутки (наши и чужие): это и есть
-    // «сколько аккаунтов обход обошёл».
-    db
-      .select({ n: sql<number>`count(distinct ${accountsDailyBonus.accountId})::int` })
-      .from(accountsDailyBonus)
-      .where(claimedInWindow),
-    // Отдали за сутки.
-    db
-      .select({
-        n: sql<number>`count(*)::int`,
-        points: sql<number>`coalesce(sum(${accountsDailyBonus.handedPoints}), 0)::int`,
-      })
-      .from(accountsDailyBonus)
-      .where(and(isNotNull(accountsDailyBonus.handedAt), handedInWindow)),
-    // Остаток на аккаунтах — НА СЕЙЧАС, не за окно. Свежая часть (клетки,
-    // забранные в текущих операционных сутках) и старая (за прошлые сутки) —
-    // раздельно: «осталось 173 200» без разбора значило две разные вещи.
-    db
-      .select({
-        points: sql<number>`coalesce(sum(${accountsDailyBonus.points}), 0)::int`,
-        accounts: sql<number>`count(distinct ${accountsDailyBonus.accountId})::int`,
-        cells: sql<number>`count(*)::int`,
-        freshPoints: sql<number>`coalesce(sum(${accountsDailyBonus.points}) filter (where ${accountsDailyBonus.claimedAt} >= ${fromIso}), 0)::int`,
-        freshCells: sql<number>`count(*) filter (where ${accountsDailyBonus.claimedAt} >= ${fromIso})::int`,
-        freshAccounts: sql<number>`count(distinct ${accountsDailyBonus.accountId}) filter (where ${accountsDailyBonus.claimedAt} >= ${fromIso})::int`,
-        freshThousands: sql<number>`count(*) filter (where ${accountsDailyBonus.claimedAt} >= ${fromIso} and ${accountsDailyBonus.points} >= 1000)::int`,
-        freshThousandsPoints: sql<number>`coalesce(sum(${accountsDailyBonus.points}) filter (where ${accountsDailyBonus.claimedAt} >= ${fromIso} and ${accountsDailyBonus.points} >= 1000), 0)::int`,
-        olderPoints: sql<number>`coalesce(sum(${accountsDailyBonus.points}) filter (where ${accountsDailyBonus.claimedAt} < ${fromIso}), 0)::int`,
-        olderCells: sql<number>`count(*) filter (where ${accountsDailyBonus.claimedAt} < ${fromIso})::int`,
-      })
-      .from(accountsDailyBonus)
-      .where(
-        and(eq(accountsDailyBonus.claimResult, CLAIM_RESULT_CLAIMED), isNull(accountsDailyBonus.handedAt)),
-      ),
-    // Тысячные клетки за сутки.
-    db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(accountsDailyBonus)
-      .where(
-        and(
-          eq(accountsDailyBonus.claimResult, CLAIM_RESULT_CLAIMED),
-          sql`${accountsDailyBonus.points} >= 1000`,
-          claimedInWindow,
-        ),
-      ),
-    // Куда ушло по комнатам-потребителям.
-    db
-      .select({
-        projectId: accountsDailyBonus.handedToProjectId,
-        projectName: accountsProject.name,
-        n: sql<number>`count(*)::int`,
-        points: sql<number>`coalesce(sum(${accountsDailyBonus.handedPoints}), 0)::int`,
-      })
-      .from(accountsDailyBonus)
-      .leftJoin(accountsProject, eq(accountsProject.id, accountsDailyBonus.handedToProjectId))
-      .where(and(isNotNull(accountsDailyBonus.handedAt), handedInWindow))
-      .groupBy(accountsDailyBonus.handedToProjectId, accountsProject.name),
-    // Срез темпа: последние полные операционные сутки (текущее окно в срез не входит).
-    db
-      .select({
-        handedAt: accountsDailyBonus.handedAt,
-        points: accountsDailyBonus.handedPoints,
-      })
-      .from(accountsDailyBonus)
-      .where(
-        and(
-          isNotNull(accountsDailyBonus.handedAt),
-          gte(
-            accountsDailyBonus.handedAt,
-            new Date(from.getTime() - PACE_WINDOW_DAYS * DAY_MS).toISOString(),
-          ),
-          lt(accountsDailyBonus.handedAt, fromIso),
-        ),
-      ),
-    // Клетки вендора по аккаунтам — последний забор каждого (текущая клетка) и
-    // проверка, что нить не рвалась. Живёт столько же, сколько живут очки клетки.
-    db
-      .select({
-        accountId: accountsDailyBonus.accountId,
-        dayNo: accountsDailyBonus.dayNo,
-        points: accountsDailyBonus.points,
-        claimedAt: accountsDailyBonus.claimedAt,
-      })
-      .from(accountsDailyBonus)
-      .where(
-        gte(
-          accountsDailyBonus.claimedAt,
-          new Date(from.getTime() - CELL_POINTS_LIVE_DAYS * DAY_MS).toISOString(),
-        ),
-      )
-      .orderBy(accountsDailyBonus.accountId, accountsDailyBonus.claimedAt),
-  ]);
-
-  // Темп: сутки без выдач НЕ считаем (нулевой расход ≠ отсутствие спроса).
-  const sliceStart = from.getTime() - PACE_WINDOW_DAYS * DAY_MS;
-  const byDay = new Map<number, number>();
-  for (const row of paceRows) {
-    if (!row.handedAt) continue;
-    const index = Math.floor((new Date(row.handedAt).getTime() - sliceStart) / DAY_MS);
-    byDay.set(index, (byDay.get(index) ?? 0) + (row.points ?? 0));
-  }
-  let slicePoints = 0;
-  for (const points of byDay.values()) slicePoints += points;
-  const sliceDays = byDay.size;
-  // Срез показывает ФАКТИЧЕСКИЕ дни с данными: леджер живёт не с начала окна,
-  // и «11.11—20.11» на панели выглядело как десять суток среднего, хотя среднее
-  // считалось по трём.
-  const dayIndexes = [...byDay.keys()].sort((a, b) => a - b);
-  const firstDay = dayIndexes[0] ?? 0;
-  const lastDay = dayIndexes[dayIndexes.length - 1] ?? 0;
-
-  // Текущая клетка вендора по каждому аккаунту (последний забор) и проверка
-  // нити: клетка растёт на 1 за сутки, пока серия не сгорела.
-  const currentCell = new Map<number, { cell: number; points: number }>();
-  const lastCell = new Map<number, number>();
-  let seriesBroken = 0;
-  const broken = new Set<number>();
-  for (const row of cellRows) {
-    if (row.dayNo <= 0) continue;
-    const previous = lastCell.get(row.accountId);
-    if (previous !== undefined && row.dayNo !== (previous % 7) + 1) broken.add(row.accountId);
-    lastCell.set(row.accountId, row.dayNo);
-    currentCell.set(row.accountId, { cell: row.dayNo, points: row.points });
-  }
-  seriesBroken = broken.size;
-  const cellMap = new Map<number, { cell: number; points: number; accounts: number }>();
-  for (const { cell, points } of currentCell.values()) {
-    const item = cellMap.get(cell) ?? { cell, points, accounts: 0 };
+  // Куда ушло по комнатам-потребителям (сырые названия комнат, как и раньше).
+  const byProjectMap = new Map<string, { project: string; accounts: number; points: number }>();
+  for (const cell of cells) {
+    if (!cell.handed || cell.handedDay !== report.today) continue;
+    const name =
+      cell.projectId === null
+        ? '(без комнаты)'
+        : (projectNames.get(cell.projectId) ?? '—');
+    const item = byProjectMap.get(name) ?? { project: name, accounts: 0, points: 0 };
     item.accounts += 1;
-    cellMap.set(cell, item);
+    item.points += cell.handedPoints ?? 0;
+    byProjectMap.set(name, item);
   }
-  const cells = [...cellMap.values()].sort((a, b) => a.cell - b.cell);
 
-  const date = moscowToday(from);
+  const date = report.today;
   const toDate = moscowToday(to);
 
   return {
     from: fromIso,
     to: toIso,
     date,
+    firstDay: report.firstDay,
     label: `${formatShortDate(date)} → ${formatShortDate(toDate)}`,
-    collected: collected[0]?.n ?? 0,
-    collectedPoints: collected[0]?.points ?? 0,
-    consumerTaken: consumer[0]?.n ?? 0,
-    consumerTakenPoints: consumer[0]?.points ?? 0,
-    claimedAccounts: claimedAccounts[0]?.n ?? 0,
-    handed: handed[0]?.n ?? 0,
-    handedPoints: handed[0]?.points ?? 0,
-    stockPoints: stock[0]?.points ?? 0,
-    stockAccounts: stock[0]?.accounts ?? 0,
-    stockCells: stock[0]?.cells ?? 0,
-    thousands: thousands[0]?.n ?? 0,
-    freshPoints: stock[0]?.freshPoints ?? 0,
-    freshCells: stock[0]?.freshCells ?? 0,
-    freshAccounts: stock[0]?.freshAccounts ?? 0,
-    freshThousands: stock[0]?.freshThousands ?? 0,
-    freshThousandsPoints: stock[0]?.freshThousandsPoints ?? 0,
-    olderPoints: stock[0]?.olderPoints ?? 0,
-    olderCells: stock[0]?.olderCells ?? 0,
-    cells,
-    seriesBroken,
-    pointsPerDay: sliceDays > 0 ? slicePoints / sliceDays : null,
-    sliceDays,
-    sliceFrom: moscowToday(new Date(sliceStart + firstDay * DAY_MS)),
-    sliceTo: moscowToday(new Date(sliceStart + lastDay * DAY_MS)),
-    byProject: projects
-      .map((row) => ({
-        project: row.projectId === null ? '(без комнаты)' : (row.projectName ?? '—'),
-        accounts: row.n,
-        points: row.points,
-      }))
-      .sort((a, b) => b.points - a.points),
+    collected: today?.collected ?? 0,
+    collectedPoints: today?.collectedPoints ?? 0,
+    consumerTaken: today?.consumerClaimed ?? 0,
+    consumerTakenPoints: today?.consumerClaimedPoints ?? 0,
+    claimedAccounts: today?.claimedAccounts ?? 0,
+    handed: today?.handed ?? 0,
+    handedPoints: today?.handedPoints ?? 0,
+    stockPoints: report.balance.points,
+    stockAccounts: report.balance.accounts,
+    stockCells: report.balance.cells,
+    thousands: today?.thousands ?? 0,
+    freshPoints: report.balance.freshPoints,
+    freshCells: report.balance.freshCells,
+    freshAccounts: report.balance.freshAccounts,
+    freshThousands: report.balance.freshThousands,
+    freshThousandsPoints: report.balance.freshThousandsPoints,
+    olderPoints: report.balance.olderPoints,
+    olderCells: report.balance.olderCells,
+    cells: report.cells,
+    seriesBroken: report.seriesBroken,
+    pointsPerDay: report.pointsPerDay,
+    sliceDays: report.sliceDays,
+    sliceFrom: report.sliceFrom,
+    sliceTo: report.sliceTo,
+    byProject: [...byProjectMap.values()].sort((a, b) => b.points - a.points),
   };
 }

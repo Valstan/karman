@@ -21,6 +21,7 @@ import {
 } from '@/lib/services/account-tokens';
 import { moscowToday } from '@/lib/accounts/rotation';
 import { claimForIssue, markBonusHanded } from '@/lib/services/minimax-daily-bonus';
+import { markCellSpent } from '@/lib/services/accounting';
 import { timezoneForRoom } from '@/lib/services/minimax-daily';
 import { pointsForIndex, weeklyQuota } from '@/lib/accounts/weekly';
 import {
@@ -320,21 +321,38 @@ export async function recordObservation(
   );
   const expectedIndex = quota.nextIndex ?? null;
   const expectedPoints = expectedIndex !== null ? pointsForIndex(expectedIndex) : null;
+  const clientPoints = input.points ?? null;
+  const clientIndex = input.activationIndex ?? null;
+  // Прислал ли потребитель ФАКТ (очки или номер клетки с панели MiniMax).
+  //
+  // **Пустое наблюдение не имеет права затирать факт вендора.** Потребитель
+  // (матрица РМЗ) шлёт только `account_id`: очков у него нет — в её коде прямо
+  // сказано «очки и клетку мы не отправляем: это факт панели MiniMax, которого у
+  // нас нет, — Карман посчитает их сам (source: computed)». Раньше мы и писали
+  // «посчитает сам» — то есть СВОЮ МОДЕЛЬ, и клетка вендора (например 7 = 1000
+  // очков) затиралась модельной (2 = 400 очков).
+  //
+  // Живой ущерб на проде 01.12: 29.11 леджер показывал 20 400 очков за сутки, а
+  // журнал — 1 400 (20 строк из 21 затирались). Это и есть «расход падает».
+  const hasClientFact = clientPoints !== null || clientIndex !== null;
   const resolution = resolveActivation(
-    { points: input.points ?? null, activationIndex: input.activationIndex ?? null },
+    { points: clientPoints, activationIndex: clientIndex },
     quota,
     { points: expectedPoints, index: expectedIndex },
   );
 
-  // Факт — истина: правим свои числа (очки и клетку). Проект, метка и окно — наши.
-  await db
-    .update(accountsUsage)
-    .set({ tokens: resolution.points, activationIndex: resolution.index })
-    .where(eq(accountsUsage.id, row.id));
-  await db
-    .update(accountsAccount)
-    .set({ lastTokens: resolution.points })
-    .where(eq(accountsAccount.id, accountId));
+  if (hasClientFact) {
+    // Факт потребителя — истина: правим свои числа (очки и клетку). Проект,
+    // метка и окно — наши.
+    await db
+      .update(accountsUsage)
+      .set({ tokens: resolution.points, activationIndex: resolution.index })
+      .where(eq(accountsUsage.id, row.id));
+    await db
+      .update(accountsAccount)
+      .set({ lastTokens: resolution.points })
+      .where(eq(accountsAccount.id, accountId));
+  }
 
   const cellMismatch =
     expectedIndex !== null &&
@@ -349,10 +367,22 @@ export async function recordObservation(
     'minimax_observed',
     `наблюдение по аккаунту #${accountId}: очки ${resolution.points}, клетка ${
       resolution.index ?? '-'
-    }${cellMismatch || pointsMismatch ? ' — расходится с предсказанием' : ''}`,
+    }${cellMismatch || pointsMismatch ? ' — расходится с предсказанием' : ''}${
+      hasClientFact ? '' : ' — без очков от потребителя'
+    }`,
     ip,
     caller.actor,
   );
+
+  // **ФАКТИЧЕСКИЙ РАСХОД.** Потребитель взял аккаунт и поработал на нём — значит
+  // очки его клетки сгорели. До 01.12 (промт КАРМАНА #458) это НИГДЕ не писалось,
+  // и «сколько аккаунтов тратится в день» было не ответом, а пересказом выдачи.
+  //
+  // Что именно сгорело — номинал клетки (400 или 1000): клетка вендора
+  // одноразовая, второй порции по ней не будет. Сколько очков потребитель
+  // ИМЕННО израсходовал — узнать нельзя: вендор остаток не отдаёт. Это
+  // зафиксированный пробел (см. `docs/notes/458-accounting-audit.md`).
+  await markCellSpent({ accountId, by: 'consumer', at: now });
 
   return {
     ok: true,
