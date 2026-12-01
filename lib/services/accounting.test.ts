@@ -6,6 +6,7 @@ import { accountsAccount, accountsDailyBonus, accountsProject } from '@/lib/db/s
 import type { SessionUser } from '@/lib/auth/rbac';
 import { trafficStats } from '@/lib/services/minimax-traffic';
 import { operationalBonusStats } from '@/lib/services/minimax-daily-bonus';
+import { markCellSpent } from '@/lib/services/accounting';
 
 /**
  * Гейт единого источника правды на уровне СЕРВИСА (промт КАРМАНА #458).
@@ -165,5 +166,60 @@ describe('два экрана — одни числа (промт КАРМАНА
     const after = await trafficStats(OWNER, NOW);
     expect(after.spent).toBe(1);
     expect(after.spentPoints).toBe(1000);
+  });
+});
+
+describe('запись фактического списания (промт КАРМАНА #458)', () => {
+  it('потребитель сжёг клетку, которую мы отдали комнате — и повтор не списывает дважды', async () => {
+    const projectId = await makeProject('Мозг');
+    const accountId = await makeAccount('Работающий');
+    await makeCell({
+      accountId,
+      dayNo: 4,
+      points: 1000,
+      handedAt: IN_WINDOW,
+      handedPoints: 1000,
+      projectId,
+    });
+
+    expect(await markCellSpent({ accountId, by: 'consumer', at: new Date(IN_WINDOW) })).toBe(true);
+    const [row] = await refs.current!
+      .select()
+      .from(accountsDailyBonus)
+      .where(eq(accountsDailyBonus.accountId, accountId));
+    expect(row!.spentAt).not.toBeNull();
+    expect(new Date(row!.spentAt!).toISOString()).toBe(IN_WINDOW);
+    expect(row!.spentPoints).toBe(1000);
+    expect(row!.spentBy).toBe('consumer');
+
+    // Идемпотентно: клетка, уже помеченная сгоревшей, второй раз не помечается.
+    expect(await markCellSpent({ accountId, by: 'consumer', at: new Date(IN_WINDOW) })).toBe(false);
+  });
+
+  it('владелец сжёг клетку, которую мы забрали и не отдали комнате', async () => {
+    const accountId = await makeAccount('Свой');
+    await makeCell({ accountId, dayNo: 5, points: 400 });
+
+    expect(await markCellSpent({ accountId, by: 'owner', at: new Date(IN_WINDOW) })).toBe(true);
+    const [row] = await refs.current!
+      .select()
+      .from(accountsDailyBonus)
+      .where(eq(accountsDailyBonus.accountId, accountId));
+    expect(row!.spentBy).toBe('owner');
+    expect(row!.spentPoints).toBe(400);
+  });
+
+  it('выдачу владельцу потребитель не списывает — это не его клетка', async () => {
+    const accountId = await makeAccount('Выдан владельцу');
+    await makeCell({
+      accountId,
+      dayNo: 4,
+      points: 400,
+      handedAt: IN_WINDOW,
+      handedPoints: 400,
+      projectId: null,
+    });
+
+    expect(await markCellSpent({ accountId, by: 'consumer', at: new Date(IN_WINDOW) })).toBe(false);
   });
 });

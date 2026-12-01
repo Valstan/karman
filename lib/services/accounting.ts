@@ -214,7 +214,11 @@ export async function markCellSpent(params: {
   const at = params.at ?? new Date();
   const by = params.by;
 
-  // Клетка, которую МЫ отдали и которая ещё не сгорела.
+  // Клетка, которую МЫ отдали КОМНАТЕ и которая ещё не сгорела.
+  //
+  // Именно комнате: потребитель получает аккаунт только через выдачу комнате
+  // (`handed_to_project_id` — id комнаты), а выдача владельцу его кнопкой —
+  // это другая история, и её сгорание помечает владелец (`by: 'owner'`).
   const [handed] = await db
     .select({
       id: accountsDailyBonus.id,
@@ -227,6 +231,7 @@ export async function markCellSpent(params: {
       and(
         eq(accountsDailyBonus.accountId, params.accountId),
         isNotNull(accountsDailyBonus.handedAt),
+        isNotNull(accountsDailyBonus.handedToProjectId),
         isNull(accountsDailyBonus.spentAt),
       ),
     )
