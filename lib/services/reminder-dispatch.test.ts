@@ -4,6 +4,8 @@ import { eq } from 'drizzle-orm';
 import { createTestDb, type TestDb } from '@/lib/db/test-db';
 import { reminder, reminderDelivery, reminderSchedule, telegramLink } from '@/lib/db/schema';
 import { dispatchDueReminders } from '@/lib/services/reminder-dispatch';
+import type { AdvisoryLockPool } from '@/lib/db/advisory-lock';
+import { createFakeAdvisoryPool, type FakePoolState } from '@/lib/db/test-pool';
 
 /**
  * Гейт слота доставки в диспетчере напоминаний.
@@ -19,11 +21,24 @@ import { dispatchDueReminders } from '@/lib/services/reminder-dispatch';
  *
  * Тест стоит на настоящем Postgres (pglite) — поведение `ON CONFLICT … WHERE`
  * на пересечении с UNIQUE-ограничением и есть тот дефект, который ловится.
+ *
+ * Вторая часть гейта — блокировка диспетчера (промт КАРМАНА #502): advisory-лок
+ * принадлежит СЕССИИ, а раньше замок и размок шли через пул, то есть размок
+ * мог уйти на чужую сессию и не сработать. Свойства сессионной блокировки
+ * проверяет `lib/db/advisory-lock.test.ts`, а здесь — что диспетчер блокировку
+ * РЕАЛЬНО берёт (на закреплённом соединении) и уважает чужую.
  */
-const refs = vi.hoisted(() => ({ current: undefined as TestDb | undefined }));
+const refs = vi.hoisted(() => ({
+  current: undefined as TestDb | undefined,
+  pool: undefined as AdvisoryLockPool | undefined,
+  poolState: undefined as FakePoolState | undefined,
+}));
 vi.mock('@/lib/db/client', () => ({
   get db() {
     return refs.current;
+  },
+  get pool() {
+    return refs.pool;
   },
 }));
 
@@ -49,6 +64,10 @@ beforeEach(async () => {
   pg = t.pg;
   refs.current = t.db;
   tg.sendMessage.mockReset();
+  // Пул соединений с честной семантикой сессионных advisory-логов (lib/db/test-pool.ts).
+  const fake = createFakeAdvisoryPool();
+  refs.pool = fake.pool;
+  refs.poolState = fake.state;
 });
 
 afterEach(async () => {
@@ -137,5 +156,45 @@ describe('диспетчер напоминаний — слот доставк�
     const res = await dispatchDueReminders();
     expect(res.sent).toBe(0);
     expect(tg.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Блокировка диспетчера (промт КАРМАНА #502).
+ *
+ * Старый путь брал advisory-лок и снимал его через ПУЛ (`db.execute(...)`).
+ * Advisory-лок принадлежит СЕССИИ: размок на чужой сессии не снимает ничего.
+ * Значит старый путь мог оставить блокировку висеть навсегда, и дальше каждый
+ * тик, которому пул выдавал другое соединение, получал «занято» и молча уходил:
+ * роут отвечал 200, воркер ничего не печатал, напоминания просто переставали
+ * приходить.
+ */
+describe('диспетчер напоминаний — блокировка', () => {
+  it('блокировка берётся на закреплённом соединении пула и снимается тем же', async () => {
+    const res = await dispatchDueReminders();
+
+    // Тик отработал (блокировку взяли), а не был пропущен.
+    expect(res.locked).toBeUndefined();
+    // Ровно одно соединение взято и ровно одно возвращено в пул.
+    expect(refs.poolState!.connects()).toBe(1);
+    expect(refs.poolState!.releases()).toBe(1);
+    // Блокировка не осталась висеть — иначе следующие тики молча уходили бы.
+    expect(refs.poolState!.heldKeys()).toEqual([]);
+  });
+
+  it('занятая другим сеансом блокировка останавливает раздачу — тик пропускается', async () => {
+    await seedDueReminder();
+    // Ключ держит другая сессия (как это бывает после «зависшего» размока).
+    refs.poolState!.setBusy(true);
+    tg.sendMessage.mockResolvedValueOnce(SENT);
+
+    const res = await dispatchDueReminders();
+
+    expect(res.locked).toBe(true);
+    expect(res.sent).toBe(0);
+    expect(tg.sendMessage).not.toHaveBeenCalled();
+    // Работа не начиналась: слот не заведён.
+    const rows = await refs.current!.select().from(reminderDelivery);
+    expect(rows).toHaveLength(0);
   });
 });
