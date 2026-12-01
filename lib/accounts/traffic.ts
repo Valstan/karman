@@ -39,6 +39,7 @@ import { isSpent } from './rotation';
 import { availableIds } from './pool';
 import type { PoolLine } from './pool-stats';
 import { plural } from './pool-stats';
+import { formatNumber } from '@/lib/format';
 
 /** Одна выдача в списке «последние 10». */
 export type TrafficIssue = {
@@ -209,11 +210,6 @@ export function issuableCounts(
   return { ready: readyIds.size, withPoints };
 }
 
-/** Число с неразрывными пробелами — так владелец привык читать очки. */
-function num(value: number): string {
-  return value.toLocaleString('ru-RU');
-}
-
 /**
  * Строки блока «Текучка».
  *
@@ -235,28 +231,28 @@ export function trafficLines(
 
   lines.push({
     label: 'Всего',
-    value: `${num(stats.total)} ${plural(stats.total, 'аккаунт', 'аккаунта', 'аккаунтов')} в системе`,
+    value: `${formatNumber(stats.total)} ${plural(stats.total, 'аккаунт', 'аккаунта', 'аккаунтов')} в системе`,
   });
 
   const spentParts = [
-    `отдали ${num(stats.handed)} на ${num(stats.handedPoints)} очков`,
-    `клетку забрал потребитель — ${num(stats.consumerTaken)}`,
+    `отдали ${formatNumber(stats.handed)} на ${formatNumber(stats.handedPoints)} очков`,
+    `клетку забрал потребитель — ${formatNumber(stats.consumerTaken)}`,
   ];
   if (stats.manual > 0) {
-    spentParts.push(`вручную владельцем — ${num(stats.manual)}`);
+    spentParts.push(`вручную владельцем — ${formatNumber(stats.manual)}`);
   }
   lines.push({
     label: 'Потрачено сегодня',
     value:
-      `${num(stats.spent)} ${plural(stats.spent, 'аккаунт', 'аккаунта', 'аккаунтов')} — ` +
+      `${formatNumber(stats.spent)} ${plural(stats.spent, 'аккаунт', 'аккаунта', 'аккаунтов')} — ` +
       spentParts.join(' · '),
   });
 
   lines.push({
     label: 'Осталось',
     value:
-      `${num(pool.withPoints)} с целыми очками ` +
-      `(${num(pool.ready)} ${plural(pool.ready, 'готов', 'готовы', 'готовых')} к выдаче)`,
+      `${formatNumber(pool.withPoints)} с целыми очками ` +
+      `(${formatNumber(pool.ready)} ${plural(pool.ready, 'готов', 'готовы', 'готовых')} к выдаче)`,
   });
 
   return lines;

@@ -65,8 +65,22 @@ const creditColumns = {
   bankWebsite: creditsBank.website,
 };
 
+/**
+ * Правило отображения имени кредита: своё имя, а при пустом — имя банка.
+ *
+ * Правило было написано в ЧЕТЫРЁХ местах (здесь, в `dashboard.ts` — дважды и в
+ * `payments.ts`), и это четыре копии одного решения: правка одной молча
+ * расходилась с тремя другими. Теперь оно одно — здесь.
+ *
+ * Возвращается ИМЕННО `rawName`, а не обрезанное: имя хранится как ввёл
+ * человек, обрезка — дело отображения, а не правила.
+ */
+export function creditDisplayName(rawName: string | null | undefined, bankName: string): string {
+  return rawName?.trim() ? rawName : bankName;
+}
+
 function withDisplayName(row: Omit<CreditListItem, 'name'>): CreditListItem {
-  return { ...row, name: row.rawName?.trim() ? row.rawName : row.bankName };
+  return { ...row, name: creditDisplayName(row.rawName, row.bankName) };
 }
 
 export async function listCredits(user: SessionUser): Promise<CreditListItem[]> {

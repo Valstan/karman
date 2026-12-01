@@ -82,6 +82,21 @@ export function formatShortDate(value: string): string {
   return `${value.slice(8, 10)}.${value.slice(5, 7)}`;
 }
 
+/**
+ * Целое число с неразрывным пробелом между разрядами — так владелец привык
+ * читать очки и счётчики.
+ *
+ * Правило было написано дважды, своими копиями в двух сервисах «Минимакса»
+ * (`lib/accounts/traffic.ts` и `lib/accounts/pool-stats.ts`), и правка одной
+ * молча расходилась со второй. Теперь оно одно — здесь.
+ *
+ * Разделитель разрядов — неразрывный пробел (U+00A0): обычным пробелом та же
+ * строка не совпадёт, поэтому ожидания в тестах собираются этой же функцией.
+ */
+export function formatNumber(value: number): string {
+  return value.toLocaleString('ru-RU');
+}
+
 export function formatPercent(value: string | number | null | undefined): string {
   if (value === null || value === undefined || value === '') {
     return '—';

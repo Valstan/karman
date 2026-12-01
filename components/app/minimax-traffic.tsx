@@ -14,6 +14,7 @@ import {
   type TrafficIssue,
   type TrafficStats,
 } from '@/lib/accounts/traffic';
+import { formatNumber } from '@/lib/format';
 import { utcToMoscowLocal } from '@/lib/reminders/time';
 
 /**
@@ -88,7 +89,7 @@ export function MinimaxTraffic({
               <TableCell>{recipient(issue)}</TableCell>
               <TableCell>{target(issue)}</TableCell>
               <TableCell className="text-right">
-                {issue.points === null ? '—' : issue.points.toLocaleString('ru-RU')}
+                {issue.points === null ? '—' : formatNumber(issue.points)}
               </TableCell>
               <TableCell className="text-right whitespace-nowrap">
                 {moscowTime(issue.at)}

@@ -3,6 +3,7 @@ import { and, asc, desc, eq, exists, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { creditsBank, creditsCredit, creditsPayment } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
+import { creditDisplayName } from '@/lib/services/credits';
 import type { PaymentCreateInput, PaymentUpdateInput } from '@/lib/validation/payment';
 import type { PaymentStatus } from '@/lib/db/schema';
 
@@ -19,26 +20,20 @@ export type PaymentListItem = {
   status: PaymentStatus;
 };
 
-/** Возвращает user_id владельца кредита платежа, либо null если платёж не существует. */
-async function ownerOfPayment(paymentId: number): Promise<number | null> {
-  const rows = await db
-    .select({ userId: creditsCredit.userId })
-    .from(creditsPayment)
-    .innerJoin(creditsCredit, eq(creditsCredit.id, creditsPayment.creditId))
-    .where(eq(creditsPayment.id, paymentId))
-    .limit(1);
-  return rows[0]?.userId ?? null;
-}
-
-// Владение платежом наследуется от кредита. Исключения для суперпользователя
-// здесь нет намеренно — оно снято вместе с исключением в `ownership()`
-// (решение владельца 2026-09-03), иначе платежи остались бы единственной
-// доменной сущностью, которую владелец видит у чужого человека.
-function canAccess(user: SessionUser, ownerId: number | null): boolean {
-  if (ownerId === null) return false;
-  return ownerId === user.id;
-}
-
+/**
+ * Владение платежом наследуется от кредита.
+ *
+ * Исключения для суперпользователя здесь нет намеренно — оно снято вместе с
+ * исключением в `ownership()` (решение владельца 2026-09-03), иначе платежи
+ * остались бы единственной доменной сущностью, которую владелец видит у чужого
+ * человека.
+ *
+ * Проверка живёт В ПРЕДИКАТЕ запроса, а не предварительным SELECT: иначе между
+ * проверкой и записью успевает измениться owner_id кредита. Соседние сервисы
+ * (`credits.ts`, `documents.ts`) так и сделаны; здесь был единственным
+ * исключением — предварительный SELECT с собственной копией правила, из-за
+ * чего правило владения платежом жило в ДВУХ местах и разъезжалось.
+ */
 async function ownsCredit(user: SessionUser, creditId: number): Promise<boolean> {
   const rows = await db
     .select({ userId: creditsCredit.userId })
@@ -70,7 +65,7 @@ export async function listPayments(user: SessionUser): Promise<PaymentListItem[]
 
   return rows.map(({ rawCreditName, ...r }) => ({
     ...r,
-    creditName: rawCreditName?.trim() ? rawCreditName : r.bankName,
+    creditName: creditDisplayName(rawCreditName, r.bankName),
   }));
 }
 
@@ -95,10 +90,6 @@ export async function createPayment(user: SessionUser, input: PaymentCreateInput
 }
 
 export async function updatePayment(user: SessionUser, input: PaymentUpdateInput): Promise<boolean> {
-  if (!canAccess(user, await ownerOfPayment(input.id))) {
-    return false;
-  }
-
   const patch: Record<string, unknown> = {};
   if (input.amount !== undefined) patch.amount = input.amount;
   // principal/interest в БД NOT NULL — явный null из формы превращаем в '0.00'.
@@ -115,8 +106,7 @@ export async function updatePayment(user: SessionUser, input: PaymentUpdateInput
   }
 
   // Владение — В ПРЕДИКАТЕ, а не предварительным SELECT: иначе между проверкой и
-  // записью успевает измениться owner_id кредита. Соседние сервисы (credits.ts:208,
-  // documents.ts:357) уже так сделаны; здесь was единственным исключением.
+  // записью успевает измениться owner_id кредита.
   const result = await db
     .update(creditsPayment)
     .set(patch)
@@ -136,9 +126,6 @@ export async function updatePayment(user: SessionUser, input: PaymentUpdateInput
 }
 
 export async function deletePayment(user: SessionUser, id: number): Promise<boolean> {
-  if (!canAccess(user, await ownerOfPayment(id))) {
-    return false;
-  }
   const result = await db
     .delete(creditsPayment)
     .where(
