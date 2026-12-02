@@ -77,8 +77,6 @@ export type PanelState = {
 export const PANEL_STATE_TTL_MS = 30 * 60_000;
 
 /** Свежее ли состояние (по `checked_at`). */
-
-/** Свежее ли состояние (по `checked_at`). */
 export function isFreshPanelState(
   state: Pick<PanelState, 'checked_at'> | null | undefined,
   now: Date = new Date(),

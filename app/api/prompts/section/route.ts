@@ -3,6 +3,7 @@ import { clientIp } from '@/lib/api/client-ip';
 import { rateLimit } from '@/lib/secrets/rate-limit';
 import { resolveSectionByToken } from '@/lib/prompts/section-auth';
 import { listSectionPrompts, setPromptArchivedInSection } from '@/lib/services/prompts';
+import { idValue } from '@/lib/validation/common';
 
 /**
  * Раздел библиотеки промтов — машинный доступ ПРОЕКТА (заказ владельца
@@ -54,16 +55,17 @@ export async function POST(req: Request) {
   const body: unknown = await req.json().catch(() => null);
   const raw = (body ?? {}) as { project?: unknown; id?: unknown; archived?: unknown };
   const project = typeof raw.project === 'string' ? raw.project : '';
-  const id = Number(raw.id);
+  const parsedId = idValue().safeParse(raw.id);
   const archived = raw.archived !== false;
 
   const resolved = await resolveSectionByToken(req.headers.get('authorization'), project);
   if (!resolved.ok) {
     return denied(resolved.reason);
   }
-  if (!Number.isInteger(id) || id <= 0) {
+  if (!parsedId.success) {
     return NextResponse.json({ error: 'bad id' }, { status: 400 });
   }
+  const id = parsedId.data;
   if (!rateLimit(`prompts-section|${clientIp(req) ?? '-'}`)) {
     return NextResponse.json({ error: 'Слишком много запросов' }, { status: 429 });
   }

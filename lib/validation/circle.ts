@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { idValue } from './common';
 
 /** Имя круга: короткое, но обязательное — безымянный круг не отличить от другого. */
 export const circleNameSchema = z.object({
@@ -10,7 +11,7 @@ export const circleNameSchema = z.object({
 });
 
 export const circleRenameSchema = circleNameSchema.extend({
-  circleId: z.coerce.number().int().positive(),
+  circleId: idValue(),
 });
 
 /**
@@ -19,20 +20,20 @@ export const circleRenameSchema = circleNameSchema.extend({
  * руками — и требования к нему те же, что при заведении аккаунта.
  */
 export const circleInviteSchema = z.object({
-  circleId: z.coerce.number().int().positive(),
+  circleId: idValue(),
   username: z.string().trim().min(2, 'Введите логин').max(150),
 });
 
 export const circleRespondSchema = z.object({
-  circleId: z.coerce.number().int().positive(),
+  circleId: idValue(),
   accept: z.boolean(),
 });
 
 export const circleMemberSchema = z.object({
-  circleId: z.coerce.number().int().positive(),
-  userId: z.coerce.number().int().positive(),
+  circleId: idValue(),
+  userId: idValue(),
 });
 
 export const circleIdSchema = z.object({
-  circleId: z.coerce.number().int().positive(),
+  circleId: idValue(),
 });

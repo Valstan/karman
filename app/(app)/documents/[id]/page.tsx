@@ -15,6 +15,7 @@ import { DocumentFieldsPanel } from '@/components/app/document-fields-panel';
 import { DocumentFilesPanel } from '@/components/app/document-files-panel';
 import { DocumentShareDialog } from '@/components/app/documents-table';
 import { CircleShareToggle } from '@/components/app/circle-share-toggle';
+import { idValue } from '@/lib/validation/common';
 
 /** Одна строка «подпись → значение» в шапке документа. */
 function Info({ label, value }: { label: string; value: string }) {
@@ -29,8 +30,9 @@ function Info({ label, value }: { label: string; value: string }) {
 export default async function DocumentPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requireUser();
   const { id: rawId } = await params;
-  const id = Number(rawId);
-  if (!Number.isInteger(id) || id <= 0) notFound();
+  const parsedId = idValue().safeParse(rawId);
+  if (!parsedId.success) notFound();
+  const id = parsedId.data;
 
   const [document, categories, profile] = await Promise.all([
     getDocumentDetail(user, id),

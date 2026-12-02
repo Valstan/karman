@@ -1,10 +1,10 @@
 import { z } from 'zod';
-import { money, optionalMoney, dateString, optionalDateString } from './common';
+import { money, optionalMoney, dateString, optionalDateString, idValue } from './common';
 
 export const PAYMENT_STATUSES = ['scheduled', 'overdue', 'paid'] as const;
 
 export const paymentCreateSchema = z.object({
-  creditId: z.coerce.number().int().positive(),
+  creditId: idValue(),
   amount: money,
   principalAmount: optionalMoney,
   interestAmount: optionalMoney,
@@ -29,7 +29,7 @@ export const paymentCreateSchema = z.object({
  * «передали null» → поле чистим осознанно.
  */
 export const paymentUpdateSchema = z.object({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
   amount: money.optional(),
   principalAmount: money.nullable().optional(),
   interestAmount: money.nullable().optional(),

@@ -111,17 +111,28 @@ export async function resolveOidcLogin(
     if (revoked) return { ok: false, reason: 'unlinked' };
 
     const matches = await db
-      .select({ id: authUser.id, username: authUser.username, isActive: authUser.isActive })
+      .select({ id: authUser.id, username: authUser.username })
       .from(authUser)
-      .where(sql`lower(${authUser.email}) = lower(${claims.email})`)
+      .where(
+        and(
+          sql`lower(${authUser.email}) = lower(${claims.email})`,
+          // Только ЖИВЫЕ: правило говорит «ровно одна живая учётка на почту».
+          // Отбор живых обязан быть В ЗАПРОСЕ, а не после него: лимит режет
+          // нефильтрованную выборку, и при трёх и более учётках с одной почтой
+          // (две живые, одна отключённая) старая схема резала выборку ДО фильтра
+          // — то есть либо угадывала между двумя живыми (вместо отказа), либо
+          // отвергала единственную живую. Порядок фильтра и лимита — часть
+          // правила, а не деталь реализации.
+          eq(authUser.isActive, true),
+        ),
+      )
       .limit(2);
 
-    const active = matches.filter((m) => m.isActive);
-    if (active.length > 1) {
+    if (matches.length > 1) {
       // Двое живых с одной почтой — привязка была бы угадыванием.
       return { ok: false, reason: 'ambiguous_email' };
     }
-    const user = active[0];
+    const user = matches[0];
     if (user) {
       await db.insert(authOidcIdentity).values({
         issuer,

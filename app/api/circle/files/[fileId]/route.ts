@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { getCurrentUser } from '@/lib/auth/current-user';
 import { circleFilePath } from '@/lib/services/circle';
 import { contentTypeForPath, fileExists, absolutePathFor } from '@/lib/storage/media';
+import { idValue } from '@/lib/validation/common';
 
 export const runtime = 'nodejs';
 
@@ -22,10 +23,11 @@ export async function GET(_req: Request, ctx: Ctx) {
   if (!user) return NextResponse.json({ message: 'Требуется авторизация' }, { status: 401 });
 
   const { fileId: raw } = await ctx.params;
-  const fileId = Number(raw);
-  if (!Number.isInteger(fileId) || fileId <= 0) {
+  const parsedId = idValue().safeParse(raw);
+  if (!parsedId.success) {
     return NextResponse.json({ message: 'Некорректный запрос' }, { status: 400 });
   }
+  const fileId = parsedId.data;
 
   const found = await circleFilePath(user, fileId);
   // «Нет доступа» и «нет файла» отвечают ОДИНАКОВО: иначе разница между 403 и

@@ -5,6 +5,7 @@ import { buildCsv, csvDate, csvMoney } from '@/lib/csv';
 import { paymentStatusLabel } from '@/lib/constants';
 import { todayStr } from '@/lib/dates';
 import { csvResponse } from '../../../csv-response';
+import { idValue } from '@/lib/validation/common';
 
 export const runtime = 'nodejs';
 
@@ -15,10 +16,11 @@ export async function GET(_req: Request, ctx: Ctx) {
   if (!user) return NextResponse.json({ message: 'Требуется авторизация' }, { status: 401 });
 
   const { id } = await ctx.params;
-  const creditId = Number(id);
-  if (!Number.isInteger(creditId) || creditId <= 0) {
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) {
     return NextResponse.json({ message: 'Некорректный запрос' }, { status: 400 });
   }
+  const creditId = parsedId.data;
 
   const detail = await getCreditDetail(user, creditId);
   if (!detail) return NextResponse.json({ message: 'Кредит не найден' }, { status: 404 });
