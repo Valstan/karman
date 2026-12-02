@@ -189,8 +189,15 @@ AssertionError: … expected [ 'lib/services/dashboard.ts', …(1) ] to deeply e
 
 - `npm run typecheck` — зелёный (exit 0).
 - `npx eslint <изменённые файлы> --max-warnings 0` — exit 0.
-- `npm run test` — см. «Связанные коммиты сессии» в handoff'е (счётчик по CI).
-- `npm run build` — зелёный.
+- `npm run test` — **1215 из 1216** пройдено. Упал один
+  `lib/security/prune-own-class.test.ts` — **он падает и на `origin/main` без моих
+  правок** (харнесс под Windows, симлинк `current`; в CI — ubuntu-latest, где зелёно;
+  тот же класс зафиксирован в handoff ниток #525, #557, #730). Второе «падение» в
+  прогоне — файл-сбой `tmp/zod-semantics.test.ts`: черновик соседней полосы вне git
+  (каталог `tmp/` в `.gitignore`), в CI его нет.
+- `npm run build` — зелёный (exit 0).
+- **Гейт `gates` в CI зелёный** на финальном коммите нити (run 46963616345, 5 мин
+  54 с): **1214 тестов в 115 файлах**.
 
 Прод, секреты, DNS, доступы, снос, чужие репозитории, деньги и лимиты — не
 трогали. Миграций нет, схема не менялась, данных не трогали, деплой не запускался.
