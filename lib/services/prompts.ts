@@ -246,7 +246,10 @@ export async function createPrompt(
   if (source === 'brain') {
     const target = await resolveMergeTarget(user, project, title, body, input.partOf);
     if (target) {
-      return mergeIntoPrompt(user, project, title, body, source, target.id);
+      const merged = await mergeIntoPrompt(user, project, title, body, source, target.id);
+      // null — начитка исчезла между поиском и слиянием. Тогда план остаётся
+      // отдельной записью (как и обещает модуль), а не теряется в исключении.
+      if (merged) return merged;
     }
   }
 
@@ -315,11 +318,19 @@ async function resolveMergeTarget(
     // это ссылка на запись №25, а не на раздел, и без сверки текст из раздела
     // SARAFAN вливался в задачу раздела MatricaRMZ. Пара «начитка + план» —
     // всегда внутри одного раздела.
+    //
+    // ⚠️ И ВЛАДЕЛЬЦА сверяем обязательно (тот же класс, что и сверка раздела):
+    // имя раздела одинаково у ВСЕХ аккаунтов («MatricaRMZ» есть и у владельца,
+    // и у приглашённого), а план в чужой библиотеке — чужой. Без сверки
+    // владельца ссылка на чужой part_id давала чужую цель слияния, слияние
+    // падало с «промт-начитка не найден» — и ПЛАН МОЗГА ТЕРЯЛСЯ (500, запись
+    // не создавалась).
     const [merged] = await db
       .select({ promptId: promptPart.promptId })
       .from(promptPart)
       .innerJoin(prompt, eq(prompt.id, promptPart.promptId))
-      .where(and(inArray(promptPart.partId, ids), eq(prompt.project, project)))
+      .where(and(inArray(promptPart.partId, ids), eq(prompt.project, project), eq(prompt.userId, user.id)))
+      .orderBy(desc(promptPart.mergedAt), desc(promptPart.partId))
       .limit(1);
     if (merged) return { id: merged.promptId };
 
@@ -327,7 +338,8 @@ async function resolveMergeTarget(
     const cited = await db
       .select({ id: prompt.id, title: prompt.title })
       .from(prompt)
-      .where(and(inArray(prompt.id, ids), eq(prompt.userId, user.id), eq(prompt.project, project)));
+      .where(and(inArray(prompt.id, ids), eq(prompt.userId, user.id), eq(prompt.project, project)))
+      .orderBy(desc(prompt.id));
     for (const row of cited) {
       if (!isPlanTitle(row.title)) return { id: row.id };
     }
@@ -336,12 +348,13 @@ async function resolveMergeTarget(
   // Продолжение задачи: «Ответы владельца по плану id 65».
   if (planIds.length > 0) {
     // Раздел — тоже (живой случай 30.11): продолжение одной задачи не должно
-    // переезжать в чужой раздел.
+    // переезжать в чужой раздел. И владелец — по той же причине (см. выше).
     const [merged] = await db
       .select({ promptId: promptPart.promptId })
       .from(promptPart)
       .innerJoin(prompt, eq(prompt.id, promptPart.promptId))
-      .where(and(inArray(promptPart.partId, planIds), eq(prompt.project, project)))
+      .where(and(inArray(promptPart.partId, planIds), eq(prompt.project, project), eq(prompt.userId, user.id)))
+      .orderBy(desc(promptPart.mergedAt), desc(promptPart.partId))
       .limit(1);
     if (merged) return { id: merged.promptId };
   }
@@ -387,7 +400,14 @@ async function freshUnmergedPrompts(
       ),
     )
     .orderBy(asc(prompt.createdAt));
-  const merged = await db.select({ promptId: promptPart.promptId }).from(promptPart);
+  // «Уже есть план» — по таблице слияний, и только СВОИХ слияний: чужая
+  // библиотека не может сделать начитку «занятой» (даже если id совпал бы —
+  // не совпадает, id сквозной, но граница всё равно должна быть явной).
+  const merged = await db
+    .select({ promptId: promptPart.promptId })
+    .from(promptPart)
+    .innerJoin(prompt, eq(prompt.id, promptPart.promptId))
+    .where(eq(prompt.userId, user.id));
   const busy = new Set(merged.map((row) => row.promptId));
   return rows.filter((row) => !busy.has(row.id) && !isPlanTitle(row.title));
 }
@@ -396,6 +416,11 @@ async function freshUnmergedPrompts(
  * Влить текст в чужой промт: запись-план создаётся и сразу уходит, а её текст
  * встаёт в тело промта-начитки. Всё одной транзакцией: полуслитая пара видна
  * владельцу как полуслитая.
+ *
+ * null — цель слияния исчезла между поиском и слиянием (владелец удалил или
+ * перевёл начитку в другой раздел). Это НЕ ошибка: модуль обещает, что если
+ * начитку найти не удалось — план остаётся отдельной записью. Раньше здесь
+ * бросалось исключение, и канал Мозга отвечал 500, а текст плана ТЕРЯЛСЯ.
  */
 async function mergeIntoPrompt(
   user: SessionUser,
@@ -404,14 +429,25 @@ async function mergeIntoPrompt(
   body: string,
   source: PromptSource,
   targetId: number,
-): Promise<CreatedPrompt> {
+): Promise<CreatedPrompt | null> {
   return db.transaction(async (tx) => {
     const [target] = await tx
       .select()
       .from(prompt)
-      .where(and(eq(prompt.id, targetId), eq(prompt.userId, user.id)))
+      .where(
+        and(
+          eq(prompt.id, targetId),
+          eq(prompt.userId, user.id),
+          eq(prompt.project, project),
+        ),
+      )
+      .for('update')
       .limit(1);
-    if (!target) throw new Error('промт-начитка не найден');
+    // null — цели нет: начитку успели удалить (или перевести в другой раздел)
+    // между поиском и слиянием. Это не ошибка канала: план остаётся отдельной
+    // записью — так и обещает модуль. Раньше здесь бросалось исключение, и
+    // канал Мозга отвечал 500, а текст плана ТЕРЯЛСЯ.
+    if (!target) return null;
 
     const [part] = await tx
       .insert(prompt)
@@ -506,7 +542,7 @@ export async function countArchivedPrompts(user: SessionUser): Promise<number> {
 }
 
 /**
- * Промты РАЗДЕЛА — без фильтра по владельцу.
+ * Промты РАЗДЕЛА — по имени раздела И по владельцу.
  *
  * Обычная библиотека личная (`ownership()` — «информация у каждого аккаунта
  * видна только ему»), но машинный канал проекта устроен иначе: право на
@@ -516,9 +552,16 @@ export async function countArchivedPrompts(user: SessionUser): Promise<number> {
  * Защита здесь — другой раздел: `section` закреплён токеном (см.
  * `lib/prompts/section-auth.ts`).
  *
+ * ⚠️ Имя раздела одинаково у ВСЕХ аккаунтов: «MatricaRMZ» есть и у владельца,
+ * и у приглашённого, и библиотека приглашённого — тоже личная. Одного имени
+ * раздела мало: токен закреплён за ИМЕНЕМ, а не за парой «имя + владелец».
+ * Поэтому раздел отдаётся ТОЛЬКО владельцу (того же, от имени которого пишет
+ * машинный канал) — иначе проект видел бы чужие промты и мог бы их архивировать.
+ *
  * Порядок — свежие сверху: проект забирает «новые, не в архиве».
  */
 export async function listSectionPrompts(
+  owner: SessionUser,
   section: string,
   options: { archived: boolean },
 ): Promise<PromptItem[]> {
@@ -526,19 +569,23 @@ export async function listSectionPrompts(
   const rows = await db
     .select()
     .from(prompt)
-    .where(and(state, eq(prompt.project, section)))
+    .where(and(state, eq(prompt.project, section), eq(prompt.userId, owner.id)))
     .orderBy(desc(prompt.createdAt), desc(prompt.id));
   return rows.map(toItem);
 }
 
 /**
- * Архивирование промта РАЗДЕЛА: только свой раздел, только по id.
+ * Архивирование промта РАЗДЕЛА: только свой раздел, только по id, только
+ * свой промт.
  *
  * Архив — не удаление: строка остаётся с датой архивации, вернуть можно
  * (`archived: false`). Промт чужого раздела не архивируется — условие по
- * `project` в WHERE, а не проверка после выборки.
+ * `project` в WHERE, а не проверка после выборки. Промт ЧУЖОГО АККАУНТА — тоже:
+ * без условия по владельцу проект с токеном раздела архивировал бы чужую
+ * библиотеку (см. `listSectionPrompts` — почему границы две).
  */
 export async function setPromptArchivedInSection(
+  owner: SessionUser,
   section: string,
   id: number,
   archived: boolean,
@@ -546,7 +593,13 @@ export async function setPromptArchivedInSection(
   const [row] = await db
     .update(prompt)
     .set({ archivedAt: archived ? new Date().toISOString() : null })
-    .where(and(eq(prompt.id, id), eq(prompt.project, section)))
+    .where(
+      and(
+        eq(prompt.id, id),
+        eq(prompt.project, section),
+        eq(prompt.userId, owner.id),
+      ),
+    )
     .returning({ id: prompt.id });
   return Boolean(row);
 }

@@ -288,11 +288,11 @@ describe('машинный доступ раздела (проект читае�
     await createPrompt(owner, { project: 'MatricaRMZ', body: 'Мой промт' });
     await createPrompt(owner, { project: 'SARAFAN', body: 'Чужой промт' });
 
-    const мои = await listSectionPrompts('MatricaRMZ', { archived: false });
+    const мои = await listSectionPrompts(owner, 'MatricaRMZ', { archived: false });
     expect(мои).toHaveLength(1);
     expect(мои[0]!.body).toBe('Мой промт');
 
-    const чужие = await listSectionPrompts('SARAFAN', { archived: false });
+    const чужие = await listSectionPrompts(owner, 'SARAFAN', { archived: false });
     expect(чужие).toHaveLength(1);
     expect(чужие[0]!.body).toBe('Чужой промт');
   });
@@ -301,20 +301,20 @@ describe('машинный доступ раздела (проект читае�
     const мой = await createPrompt(owner, { project: 'MatricaRMZ', body: 'Мой' });
     const чужой = await createPrompt(owner, { project: 'SARAFAN', body: 'Чужой' });
 
-    expect(await setPromptArchivedInSection('MatricaRMZ', чужой.id, true)).toBe(false);
-    expect(await setPromptArchivedInSection('SARAFAN', мой.id, true)).toBe(false);
+    expect(await setPromptArchivedInSection(owner, 'MatricaRMZ', чужой.id, true)).toBe(false);
+    expect(await setPromptArchivedInSection(owner, 'SARAFAN', мой.id, true)).toBe(false);
 
-    const живые = await listSectionPrompts('MatricaRMZ', { archived: false });
+    const живые = await listSectionPrompts(owner, 'MatricaRMZ', { archived: false });
     expect(живые).toHaveLength(1);
     expect(живые[0]!.body).toBe('Мой');
   });
 
   it('архив раздела скрывает промт из живых, но не удаляет его', async () => {
     const создан = await createPrompt(owner, { project: 'MatricaRMZ', body: 'Текст' });
-    expect(await setPromptArchivedInSection('MatricaRMZ', создан.id, true)).toBe(true);
+    expect(await setPromptArchivedInSection(owner, 'MatricaRMZ', создан.id, true)).toBe(true);
 
-    expect(await listSectionPrompts('MatricaRMZ', { archived: false })).toHaveLength(0);
-    const архив = await listSectionPrompts('MatricaRMZ', { archived: true });
+    expect(await listSectionPrompts(owner, 'MatricaRMZ', { archived: false })).toHaveLength(0);
+    const архив = await listSectionPrompts(owner, 'MatricaRMZ', { archived: true });
     expect(архив).toHaveLength(1);
     expect(архив[0]!.body).toBe('Текст');
     expect(архив[0]!.archivedAt).not.toBeNull();
@@ -322,9 +322,9 @@ describe('машинный доступ раздела (проект читае�
 
   it('вернуть из архива — одна операция', async () => {
     const создан = await createPrompt(owner, { project: 'MatricaRMZ', body: 'Текст' });
-    await setPromptArchivedInSection('MatricaRMZ', создан.id, true);
-    expect(await setPromptArchivedInSection('MatricaRMZ', создан.id, false)).toBe(true);
-    expect(await listSectionPrompts('MatricaRMZ', { archived: false })).toHaveLength(1);
+    await setPromptArchivedInSection(owner, 'MatricaRMZ', создан.id, true);
+    expect(await setPromptArchivedInSection(owner, 'MatricaRMZ', создан.id, false)).toBe(true);
+    expect(await listSectionPrompts(owner, 'MatricaRMZ', { archived: false })).toHaveLength(1);
   });
 });
 
@@ -447,5 +447,108 @@ describe('пара «начитка + план» в хранилище', () => {
     );
     expect(вручную.merged).toBeUndefined();
     expect(await listPrompts(owner, { archived: false })).toHaveLength(2);
+  });
+});
+
+/**
+ * Границы библиотеки промтов: раздел И владелец (промт КАРМАНА #800).
+ *
+ * Имя раздела одинаково у ВСЕХ аккаунтов: «MatricaRMZ» есть и у владельца, и у
+ * приглашённого, и библиотека приглашённого — тоже личная («информация у
+ * каждого аккаунта видна только ему»). Токен проекта закреплён за ИМЕНЕМ
+ * раздела, а не за парой «имя + владелец», поэтому граница «по разделу» сама
+ * по себе чужую библиотеку не отделяет.
+ */
+describe('границы библиотеки промтов: раздел И владелец', () => {
+  const начитка =
+    'Вывод ПП в разные места идёт по-разному: если в Excel — двойная нумерация, общая и по контракту, сохраняется, а если на печать выводишь — нумерации по контрактам пропадает.';
+
+  it('проект видит промты владельца раздела и НЕ видит чужие с тем же именем', async () => {
+    await createPrompt(owner, { project: 'MatricaRMZ', body: 'Промт владельца' });
+    await createPrompt(other, { project: 'MatricaRMZ', body: 'Промт чужого аккаунта' });
+
+    const видны = await listSectionPrompts(owner, 'MatricaRMZ', { archived: false });
+    expect(видны).toHaveLength(1);
+    expect(видны[0]!.body).toBe('Промт владельца');
+  });
+
+  it('архивирование в разделе не трогает промт чужого аккаунта', async () => {
+    const чужой = await createPrompt(other, { project: 'MatricaRMZ', body: 'Промт чужого аккаунта' });
+
+    expect(await setPromptArchivedInSection(owner, 'MatricaRMZ', чужой.id, true)).toBe(false);
+
+    const уЧужого = await listPrompts(other, { archived: false });
+    expect(уЧужого).toHaveLength(1);
+    expect(уЧужого[0]!.archivedAt).toBeNull();
+  });
+
+  it('план по ссылке на ЧУЖОЙ plan_id не вливается в чужую задачу и НЕ ТЕРЯЕТСЯ', async () => {
+    // Чужой аккаунт завёл свою задачу в одноимённом разделе и план к ней.
+    const чужаяНачитка = await createPrompt(other, { project: 'MatricaRMZ', body: начитка }, 'brain');
+    const чужойПлан = await createPrompt(
+      other,
+      { project: 'MatricaRMZ', title: 'План: нумерация', body: `Основание: «${начитка}»` },
+      'brain',
+    );
+    expect(чужойПлан.partId).toBeDefined();
+
+    // Владелец присылает продолжение, ссылаясь на plan_id ЧУЖОГО плана.
+    const ответ = await createPrompt(
+      owner,
+      {
+        project: 'MatricaRMZ',
+        title: 'Ответы владельца',
+        body: `Ответы владельца по плану id ${чужойПлан.partId}: порядок верхний уровень.`,
+      },
+      'brain',
+    );
+
+    // Раньше цель слияния искалась по разделу БЕЗ сверки владельца → чужая
+    // цель → исключение «промт-начитка не найден» → 500 и ПОТЕРЯННЫЙ план.
+    expect(ответ.merged).toBeUndefined();
+    expect(ответ.body).toContain('порядок верхний уровень');
+
+    // И чужая задача не тронута: её тело не пополнилось чужим текстом.
+    const чужие = await listPrompts(other, { archived: false });
+    expect(чужие).toHaveLength(1);
+    expect(чужие[0]!.id).toBe(чужаяНачитка.id);
+    expect(чужие[0]!.body).not.toContain('порядок верхний уровень');
+  });
+
+  it('при нескольких планах цель слияния — последнее слияние (выбор не произвольный)', async () => {
+    const начиткаA = `${начитка} Первая задача про вывод ПП.`;
+    const начиткаB = `${начитка} Вторая задача про сверку чеков.`;
+
+    const первая = await createPrompt(owner, { project: 'MatricaRMZ', body: начиткаA }, 'brain');
+    const планA = await createPrompt(
+      owner,
+      { project: 'MatricaRMZ', title: 'План: первая', body: `Основание: «${начиткаA}»` },
+      'brain',
+    );
+    expect(планA.partId).toBeDefined();
+
+    const вторая = await createPrompt(owner, { project: 'MatricaRMZ', body: начиткаB }, 'brain');
+    const планB = await createPrompt(
+      owner,
+      { project: 'MatricaRMZ', title: 'План: вторая', body: `Основание: «${начиткаB}»` },
+      'brain',
+    );
+    expect(планB.partId).toBeDefined();
+
+    // Продолжение ссылается на оба плана: цель — задача ПОСЛЕДНЕГО слияния.
+    // Без явного порядка выбор был произвольным — и один и тот же текст мог
+    // попасть то в одну задачу, то в другую.
+    const продолжение = await createPrompt(
+      owner,
+      {
+        project: 'MatricaRMZ',
+        title: 'Ответы владельца',
+        body: `Ответы владельца по планам id ${планA.partId} и id ${планB.partId}.`,
+      },
+      'brain',
+    );
+    expect(продолжение.merged).toBe(true);
+    expect(продолжение.id).toBe(вторая.id);
+    expect(продолжение.id).not.toBe(первая.id);
   });
 });
