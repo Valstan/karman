@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { idValue } from './common';
 
 /**
  * Валидация мультиаккаунта (задача владельца 2026-11-03): аккаунты внешних
@@ -21,7 +22,7 @@ export const accountCreateSchema = z.object({
 });
 
 export const accountUpdateSchema = z.object({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
   title: z.string().trim().max(200, 'Слишком длинное название').optional(),
   email: z
     .string()
@@ -35,14 +36,14 @@ export const accountUpdateSchema = z.object({
    * Проект аккаунта: можно переключить на другой или снять (null).
    * undefined — «не меняю» (правка названия не должна затирать проект).
    */
-  projectId: z.coerce.number().int().positive().nullable().optional(),
+  projectId: idValue().nullable().optional(),
 });
 
 /** Активация аккаунта: гасит его на 5 часов (только явная кнопка «Активировать»). */
 export const accountActivateSchema = z.object({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
   /** Проект, на который уходят токены этого аккаунта (может быть не указан). */
-  projectId: z.coerce.number().int().positive().nullable().optional(),
+  projectId: idValue().nullable().optional(),
   /** Токены за эту активацию; undefined — «не меняю». */
   tokens: z.coerce.number().int().min(0, 'Токены не могут быть отрицательными').max(100_000_000).optional(),
   /**
@@ -60,7 +61,7 @@ export const accountActivateSchema = z.object({
  * называет его руками, когда программа ошиблась; очки пересчитываются по нему.
  */
 export const accountActivationIndexSchema = z.object({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
   activationIndex: z.coerce
     .number()
     .int()
@@ -99,7 +100,7 @@ export const projectCreateSchema = z.object({
  */
 export const minimaxObservationSchema = z
   .object({
-    account_id: z.coerce.number().int().positive().optional(),
+    account_id: idValue().optional(),
     email: z.string().trim().min(3, 'Укажите почту').max(320, 'Слишком длинная почта').optional(),
     points: z.coerce.number().int().min(0, 'Очки не могут быть отрицательными').max(100_000).optional(),
     activation_index: z.coerce.number().int().min(1, 'Номер активации — от 1 до 7').max(7, 'Номер активации — от 1 до 7').optional(),
@@ -123,7 +124,7 @@ export const minimaxObservationSchema = z
  * - Никаких полей про токены: пару мы не принимаем и не отдаём.
  */
 export const minimaxRenewSchema = z.object({
-  account_id: z.coerce.number().int().positive(),
+  account_id: idValue(),
 });
 
 export type AccountCreateInput = z.infer<typeof accountCreateSchema>;

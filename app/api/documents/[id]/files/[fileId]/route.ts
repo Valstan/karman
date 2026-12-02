@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { getCurrentUser } from '@/lib/auth/current-user';
 import { deleteDocumentFileById, getDocumentFilePathById } from '@/lib/services/documents';
 import { contentTypeForPath, deleteFileByRelPath, fileExists, absolutePathFor } from '@/lib/storage/media';
+import { idValue } from '@/lib/validation/common';
 
 export const runtime = 'nodejs';
 
@@ -11,11 +12,10 @@ type Ctx = { params: Promise<{ id: string; fileId: string }> };
 
 async function resolveParams(ctx: Ctx) {
   const { id: rawId, fileId: rawFileId } = await ctx.params;
-  const id = Number(rawId);
-  const fileId = Number(rawFileId);
-  if (!Number.isInteger(id) || id <= 0) return null;
-  if (!Number.isInteger(fileId) || fileId <= 0) return null;
-  return { id, fileId };
+  const id = idValue().safeParse(rawId);
+  const fileId = idValue().safeParse(rawFileId);
+  if (!id.success || !fileId.success) return null;
+  return { id: id.data, fileId: fileId.data };
 }
 
 /** Отдаёт файл документа (приватно, с проверкой владельца). */

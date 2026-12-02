@@ -8,6 +8,7 @@ import {
   type NextTokenFlow,
 } from '@/lib/services/account-tokens';
 import { currentUserOrNull, revalidateAll, type ActionResult } from './_internal';
+import { idValue } from '@/lib/validation/common';
 
 /**
  * Токены аккаунтов MiniMax — действия владельца (заказ владельца 14.11).
@@ -32,7 +33,13 @@ export async function nextTokenFlowAction(accountId?: number): Promise<ActionRes
   const user = await currentUserOrNull();
   if (!user) return { ok: false, error: 'Требуется авторизация' };
   if (!user.isSuperuser) return { ok: false, error: 'Раздел доступен только владельцу' };
-  const started = await startNextTokenFlow(user, new Date(), accountId);
+  let account: number | undefined;
+  if (accountId !== undefined) {
+    const parsedId = idValue().safeParse(accountId);
+    if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+    account = parsedId.data;
+  }
+  const started = await startNextTokenFlow(user, new Date(), account);
   if (!started.ok) {
     if (started.error === 'complete') {
       return { ok: false, error: 'Все токены получены — процесс завершён' };
@@ -53,7 +60,9 @@ export async function claimTokenAction(flowId: number): Promise<ActionResult<Cla
   const user = await currentUserOrNull();
   if (!user) return { ok: false, error: 'Требуется авторизация' };
   if (!user.isSuperuser) return { ok: false, error: 'Раздел доступен только владельцу' };
-  const claimed = await claimToken(user, flowId);
+  const parsedId = idValue().safeParse(flowId);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const claimed = await claimToken(user, parsedId.data);
   if (claimed.ok) revalidateAll();
   return { ok: true, data: claimed };
 }
@@ -63,7 +72,9 @@ export async function cancelTokenFlowAction(flowId: number): Promise<ActionResul
   const user = await currentUserOrNull();
   if (!user) return { ok: false, error: 'Требуется авторизация' };
   if (!user.isSuperuser) return { ok: false, error: 'Раздел доступен только владельцу' };
-  await cancelTokenFlow(user, flowId);
+  const parsedId = idValue().safeParse(flowId);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  await cancelTokenFlow(user, parsedId.data);
   revalidateAll();
   return { ok: true };
 }

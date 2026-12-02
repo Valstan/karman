@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { idValue } from './common';
 
 export const loginSchema = z.object({
   username: z.string().trim().min(1, 'Введите логин'),
@@ -18,7 +19,7 @@ export const passwordChangeSchema = z.object({
 
 /** Сброс пароля аккаунта суперпользователем. */
 export const passwordResetSchema = z.object({
-  userId: z.coerce.number().int().positive(),
+  userId: idValue(),
 });
 
 /**
@@ -55,6 +56,6 @@ export const accountCreateSchema = z.object({
 
 /** Включение/отключение аккаунта владельцем. */
 export const accountStateSchema = z.object({
-  userId: z.coerce.number().int().positive(),
+  userId: idValue(),
   isActive: z.boolean(),
 });

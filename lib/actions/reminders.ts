@@ -1,12 +1,13 @@
 'use server';
 
-import { reminderCreateSchema, reminderUpdateSchema } from '@/lib/validation/reminder';
+import { reminderCreateSchema, reminderToggleStatusSchema, reminderUpdateSchema } from '@/lib/validation/reminder';
 import {
   createReminder,
   deleteReminder,
   setReminderStatus,
   updateReminder,
 } from '@/lib/services/reminders';
+import { idValue } from '@/lib/validation/common';
 import { currentUserOrNull, revalidateAll, type ActionResult } from './_internal';
 
 export async function createReminderAction(values: unknown): Promise<ActionResult<{ id: number }>> {
@@ -45,7 +46,9 @@ export async function deleteReminderAction(id: number): Promise<ActionResult> {
   if (!user) {
     return { ok: false, error: 'Требуется авторизация' };
   }
-  const deleted = await deleteReminder(user, id);
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const deleted = await deleteReminder(user, parsedId.data);
   if (!deleted) {
     return { ok: false, error: 'Напоминание не найдено' };
   }
@@ -61,7 +64,11 @@ export async function setReminderStatusAction(
   if (!user) {
     return { ok: false, error: 'Требуется авторизация' };
   }
-  const changed = await setReminderStatus(user, id, status);
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const parsedStatus = reminderToggleStatusSchema.safeParse(status);
+  if (!parsedStatus.success) return { ok: false, error: 'Некорректный статус' };
+  const changed = await setReminderStatus(user, parsedId.data, parsedStatus.data);
   if (!changed) {
     return { ok: false, error: 'Напоминание не найдено' };
   }

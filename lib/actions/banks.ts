@@ -2,6 +2,7 @@
 
 import { bankCreateSchema, bankUpdateSchema } from '@/lib/validation/bank';
 import { createBank, updateBank, deleteBank } from '@/lib/services/banks';
+import { idValue } from '@/lib/validation/common';
 import { currentUserOrNull, revalidateAll, type ActionResult } from './_internal';
 
 export async function createBankAction(values: unknown): Promise<ActionResult<{ id: number }>> {
@@ -49,8 +50,10 @@ export async function deleteBankAction(id: number): Promise<ActionResult> {
   if (!user.isSuperuser) {
     return { ok: false, error: 'Справочник банков общий: удалять записи может только владелец' };
   }
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
 
-  const result = await deleteBank(id);
+  const result = await deleteBank(parsedId.data);
   if (result === 'in_use') {
     // Счётчик «в работе» здесь по ВСЕМ пользователям, и это правильно: удалять
     // нельзя, пока запись нужна хоть кому-то. Число наружу не отдаётся — только

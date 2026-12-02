@@ -13,6 +13,7 @@ import {
   setCircleShared,
 } from '@/lib/services/documents';
 import { currentUserOrNull, revalidateAll, type ActionResult } from './_internal';
+import { idValue } from '@/lib/validation/common';
 
 /**
  * Заменяет набор произвольных полей документа целиком. Строки с пустым
@@ -75,7 +76,7 @@ export async function setCircleSharedAction(
 ): Promise<ActionResult<{ count: number }>> {
   const user = await currentUserOrNull();
   if (!user) return { ok: false, error: 'Требуется авторизация' };
-  const clean = ids.filter((id) => Number.isInteger(id) && id > 0).slice(0, 500);
+  const clean = ids.filter((id) => idValue().safeParse(id).success).slice(0, 500);
   const count = await setCircleShared(user, clean, shared);
   revalidateAll();
   return { ok: true, data: { count } };
@@ -84,8 +85,10 @@ export async function setCircleSharedAction(
 export async function deleteDocumentAction(id: number): Promise<ActionResult> {
   const user = await currentUserOrNull();
   if (!user) return { ok: false, error: 'Требуется авторизация' };
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
 
-  const deleted = await deleteDocument(user, id);
+  const deleted = await deleteDocument(user, parsedId.data);
   if (!deleted) return { ok: false, error: 'Документ не найден' };
   revalidateAll();
   return { ok: true };

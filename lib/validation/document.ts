@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { optionalDateString, idValue } from './common';
 
 /**
  * Произвольные поля документа. Набор присылается ЦЕЛИКОМ и заменяет прежний:
@@ -10,7 +11,7 @@ import { z } from 'zod';
  * не заполнил и ушёл сохранять — терять из-за этого весь ввод нельзя.
  */
 export const documentFieldsSchema = z.object({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
   fields: z
     .array(
       z.object({
@@ -22,8 +23,6 @@ export const documentFieldsSchema = z.object({
     .default([]),
 });
 
-import { optionalDateString } from './common';
-
 export const documentCreateSchema = z.object({
   title: z.string().trim().min(1, 'Введите название').max(200),
   description: z.string().trim().max(2000).optional().default(''),
@@ -34,11 +33,11 @@ export const documentCreateSchema = z.object({
   issuingAuthority: z.string().trim().max(200).optional().nullable(),
   holder: z.string().trim().max(150, 'Чей документ — длиннее 150 символов').optional().default(''),
   isActive: z.coerce.boolean().optional().default(true),
-  categoryId: z.coerce.number().int().positive().optional(),
+  categoryId: idValue().optional(),
 });
 
 export const documentUpdateSchema = documentCreateSchema.partial().extend({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
 });
 
 export type DocumentCreateInput = z.infer<typeof documentCreateSchema>;
