@@ -66,7 +66,7 @@ export type SecretProjectDetail = {
   audit: SecretAuditEntry[];
 };
 
-import { isoNow, logAudit, ownedProjectId } from './secrets/internal';
+import { isoNow, logAudit, ownedProjectId, touchToken } from './secrets/internal';
 
 // --- Зоны (R3). Машинный доступ по токену и карточки вынесены в подкаталог ---
 // `resolveApiToken`/`pullByToken`/`pushByToken` — в `./secrets/token`,
@@ -903,10 +903,6 @@ async function resolveGrantRoom(rawToken: string, ip: string | null): Promise<Gr
 // входит, имя не занимает), получатель ПРИНИМАЕТ своим пишущим токеном — принять
 // чужое имя в своё окружение есть операция класса записи. Обе стороны машины,
 // владелец не нужен, согласие цели есть.
-
-async function touchToken(tokenId: number): Promise<void> {
-  await db.update(secretsToken).set({ lastUsedAt: isoNow() }).where(eq(secretsToken.id, tokenId));
-}
 
 /** Предложение выдачи токеном комнаты-источника: строка `pending`, аудит обеим сторонам.
  * Живая политика приёма по тройке принимает сразу — `autoAccepted` (S2, D-119). */
