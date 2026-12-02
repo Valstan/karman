@@ -1,25 +1,83 @@
 /**
  * Денежная арифметика в копейках (целые числа) — никаких float-дрейфов.
  * На входе/выходе деньги — строки `"123.45"` (конвенция numeric → string).
+ *
+ * ## Разбор суммы — ОДНО правило (промт КАРМАНА #917)
+ *
+ * Правило было написано дважды — отдельной веткой для строки и отдельной для
+ * числа — и две реализации давали разный ответ на одну и ту же сумму:
+ * `toKopecks('1.999')` = 199 (третья цифра отбрасывалась), `toKopecks(1.999)`
+ * = 200 (округлялось). Правила «одна сумма — один ответ» в модуле не было —
+ * две копии разъезжались молча, и это ровно тот класс, что нитка #557 закрыла
+ * для трёх других правил.
+ *
+ * Плюс на мусоре разбор отдавал `NaN`. `NaN` заражает арифметику: сравнение
+ * `NaN <= 0` — ложь, то есть проверки «суммы нет» не срабатывали, а
+ * `fromKopecks(NaN)` давал строку `"NaN.NaN"` — она уезжала в таблицу
+ * платежей `credits_payment`.
+ *
+ * Теперь разбор один: точная целочисленная арифметика по цифрам, округление
+ * до копейки (третья цифра ≥ 5 — вверх, как у `numeric(12,2)` в базе), и
+ * никакого `NaN`: значение, которое не является денежной суммой, — ноль
+ * копеек.
+ *
+ * ## Форма суммы
+ *
+ * Как у валидации (`lib/validation/common.ts`, правило `money`): цифры и
+ * необязательный десятичный разделитель (`.` или `,`) с дробной частью.
+ * Плюс знак «минус» (для внутренних расчётов) и третья цифра дробной части
+ * (для округления). Пробелы внутри — не сумма: `1 000` и `1000` не должны
+ * молча разойтись, а форма суммы в проекте одна (проверка `money`).
  */
 
+/** Форма денежной суммы: [минус] целая часть [. дробная часть]. */
+const MONEY_SHAPE = /^(-?)(\d*)(?:[.,](\d*))?$/;
+
+/**
+ * Сумма в копейках.
+ *
+ * Число разбирается той же формой, что и строка (`String(value)` — кратчайшая
+ * десятичная запись числа), поэтому «одна сумма — один ответ» для обоих
+ * видов входа.
+ */
 export function toKopecks(value: string | number): number {
-  if (typeof value === 'number') {
-    return Math.round(value * 100);
+  const text = (typeof value === 'number' ? numberToText(value) : value).trim();
+  const match = MONEY_SHAPE.exec(text);
+  if (!match) {
+    return 0;
   }
-  const normalized = value.trim().replace(',', '.');
-  const negative = normalized.startsWith('-');
-  const abs = negative ? normalized.slice(1) : normalized;
-  const [whole, frac = ''] = abs.split('.');
-  const fracPadded = (frac + '00').slice(0, 2);
-  const kopecks = Number(whole) * 100 + Number(fracPadded);
-  return negative ? -kopecks : kopecks;
+  const sign = match[1] === '-' ? -1 : 1;
+  const whole = match[2] ?? '';
+  const frac = match[3] ?? '';
+  if (whole === '' && frac === '') {
+    // Ни целой, ни дробной части — это не сумма («», «,», «.»).
+    return 0;
+  }
+  // Три цифры дробной части: две — копейки, третья — округление.
+  const digits = `${frac}000`.slice(0, 3);
+  const kopecks = Number(whole || '0') * 100 + Number(digits.slice(0, 2));
+  const third = digits.charCodeAt(2) - 48;
+  return sign * (kopecks + (third >= 5 ? 1 : 0));
 }
 
+/** Копейки обратно в строку суммы: `"123.45"`. */
 export function fromKopecks(kopecks: number): string {
+  if (!Number.isFinite(kopecks)) {
+    // Не число — не сумма. Раньше здесь получалось «NaN.NaN», и такая строка
+    // уезжала в таблицу платежей.
+    return '0.00';
+  }
   const negative = kopecks < 0;
   const abs = Math.abs(Math.round(kopecks));
   const whole = Math.floor(abs / 100);
   const frac = (abs % 100).toString().padStart(2, '0');
   return `${negative ? '-' : ''}${whole}.${frac}`;
+}
+
+/** Число → десятичная строка. Не-число — пустая строка (не сумма). */
+function numberToText(value: number): string {
+  if (!Number.isFinite(value)) {
+    return '';
+  }
+  return String(value);
 }

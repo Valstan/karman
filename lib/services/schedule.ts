@@ -36,7 +36,16 @@ export function generateSchedule(params: GenerateScheduleParams): ScheduleRow[] 
     return [];
   }
 
-  const monthlyRate = Number(String(annualRatePercent).replace(',', '.')) / 100 / 12;
+  // Ставка — число. Без этой проверки график собирался из NaN: проценты
+  // «−NaN», платежи «NaN.NaN» — и такая строка молча уезжала в
+  // `credits_payment` (в базе нет ограничения «сумма ≥ 0»).
+  const rateText = String(annualRatePercent).trim().replace(',', '.');
+  const ratePercent = rateText === '' ? Number.NaN : Number(rateText);
+  if (!Number.isFinite(ratePercent) || ratePercent < 0) {
+    return [];
+  }
+
+  const monthlyRate = ratePercent / 100 / 12;
 
   if (paymentType === 'other') {
     if (!monthlyPayment) {
@@ -76,9 +85,20 @@ function generateAnnuity(
     let principalPart = annuity - interest;
     let payment = annuity;
 
-    if (m === n) {
-      // Последний платёж гасит остаток полностью.
-      principalPart = balance;
+    // Платёж не может быть больше остатка: остаток — это всё, что осталось
+    // погасить. Пока долг жив, платёж плановый; платёж, который перекрывает
+    // остаток, гасит долг целиком — тело равно остатку, проценты начислены
+    // на него за этот месяц.
+    //
+    // Раньше здесь стояло только «последний платёж гасит остаток». Но проценты
+    // округляются по месяцам, а платёж считается один раз по формуле, и
+    // накопленная ошибка округления (до ±0,5 копейки на месяц) уводила
+    // остаток в минус ещё ДО последнего месяца: в график попадали
+    // отрицательные проценты, тело и платёж (на 600-месячном графике под 25%
+    // — платёж −28 691,20 ₽), и такая строка молча уезжала в
+    // `credits_payment`.
+    if (m === n || principalPart >= balance) {
+      principalPart = balance > 0 ? balance : 0;
       payment = principalPart + interest;
     }
 
@@ -91,6 +111,11 @@ function generateAnnuity(
       interestAmount: fromKopecks(interest),
       status: 'scheduled',
     });
+
+    // Долг погашен раньше срока — дальше платить нечего.
+    if (balance <= 0) {
+      break;
+    }
   }
 
   return rows;

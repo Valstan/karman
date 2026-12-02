@@ -64,6 +64,71 @@ const RULES: Rule[] = [
     what: 'отметка «токен использован» (secrets_token.last_used_at)',
     expected: 'lib/services/secrets/internal.ts',
   },
+  {
+    name: 'paidAmountSql',
+    what: 'оплачено по кредитам (Σ amount по paid)',
+    expected: 'lib/services/credits.ts',
+  },
+  {
+    name: 'remainingAmountSql',
+    what: 'остаток к погашению (Σ amount по scheduled+overdue)',
+    expected: 'lib/services/credits.ts',
+  },
+  {
+    name: 'paymentsTotalSql',
+    what: 'всего платежей по кредиту',
+    expected: 'lib/services/credits.ts',
+  },
+  {
+    name: 'paymentsPaidSql',
+    what: 'платежей оплачено',
+    expected: 'lib/services/credits.ts',
+  },
+  {
+    name: 'paymentsScheduledSql',
+    what: 'платежей запланировано',
+    expected: 'lib/services/credits.ts',
+  },
+  {
+    name: 'paymentsOverdueSql',
+    what: 'платежей просрочено',
+    expected: 'lib/services/credits.ts',
+  },
+];
+
+/**
+ * Текст правила: ищется по исходникам, а не по имени символа.
+ *
+ * Копия может выглядеть иначе (другое имя, другой порядок полей) и тогда
+ * проверка «символ объявлен один раз» её не увидит. Поэтому для денежных
+ * правил по платежам ловится сам текст выражения: сколько раз в проекте
+ * написано «остаток к погашению» — столько и должно быть раз: один.
+ */
+const SQL_RULES: { text: string; what: string }[] = [
+  {
+    text: "FILTER (WHERE ${creditsPayment.status} IN ('scheduled', 'overdue'))",
+    what: 'остаток к погашению (Σ amount по scheduled+overdue)',
+  },
+  {
+    text: "FILTER (WHERE ${creditsPayment.status} = 'paid'), 0)::text",
+    what: 'оплачено (Σ amount по paid)',
+  },
+  {
+    text: 'COUNT(${creditsPayment.id})::int',
+    what: 'всего платежей',
+  },
+  {
+    text: "COUNT(${creditsPayment.id}) FILTER (WHERE ${creditsPayment.status} = 'paid')::int",
+    what: 'платежей оплачено',
+  },
+  {
+    text: "COUNT(${creditsPayment.id}) FILTER (WHERE ${creditsPayment.status} = 'scheduled')::int",
+    what: 'платежей запланировано',
+  },
+  {
+    text: "COUNT(${creditsPayment.id}) FILTER (WHERE ${creditsPayment.status} = 'overdue')::int",
+    what: 'платежей просрочено',
+  },
 ];
 
 /** Все исходники `lib/` — без тестов и без артефактов сборки. */
@@ -123,4 +188,26 @@ describe('правило живёт в одном месте', () => {
       expect(found.length, `${rule.name}: объявлений ${found.length}`).toBe(1);
     }
   });
+});
+
+/**
+ * Денежные правила по платежам — текстом, а не по имени (промт КАРМАНА #917).
+ *
+ * «Остаток к погашению» и «оплачено» — это числа, которые показываются на
+ * главной, в карточке кредита и по банкам. Правило было написано в четырёх
+ * местах (три — в `dashboard.ts`, одно — в `credits.ts`), и оно разъезжалось
+ * молча: пока все четыре копии дают один результат, код «правильный», а
+ * правка одной копии не трогает остальные три.
+ */
+describe('денежные правила по платежам написаны в проекте один раз', () => {
+  const sources = libSources();
+
+  for (const rule of SQL_RULES) {
+    it(`${rule.what} — одно место`, () => {
+      const hits = sources
+        .filter((mod) => withoutComments(mod.source).includes(rule.text))
+        .map((mod) => mod.file);
+      expect(hits, `${rule.what} написан в нескольких местах`).toEqual(['lib/services/credits.ts']);
+    });
+  }
 });
