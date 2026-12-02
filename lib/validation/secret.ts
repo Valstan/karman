@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { idValue } from './common';
+import { idValue, formBoolean } from './common';
 
 /** Валидация менеджера секретов. */
 
@@ -39,25 +39,6 @@ const optionalNote = z
   .optional()
   .transform((v) => (v ? v : undefined));
 
-/**
- * Флаг из формы. НЕ `z.coerce.boolean()`: под ним обычный `Boolean(v)`, а он
- * непустую строку считает истиной — `'false'` и `'0'` дают `true`.
- *
- * Здесь это не теория: единственный флаг наших форм — `canWrite`, то есть право
- * писать в комнату с чужими секретами. Пока поле рисуется галочкой, RHF отдаёт
- * настоящий boolean и всё сходится; но выбор «нельзя», приехавший строкой из
- * `<select>` или из ручного запроса, молча превратился бы в «можно». Право
- * доступа не должно зависеть от того, чем нарисовано поле.
- */
-const formBoolean = z
-  .union([z.boolean(), z.string()])
-  // `.optional()` обязателен: union, включающий `undefined`, не делает КЛЮЧ
-  // необязательным — Zod продолжает требовать его наличия в объекте.
-  .optional()
-  .transform((v) =>
-    typeof v === 'string' ? ['true', 'on', '1', 'yes'].includes(v.trim().toLowerCase()) : Boolean(v),
-  );
-
 export const secretItemUpsertSchema = z.object({
   projectId: idValue(),
   key: secretKeyName,
@@ -68,6 +49,13 @@ export const secretTokenCreateSchema = z.object({
   projectId: idValue(),
   name: z.string().trim().min(1, 'Введите название токена').max(200),
   // read-write токен (проект сможет писать секреты). По умолчанию read-only.
+  //
+  // Флаг разбирается общим правилом `formBoolean` (`lib/validation/common.ts`):
+  // НЕ `z.coerce.boolean()`, под которым обычный `Boolean(v)` любую непустую
+  // строку считает истиной — `'false'` и `'0'` дали бы `true`. Здесь это не
+  // теория: `canWrite` — это право писать в комнату с чужими секретами, и
+  // выбор «нельзя», приехавший строкой, молча превратился бы в «можно».
+  // Право доступа не должно зависеть от того, чем нарисовано поле.
   canWrite: formBoolean,
 });
 

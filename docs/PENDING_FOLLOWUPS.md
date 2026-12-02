@@ -445,6 +445,9 @@
   Разбор — `docs/notes/557-safe-maintenance.md` (§2.6).
   `added: 2026-12-02` `last-touch: 2026-12-02`
 
+- **Находки разведки #539 (02.12).** Разбор — `docs/notes/539-safe-maintenance.md` (§4).
+  `added: 2026-12-02` `last-touch: 2026-12-02`
+
 ## Заметки (не задачи)
 
 - **Постоянные заметки — в архиве:** `docs/pending-archive/2026-11-17-closed.md`.

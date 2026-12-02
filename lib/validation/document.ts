@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { optionalDateString, idValue } from './common';
+import { optionalDateString, idValue, formBoolean } from './common';
 
 /**
  * Произвольные поля документа. Набор присылается ЦЕЛИКОМ и заменяет прежний:
@@ -32,7 +32,9 @@ export const documentCreateSchema = z.object({
   expiryDate: optionalDateString,
   issuingAuthority: z.string().trim().max(200).optional().nullable(),
   holder: z.string().trim().max(150, 'Чей документ — длиннее 150 символов').optional().default(''),
-  isActive: z.coerce.boolean().optional().default(true),
+  // Флаг — общим правилом `formBoolean`: под `z.coerce.boolean()` строка 'false'
+  // превратилась бы в `true`, и «недействующий» документ остался бы действующим.
+  isActive: formBoolean.default(true),
   categoryId: idValue().optional(),
 });
 
