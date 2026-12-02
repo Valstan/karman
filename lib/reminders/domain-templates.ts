@@ -15,6 +15,11 @@ export const DIGEST_TIME = '10:00';
  */
 export const DIGEST_ANCHOR = '2020-01-01';
 
-/** Окно «к оплате скоро» (дней) и окно истечения документов (дней). */
+/**
+ * Окно «к оплате скоро» (дней) в ежедневном дайджесте.
+ *
+ * Окно истечения документов — не здесь: оно то же самое, что и на дашборде и
+ * на бейдже карточки, поэтому живёт одним числом в `lib/constants.ts`
+ * (`DOCUMENT_EXPIRY_SOON_DAYS`).
+ */
 export const UPCOMING_WINDOW_DAYS = 7;
-export const DOC_WINDOW_DAYS = 30;

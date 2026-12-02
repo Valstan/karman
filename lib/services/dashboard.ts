@@ -9,7 +9,12 @@ import {
 } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import { creditDisplayName } from '@/lib/services/credits';
-import { DOCUMENT_EXPIRY_SOON_DAYS } from '@/lib/constants';
+import { untilDays } from '@/lib/services/day-window';
+import {
+  DOCUMENT_EXPIRY_SOON_DAYS,
+  UPCOMING_PAYMENTS_WINDOW_DAYS,
+} from '@/lib/constants';
+import { todayStr } from '@/lib/dates';
 import type { CreditStatus, PaymentStatus } from '@/lib/db/schema';
 
 export type ActiveCreditCard = {
@@ -61,7 +66,17 @@ export type DashboardData = {
   perBank: { bankName: string; remaining: string }[];
 };
 
-export async function getDashboard(user: SessionUser): Promise<DashboardData> {
+/**
+ * Сводка на главной.
+ *
+ * `today` — «сегодня» по МОСКОВСКИМ суткам (`YYYY-MM-DD`), как во всём
+ * проекте. Параметр с дефолтом — чтобы гейт мог проверить границу суток на
+ * живых данных (день подставляется, а не берётся из часов машины).
+ */
+export async function getDashboard(
+  user: SessionUser,
+  today: string = todayStr(),
+): Promise<DashboardData> {
   const own = ownership(user, creditsCredit.userId);
 
   const [creditsByStatus] = await db
@@ -176,7 +191,7 @@ export async function getDashboard(user: SessionUser): Promise<DashboardData> {
     .where(
       and(
         inArray(creditsPayment.status, ['scheduled', 'overdue']),
-        sql`${creditsPayment.dueDate} <= (CURRENT_DATE + INTERVAL '30 days')`,
+        untilDays(creditsPayment.dueDate, today, UPCOMING_PAYMENTS_WINDOW_DAYS),
         own,
       ),
     )
@@ -202,7 +217,7 @@ export async function getDashboard(user: SessionUser): Promise<DashboardData> {
         ownership(user, documentsDocument.userId),
         eq(documentsDocument.isActive, true),
         sql`${documentsDocument.expiryDate} IS NOT NULL`,
-        sql`${documentsDocument.expiryDate} <= (CURRENT_DATE + make_interval(days => ${DOCUMENT_EXPIRY_SOON_DAYS}))`,
+        untilDays(documentsDocument.expiryDate, today, DOCUMENT_EXPIRY_SOON_DAYS),
       ),
     )
     .orderBy(asc(documentsDocument.expiryDate), asc(documentsDocument.id))

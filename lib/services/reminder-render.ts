@@ -4,7 +4,10 @@ import { db } from '@/lib/db/client';
 import { creditsCredit, creditsPayment, documentsDocument } from '@/lib/db/schema';
 import { renderReminderText } from '@/lib/reminders/render';
 import { formatMoney } from '@/lib/format';
-import { DOC_WINDOW_DAYS, UPCOMING_WINDOW_DAYS } from '@/lib/reminders/domain-templates';
+import { betweenDays } from '@/lib/services/day-window';
+import { DOCUMENT_EXPIRY_SOON_DAYS } from '@/lib/constants';
+import { todayStr } from '@/lib/dates';
+import { UPCOMING_WINDOW_DAYS } from '@/lib/reminders/domain-templates';
 import type { ReminderSourceType } from '@/lib/reminders/types';
 
 export type RenderedMessage = { valid: boolean; text: string };
@@ -21,16 +24,22 @@ type RenderRow = {
  * Готовит текст сообщения. Для дайджеста собирает сводку из ЖИВЫХ данных
  * пользователя (к оплате скоро / просрочено / истекающие документы). Если в этот
  * день нечего сообщить — {valid:false} (диспетчер пропустит и перенесёт на завтра).
+ *
+ * `today` — «сегодня» по МОСКОВСКИМ суткам: окно «к оплате» и «истекает» считается
+ * от него, а не от календаря сессии базы (см. `lib/services/day-window.ts`).
  */
-export async function renderReminderMessage(row: RenderRow): Promise<RenderedMessage> {
+export async function renderReminderMessage(
+  row: RenderRow,
+  today: string = todayStr(),
+): Promise<RenderedMessage> {
   if (row.sourceType === 'digest') {
-    return renderDigest(row.userId);
+    return renderDigest(row.userId, today);
   }
   // freeform (и любой иной — на всякий случай) — обычный текст напоминания.
   return { valid: true, text: renderReminderText(row.title, row.body) };
 }
 
-async function renderDigest(userId: number): Promise<RenderedMessage> {
+async function renderDigest(userId: number, today: string): Promise<RenderedMessage> {
   const [up] = await db
     .select({
       n: sql<number>`count(*)::int`,
@@ -42,7 +51,7 @@ async function renderDigest(userId: number): Promise<RenderedMessage> {
       and(
         eq(creditsCredit.userId, userId),
         eq(creditsPayment.status, 'scheduled'),
-        sql`${creditsPayment.dueDate} between CURRENT_DATE and CURRENT_DATE + make_interval(days => ${UPCOMING_WINDOW_DAYS})`,
+        betweenDays(creditsPayment.dueDate, today, UPCOMING_WINDOW_DAYS),
       ),
     );
 
@@ -63,7 +72,7 @@ async function renderDigest(userId: number): Promise<RenderedMessage> {
         eq(documentsDocument.userId, userId),
         eq(documentsDocument.isActive, true),
         sql`${documentsDocument.expiryDate} is not null`,
-        sql`${documentsDocument.expiryDate} between CURRENT_DATE and CURRENT_DATE + make_interval(days => ${DOC_WINDOW_DAYS})`,
+        betweenDays(documentsDocument.expiryDate, today, DOCUMENT_EXPIRY_SOON_DAYS),
       ),
     );
 
@@ -77,6 +86,6 @@ async function renderDigest(userId: number): Promise<RenderedMessage> {
   const lines = ['📋 <b>Сводка KARMAN</b>'];
   if (nUp > 0) lines.push(`💳 К оплате (${UPCOMING_WINDOW_DAYS} дн.): <b>${nUp}</b> на ${formatMoney(up!.s)}`);
   if (nOv > 0) lines.push(`🔴 Просрочено: <b>${nOv}</b> на ${formatMoney(ov!.s)}`);
-  if (nDoc > 0) lines.push(`📄 Истекает документов (${DOC_WINDOW_DAYS} дн.): <b>${nDoc}</b>`);
+  if (nDoc > 0) lines.push(`📄 Истекает документов (${DOCUMENT_EXPIRY_SOON_DAYS} дн.): <b>${nDoc}</b>`);
   return { valid: true, text: lines.join('\n') };
 }
