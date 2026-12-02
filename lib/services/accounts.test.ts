@@ -17,7 +17,7 @@ import {
   listProjects,
   projectUsage,
 } from '@/lib/services/accounts';
-import { splitAccounts } from '@/lib/accounts/rotation';
+import { splitAccounts, moscowToday } from '@/lib/accounts/rotation';
 import { readPanelStates, writePanelState } from '@/lib/accounts/panel-state';
 import { OWNER_TIMEZONE } from '@/lib/minimax/panel';
 import type { SessionUser } from '@/lib/auth/rbac';
@@ -83,6 +83,44 @@ afterEach(async () => {
 const NOW = new Date('2026-11-03T12:00:00Z');
 /** Момент за 30 часов до NOW — аккаунт активирован, но ночной сброс прошёл. */
 const LONG_AGO = new Date('2026-11-02T06:00:00Z');
+
+/**
+ * Строка леджера: клетка отдана (источник правды по очкам — промт КАРМАНА #458).
+ *
+ * Очки в леджере — НОМИНАЛ клетки вендора (400 / 1000), а не модельное
+ * предсказание, как в журнале активаций. Поэтому своды («Расход по проектам»,
+ * «Суммы по дням») теперь читают леджер, и тесты сеют именно его.
+ */
+async function handCell(params: {
+  accountId: number;
+  /** Кому отдали (id проекта-комнаты) или null — владельцу. */
+  projectId: number | null;
+  /** Номинал клетки. */
+  points: number;
+  /** Клетка вендора. */
+  cell?: number;
+  /** Когда отдали (по этому моменту считаются и сутки выдачи). */
+  at?: Date;
+}) {
+  const at = params.at ?? NOW;
+  await refs.current!.insert(accountsDailyBonus).values({
+    userId: owner.id,
+    accountId: params.accountId,
+    usedOn: moscowToday(at),
+    dayNo: params.cell ?? 3,
+    points: params.points,
+    remaining: params.points,
+    status: 3,
+    claimResult: 1,
+    claimId: `claim-${params.accountId}-${at.getTime()}`,
+    expireAt: null,
+    claimedAt: at.toISOString(),
+    checkedAt: at.toISOString(),
+    handedAt: at.toISOString(),
+    handedPoints: params.points,
+    handedToProjectId: params.projectId,
+  });
+}
 
 describe('мультиаккаунт: создание и пароль', () => {
   it('пароль в БД — только шифротекст, и он расшифровывается обратно', async () => {
@@ -461,27 +499,27 @@ describe('мультиаккаунт: проекты и статистика', (
     expect((await listProjects(stranger)).length).toBe(0);
   });
 
-  it('статистика копит токены по проектам', async () => {
+  it('свод по проектам считается по леджеру: очки вендора, а не модель', async () => {
     const p1 = await createProject(owner, { name: 'Матрица РМЗ' });
     const p2 = await createProject(owner, { name: 'Сабантуй' });
     const a = await createAccount(owner, { title: 'A', email: 'a@example.test', password: 'p' });
     const b = await createAccount(owner, { title: 'B', email: 'b@example.test', password: 'p' });
     // Первая сессия аккаунта A — за 30 часов до NOW, вторая — сейчас: между ними
-    // окно 10 ч успело истекнуть, значит это две РАЗНЫЕ активации в статистике.
-    await activateAccount(owner, { id: a, projectId: p1, tokens: 100 }, LONG_AGO);
-    await activateAccount(owner, { id: b, projectId: p2, tokens: 700 }, NOW);
-    await activateAccount(owner, { id: a, projectId: p1, tokens: 250 }, NOW);
+    // окно 10 ч успело истекнуть, значит это две РАЗНЫЕ выдачи в статистике.
+    await handCell({ accountId: a, projectId: p1, points: 400, at: LONG_AGO });
+    await handCell({ accountId: b, projectId: p2, points: 1000 });
+    await handCell({ accountId: a, projectId: p1, points: 400 });
 
     const usage = await projectUsage(owner);
     expect(usage[0]).toEqual({
       group: 'Сабантуй',
       activations: 1,
-      tokens: 700,
+      tokens: 1000,
     });
     expect(usage[1]).toEqual({
       group: 'Матрица РМЗ',
       activations: 2,
-      tokens: 350,
+      tokens: 800,
     });
   });
 });
@@ -518,6 +556,10 @@ describe('мультиаккаунт: расход по запросам про�
     // По дням: расход проектов — отдельно, с проектом внутри дня. Название
     // приведено к канону: «SARAFAN» (латиница) — это продсервер Сарафана
     // (заказ владельца 21.11).
+    //
+    // Выдачу комнате видно в ЛЕДЖЕРЕ (промт КАРМАНА #458): там номинал клетки
+    // вендора — правда, а не модельное предсказание журнала.
+    await handCell({ accountId: b, projectId: p2, points: 400 });
     const apiUsage = await apiUsageByDay(owner);
     expect(apiUsage.length).toBe(1);
     expect(apiUsage[0]!.activations).toBe(1);
@@ -598,34 +640,14 @@ describe('мультиаккаунт: свод по проектам в груп
     const mk = async (email: string) =>
       createAccount(owner, { title: '', email, password: 'p' });
 
-    // Свои активации владельца и активации комнат.
-    await activateAccount(owner, { id: await mk('a@example.test'), projectId: matrix, tokens: 1000 }, NOW);
-    await activateAccount(
-      owner,
-      { id: await mk('b@example.test'), projectId: matrixRoom, tokens: 400 },
-      NOW,
-    );
-    await activateAccount(
-      owner,
-      { id: await mk('c@example.test'), projectId: sarafan, tokens: 400 },
-      NOW,
-    );
-    await activateAccount(
-      owner,
-      { id: await mk('d@example.test'), projectId: prod, tokens: 400, source: 'api' },
-      NOW,
-    );
-    // Общие: комната Мозга и активация без проекта — 800 очков на двоих.
-    await activateAccount(
-      owner,
-      { id: await mk('e@example.test'), projectId: brain, tokens: 600, source: 'api' },
-      NOW,
-    );
-    await activateAccount(
-      owner,
-      { id: await mk('f@example.test'), projectId: null, tokens: 200 },
-      NOW,
-    );
+    // Выдачи — в леджере (источник правды по очкам, промт КАРМАНА #458).
+    await handCell({ accountId: await mk('a@example.test'), projectId: matrix, points: 1000 });
+    await handCell({ accountId: await mk('b@example.test'), projectId: matrixRoom, points: 400 });
+    await handCell({ accountId: await mk('c@example.test'), projectId: sarafan, points: 400 });
+    await handCell({ accountId: await mk('d@example.test'), projectId: prod, points: 400 });
+    // Общие: комната Мозга и выдача без проекта — 800 очков на двоих.
+    await handCell({ accountId: await mk('e@example.test'), projectId: brain, points: 600 });
+    await handCell({ accountId: await mk('f@example.test'), projectId: null, points: 200 });
 
     const usage = await projectUsage(owner);
     expect(usage).toEqual([
@@ -644,8 +666,8 @@ describe('мультиаккаунт: свод по проектам в груп
     const a = await createAccount(owner, { title: '', email: 'g@example.test', password: 'p' });
     const b = await createAccount(owner, { title: '', email: 'h@example.test', password: 'p' });
 
-    await activateAccount(owner, { id: a, projectId: prod, tokens: 400, source: 'api' }, NOW);
-    await activateAccount(owner, { id: b, projectId: brain, tokens: 400, source: 'api' }, NOW);
+    await handCell({ accountId: a, projectId: prod, points: 400 });
+    await handCell({ accountId: b, projectId: brain, points: 400 });
 
     const apiUsage = await apiUsageByDay(owner);
     expect(apiUsage[0]!.projects).toEqual([
@@ -687,9 +709,10 @@ describe('мультиаккаунт: свод по дням и рейтинг',
     const p2 = await createProject(owner, { name: 'Сабантуй' });
     const a = await createAccount(owner, { title: 'A', email: 'day-a@example.test', password: 'p' });
     const b = await createAccount(owner, { title: 'B', email: 'day-b@example.test', password: 'p' });
-    await activateAccount(owner, { id: a, projectId: p1, tokens: 100 }, LONG_AGO);
-    await activateAccount(owner, { id: b, projectId: p2, tokens: 700 }, NOW);
-    await activateAccount(owner, { id: a, projectId: p1, tokens: 250 }, NOW);
+    // Выдачи — в леджере: очки клетки вендора (промт КАРМАНА #458).
+    await handCell({ accountId: a, projectId: p1, points: 400, at: LONG_AGO });
+    await handCell({ accountId: b, projectId: p2, points: 700 });
+    await handCell({ accountId: a, projectId: p1, points: 250 });
 
     const daily = await dailyUsage(owner);
     // Свежий день сверху.
@@ -703,7 +726,7 @@ describe('мультиаккаунт: свод по дням и рейтинг',
       usedOn: '2026-11-02',
       activations: 1,
       projects: 1,
-      tokens: 100,
+      tokens: 400,
     });
   });
 

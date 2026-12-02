@@ -6,6 +6,11 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Прогон гейтов по требованию (промт КАРМАНА #800): событие pull_request не
+  # всегда регистрируется (проверка PR не появляется — «no checks reported»),
+  # и без гейта PR нельзя ни принять, ни смержить. Триггер ручной: тот же
+  # набор шагов, тот же job `gates`, тот же код ветки.
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}

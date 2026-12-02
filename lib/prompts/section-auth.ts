@@ -1,5 +1,5 @@
-import { timingSafeEqual } from 'node:crypto';
 import { runtimeSecret } from '@/lib/ecosystem/runtime-secrets';
+import { bearerValue, secretsEqual } from '@/lib/api/bearer';
 
 /**
  * Машинный доступ ПРОЕКТА к своему разделу библиотеки промтов.
@@ -33,15 +33,13 @@ export function sectionSecretName(section: string): string {
   return `PROMPTS_TOKEN_${cleaned}`;
 }
 
-/** Constant-time сравнение строк; разной длины — сразу false. */
-export function secretsEqual(provided: string, expected: string): boolean {
-  const a = Buffer.from(provided);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length) {
-    return false;
-  }
-  return timingSafeEqual(a, b);
-}
+/**
+ * Constant-time сравнение строк; разной длины — сразу false.
+ *
+ * Правило живёт в `lib/api/bearer.ts` (там же разбор Bearer) — здесь оно
+ * переэкспортировано, потому что на него ссылается тест этого модуля.
+ */
+export { secretsEqual };
 
 /**
  * Раздел по токену: токен должен совпасть с секретом ИМЕННО ЭТОГО раздела.
@@ -64,11 +62,11 @@ export async function resolveSectionByToken(
   if (!expected) {
     return { ok: false, reason: 'not_configured' };
   }
-  const prefix = 'Bearer ';
-  if (!authHeader || !authHeader.startsWith(prefix)) {
+  const provided = bearerValue(authHeader);
+  if (provided === null) {
     return { ok: false, reason: 'unauthorized' };
   }
-  if (!secretsEqual(authHeader.slice(prefix.length), expected)) {
+  if (!secretsEqual(provided, expected)) {
     return { ok: false, reason: 'unauthorized' };
   }
   return { ok: true, section: clean };

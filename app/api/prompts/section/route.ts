@@ -2,7 +2,9 @@ import { NextResponse } from 'next/server';
 import { clientIp } from '@/lib/api/client-ip';
 import { rateLimit } from '@/lib/secrets/rate-limit';
 import { resolveSectionByToken } from '@/lib/prompts/section-auth';
+import { ownerAccount } from '@/lib/prompts/owner';
 import { listSectionPrompts, setPromptArchivedInSection } from '@/lib/services/prompts';
+import { idValue } from '@/lib/validation/common';
 
 /**
  * Раздел библиотеки промтов — машинный доступ ПРОЕКТА (заказ владельца
@@ -23,6 +25,12 @@ import { listSectionPrompts, setPromptArchivedInSection } from '@/lib/services/p
  *
  * Fail-closed: секрет раздела не задан — 503 («не настроено»); токен чужой или
  * не от того раздела — 403; промт не найден в разделе — 404.
+ *
+ * Границы раздела ДВЕ, и обе обязательны: имя раздела И владелец. Имя раздела
+ * одинаково у всех аккаунтов, а токен закреплён за ИМЕНЕМ — поэтому проект с
+ * токеном «MatricaRMZ» видит (и архивирует) промты ВЛАДЕЛЬЦА этого раздела, а
+ * не всякой библиотеки, где нашлось одноимённый раздел. Живого аккаунта
+ * владельца нет — 503, как и на остальных каналах промтов.
  */
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -45,8 +53,12 @@ export async function GET(req: Request) {
   if (!resolved.ok) {
     return denied(resolved.reason);
   }
+  const owner = await ownerAccount();
+  if (!owner) {
+    return NextResponse.json({ error: 'нет живого аккаунта владельца' }, { status: 503 });
+  }
   const archived = url.searchParams.get('archived') === '1';
-  const prompts = await listSectionPrompts(resolved.section, { archived });
+  const prompts = await listSectionPrompts(owner, resolved.section, { archived });
   return NextResponse.json({ project: resolved.section, prompts }, NO_STORE);
 }
 
@@ -54,20 +66,27 @@ export async function POST(req: Request) {
   const body: unknown = await req.json().catch(() => null);
   const raw = (body ?? {}) as { project?: unknown; id?: unknown; archived?: unknown };
   const project = typeof raw.project === 'string' ? raw.project : '';
-  const id = Number(raw.id);
+  const parsedId = idValue().safeParse(raw.id);
   const archived = raw.archived !== false;
 
   const resolved = await resolveSectionByToken(req.headers.get('authorization'), project);
   if (!resolved.ok) {
     return denied(resolved.reason);
   }
-  if (!Number.isInteger(id) || id <= 0) {
+  if (!parsedId.success) {
     return NextResponse.json({ error: 'bad id' }, { status: 400 });
   }
+  const id = parsedId.data;
   if (!rateLimit(`prompts-section|${clientIp(req) ?? '-'}`)) {
     return NextResponse.json({ error: 'Слишком много запросов' }, { status: 429 });
   }
-  const ok = await setPromptArchivedInSection(resolved.section, id, archived);
+  // Живой аккаунт владельца — после rate-limit: ограничитель должен защищать
+  // базу и от этого запроса тоже.
+  const owner = await ownerAccount();
+  if (!owner) {
+    return NextResponse.json({ error: 'нет живого аккаунта владельца' }, { status: 503 });
+  }
+  const ok = await setPromptArchivedInSection(owner, resolved.section, id, archived);
   if (!ok) {
     return NextResponse.json({ error: 'промт не найден в разделе' }, { status: 404 });
   }

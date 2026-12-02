@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { availableCount } from '@/lib/accounts/pool';
+import { formatNumber } from '@/lib/format';
 import {
   issuableCounts,
   parseIssueDetail,
@@ -115,6 +117,28 @@ describe('сколько аккаунтов можно выдать', () => {
     expect(counts.ready).toBe(2);
     expect(counts.withPoints).toBe(1);
   });
+
+  it('«готовы» — то же число, что у кнопки выдачи (одно правило, одно место)', () => {
+    // Правило «готов к выдаче» живёт в `availableIds` (`lib/accounts/pool.ts`).
+    // Блок «Текучка» и кнопка выдачи на странице «Минимакса» считают его рядом
+    // (components/app/minimax-panel.tsx) — и раньше считали каждый по-своему.
+    // Теперь числа обязаны совпадать на любом наборе, а не совпасть случайно
+    // (промт КАРМАНА #381).
+    const accounts = [
+      { id: 1, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
+      // Клетку забрал потребитель — очки сгорели у него.
+      { id: 2, usedAt: null, bonusOurs: false },
+      // Неделя исчерпана.
+      { id: 3, usedAt: null, weekExhausted: true, bonusOurs: true },
+      // Занят сессией.
+      { id: 4, usedAt: '2026-11-23T09:00:00.000Z', bonusOurs: true },
+    ];
+    for (const tokenReadyIds of [undefined, [1, 2], [1, 2, 3, 4]]) {
+      expect(issuableCounts(accounts, NOW, tokenReadyIds).ready).toBe(
+        availableCount(accounts, NOW, tokenReadyIds),
+      );
+    }
+  });
 });
 
 describe('строки блока «Текучка»', () => {
@@ -122,17 +146,21 @@ describe('строки блока «Текучка»', () => {
     label: '22.11 → 23.11',
     total: 215,
     spent: 57,
+    spentPoints: 78_000,
     handed: 52,
     handedPoints: 78_000,
     consumerTaken: 3,
     manual: 2,
+    inWork: 4,
+    balancePoints: 173_200,
+    balanceAccounts: 141,
+    balanceOlderPoints: 12_000,
     recent: [],
   };
 
   // Числа в подписях форматируются тем же локалем, что и весь интерфейс
-  // (`toLocaleString('ru-RU')`): в нём разделитель тысяч — УЗКИЙ неразрывный
-  // пробел, и руками набранный обычный пробел в строке не совпадёт.
-  const num = (value: number): string => value.toLocaleString('ru-RU');
+  // (`formatNumber` — общая реализация; разделитель тысяч — неразрывный
+  // пробел, и руками набранный обычный пробел в строке не совпадёт).
 
   it('называет окно суток явно', () => {
     const lines = trafficLines(stats, { ready: 158, withPoints: 141 });
@@ -147,21 +175,41 @@ describe('строки блока «Текучка»', () => {
     expect(lines[1]).toEqual({ label: 'Всего', value: '215 аккаунтов в системе' });
   });
 
-  it('«потрачено сегодня» — с разбивкой, откуда число', () => {
+  it('«потрачено сегодня» — сгоревшие очки, а не число выдач', () => {
     const lines = trafficLines(stats, { ready: 158, withPoints: 141 });
     expect(lines[2]).toEqual({
       label: 'Потрачено сегодня',
+      value: `57 аккаунтов — сгорело ${formatNumber(78_000)} очков (фактический расход)`,
+    });
+  });
+
+  it('«отдали сегодня» — выдача, с разбивкой, откуда число', () => {
+    const lines = trafficLines(stats, { ready: 158, withPoints: 141 });
+    expect(lines[3]).toEqual({
+      label: 'Отдали сегодня',
       value:
-        `57 аккаунтов — отдали 52 на ${num(78_000)} очков · клетку забрал потребитель — 3 · ` +
+        `52 на ${formatNumber(78_000)} очков · клетку забрал потребитель — 3 · ` +
         'вручную владельцем — 2',
     });
   });
 
-  it('«осталось» — сколько с очками и сколько просто готовы', () => {
+  it('«в работе» — честное «не знаю», а не зачтённый расход', () => {
     const lines = trafficLines(stats, { ready: 158, withPoints: 141 });
-    expect(lines[3]).toEqual({
+    expect(lines[4]).toEqual({
+      label: 'В работе',
+      value: '4 аккаунта — очки отданы, сгорание не зафиксировано',
+    });
+  });
+
+  it('«осталось» — очки в банке по одному источнику', () => {
+    const lines = trafficLines(stats, { ready: 158, withPoints: 141 });
+    // «на 141 аккаунте»: числительное, оканчивающееся на 1 (кроме 11), требует
+    // единственного числа в предложном падеже — «на 141 аккаунте», «на 21 аккаунте».
+    expect(lines[5]).toEqual({
       label: 'Осталось',
-      value: '141 с целыми очками (158 готовых к выдаче)',
+      value:
+        `${formatNumber(173_200)} очков на 141 аккаунте ` +
+        `(из них ${formatNumber(12_000)} — с прошлых суток) · готовы к выдаче 158`,
     });
   });
 
@@ -170,15 +218,33 @@ describe('строки блока «Текучка»', () => {
       { ...stats, manual: 0 },
       { ready: 158, withPoints: 141 },
     );
-    expect(lines[2]!.value).not.toContain('вручную');
+    expect(lines[3]!.value).not.toContain('вручную');
+  });
+
+  it('без «в работе» строка не появляется', () => {
+    const lines = trafficLines({ ...stats, inWork: 0 }, { ready: 158, withPoints: 141 });
+    expect(lines.map((line) => line.label)).not.toContain('В работе');
   });
 
   it('окончание по числу — «1 аккаунт», а не «1 аккаунтов»', () => {
     const lines = trafficLines(
-      { ...stats, total: 1, spent: 1, handed: 1, consumerTaken: 0, manual: 0 },
+      {
+        ...stats,
+        total: 1,
+        spent: 1,
+        spentPoints: 0,
+        handed: 1,
+        handedPoints: 0,
+        consumerTaken: 0,
+        manual: 0,
+        inWork: 0,
+        balancePoints: 0,
+        balanceAccounts: 0,
+        balanceOlderPoints: 0,
+      },
       { ready: 0, withPoints: 0 },
     );
     expect(lines[1]!.value).toBe('1 аккаунт в системе');
-    expect(lines[3]!.value).toBe('0 с целыми очками (0 готовых к выдаче)');
+    expect(lines[4]!.value).toBe('0 очков на 0 аккаунтах · готовы к выдаче 0');
   });
 });

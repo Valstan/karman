@@ -5,6 +5,8 @@ import { requireUser } from '@/lib/auth/current-user';
 import { getDocumentDetail, listDocumentCategories } from '@/lib/services/documents';
 import { getOwnProfile } from '@/lib/services/profile';
 import { displayName } from '@/lib/profile/fields';
+import { formatDate } from '@/lib/format';
+import { moscowToday } from '@/lib/moscow';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -13,6 +15,7 @@ import { DocumentFieldsPanel } from '@/components/app/document-fields-panel';
 import { DocumentFilesPanel } from '@/components/app/document-files-panel';
 import { DocumentShareDialog } from '@/components/app/documents-table';
 import { CircleShareToggle } from '@/components/app/circle-share-toggle';
+import { idValue } from '@/lib/validation/common';
 
 /** Одна строка «подпись → значение» в шапке документа. */
 function Info({ label, value }: { label: string; value: string }) {
@@ -24,17 +27,12 @@ function Info({ label, value }: { label: string; value: string }) {
   );
 }
 
-function formatDate(value: string | null): string {
-  if (!value) return '';
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  return match ? `${match[3]}.${match[2]}.${match[1]}` : value;
-}
-
 export default async function DocumentPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requireUser();
   const { id: rawId } = await params;
-  const id = Number(rawId);
-  if (!Number.isInteger(id) || id <= 0) notFound();
+  const parsedId = idValue().safeParse(rawId);
+  if (!parsedId.success) notFound();
+  const id = parsedId.data;
 
   const [document, categories, profile] = await Promise.all([
     getDocumentDetail(user, id),
@@ -45,7 +43,7 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
   // между 404 и 403 сама по себе сообщает, что документ с таким id есть.
   if (!document) notFound();
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = moscowToday();
   const me = { userId: user.id, name: displayName(profile, user.username), profile };
   const exportDoc = {
     id: document.id,

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { idValue, formBoolean } from './common';
 
 const short = (max: number, what: string) => z.string().trim().max(max, `${what} — длиннее ${max} символов`).default('');
 
@@ -25,7 +26,10 @@ export const familyPersonSchema = z
     surnameMeaning: short(2000, 'Значение фамилии'),
     notes: short(4000, 'Заметки'),
     holder: short(150, 'Чей документ'),
-    isSelf: z.coerce.boolean().default(false),
+    // «Это я» — общим правилом `formBoolean`: под `z.coerce.boolean()` строка
+    // 'false' превратилась бы в `true`, и точка отсчёта родства уехала бы на
+    // другого человека, а у настоящего «я» флаг снялся бы.
+    isSelf: formBoolean.default(false),
   })
   .refine((p) => p.lastName !== '' || p.firstName !== '' || p.nickname !== '', {
     message: 'Впишите хотя бы имя или как зовут в семье',
@@ -33,7 +37,7 @@ export const familyPersonSchema = z
   });
 
 export const familyPersonUpdateSchema = z.object({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
   person: familyPersonSchema,
 });
 
@@ -46,7 +50,7 @@ export const familyPersonCreateSchema = z.object({
   link: z
     .object({
       /** К кому привязать нового. */
-      anchorId: z.coerce.number().int().positive(),
+      anchorId: idValue(),
       /** Кем новый приходится якорю. */
       as: z.enum(['parent', 'child', 'spouse']),
     })
@@ -55,12 +59,10 @@ export const familyPersonCreateSchema = z.object({
 
 export const familyRelationSchema = z.object({
   kind: z.enum(['parent', 'spouse']),
-  fromId: z.coerce.number().int().positive(),
-  toId: z.coerce.number().int().positive(),
+  fromId: idValue(),
+  toId: idValue(),
   note: short(200, 'Пометка'),
 });
-
-export const idSchema = z.object({ id: z.coerce.number().int().positive() });
 
 export type FamilyPersonInput = z.infer<typeof familyPersonSchema>;
 export type FamilyPersonCreateInput = z.infer<typeof familyPersonCreateSchema>;

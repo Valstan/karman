@@ -13,6 +13,7 @@ import {
   OTHER_ROLE,
   type ConsumerTiers,
 } from '@/lib/accounts/consumer-tiers';
+import { formatNumber } from '@/lib/format';
 
 /**
  * «Тысячные: куда ушли» — проверка и статистика приоритета класса очков (заказ
@@ -53,11 +54,11 @@ export function MinimaxThousands({ tiers }: { tiers: ConsumerTiers }) {
       <div className="text-sm">
         <span className="text-muted-foreground">За {tiers.days} суток: </span>
         программирование — {programming?.thousands ?? 0} тыс. (
-        {(programming?.points ?? 0).toLocaleString('ru-RU')} очк.), продсервер Сарафана —{' '}
+        {formatNumber(programming?.points ?? 0)} очк.), продсервер Сарафана —{' '}
         <span className={prodServer && prodServer.thousands > 0 ? 'font-medium' : undefined}>
           {prodServer?.thousands ?? 0} тыс.
         </span>{' '}
-        ({(prodServer?.points ?? 0).toLocaleString('ru-RU')} очк.)
+        ({formatNumber(prodServer?.points ?? 0)} очк.)
       </div>
 
       <Table>
@@ -75,7 +76,7 @@ export function MinimaxThousands({ tiers }: { tiers: ConsumerTiers }) {
               <TableCell>{row.role}</TableCell>
               <TableCell className="text-right font-medium">{row.thousands}</TableCell>
               <TableCell className="text-right">{row.fours}</TableCell>
-              <TableCell className="text-right">{row.points.toLocaleString('ru-RU')}</TableCell>
+              <TableCell className="text-right">{formatNumber(row.points)}</TableCell>
             </TableRow>
           ))}
           {tiers.byRole.length === 0 ? (

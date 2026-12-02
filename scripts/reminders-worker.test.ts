@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 // @ts-expect-error .mjs без деклараций — импортируем как есть (мандат brain 2026-09-09).
-import { DAILY_BONUS_CHECK_MS, dailyBonusTimePassed, moscowDate, msUntilDailyBonus, shouldSweep, sweepDoneToday, sweepMarkerPath } from './reminders-worker.mjs';
+import { DAILY_BONUS_CHECK_MS, dailyBonusStartUtc, dailyBonusTimePassed, moscowDate, msUntilDailyBonus, shouldSweep, sweepDoneToday, sweepMarkerPath } from './reminders-worker.mjs';
 
 // Расписание ежесуточного забора бонусов MiniMax (живая находка 18.11).
 //
@@ -45,6 +45,27 @@ describe('расписание ежесуточного забора', () => {
     // 22:56 UTC = 01:56 МСК — до забора в 05:00 МСК (02:00 UTC) осталось ~3 часа.
     const night = msUntilDailyBonus(new Date('2026-11-18T22:56:00Z'));
     expect(night).toBe(3 * 60 * 60_000 + 4 * 60_000);
+  });
+
+  it('час забора — одна настройка в обоих местах: проверка и таймер сходятся', () => {
+    // Живая находка 30.11 (промт КАРМАНА #381): «прошло ли время» было написано
+    // константой `02:00Z` (это 05:00 МСК), а «сколько ждать» — по переменной
+    // окружения MINIMAX_DAILY_BONUS_HOUR_MSK. При часе ≠ 5 таймер срабатывал, а
+    // проверка отвечала «рано» — и забор уезжал на разницу часов.
+    //
+    // Час 3 МСК = 00:00 UTC.
+    expect(dailyBonusTimePassed(new Date('2026-11-18T23:59:59Z'), 3)).toBe(false);
+    expect(dailyBonusTimePassed(new Date('2026-11-19T00:00:00Z'), 3)).toBe(true);
+    // Начало суток забора — тот же момент, где открывается проверка.
+    expect(dailyBonusStartUtc(new Date('2026-11-18T23:00:00Z'), 3)).toBe(
+      Date.parse('2026-11-19T00:00:00.000Z'),
+    );
+    // Таймер ведёт ровно туда же: 23:00 UTC = 02:00 МСК → до 03:00 МСК час.
+    expect(msUntilDailyBonus(new Date('2026-11-18T23:00:00Z'), 3)).toBe(60 * 60_000);
+    // Час по умолчанию (5 МСК) не сдвинулся: 05:00 МСК = 02:00 UTC.
+    expect(dailyBonusStartUtc(new Date('2026-11-18T23:00:00Z'))).toBe(
+      Date.parse('2026-11-19T02:00:00.000Z'),
+    );
   });
 
   it('проверка забора — не реже раза в полчаса', () => {

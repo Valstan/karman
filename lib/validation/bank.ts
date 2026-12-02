@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { idValue } from './common';
 
 /**
  * Адрес сайта: только http/https (аудит #057, I2).
@@ -33,7 +34,7 @@ export const bankCreateSchema = z.object({
 });
 
 export const bankUpdateSchema = bankCreateSchema.partial().extend({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
 });
 
 export type BankCreateInput = z.infer<typeof bankCreateSchema>;

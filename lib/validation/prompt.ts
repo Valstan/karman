@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MAX_PROMPT_LENGTH, MAX_PROMPT_TITLE_LENGTH } from '@/lib/prompts/normalize';
+import { idValue } from './common';
 
 /**
  * Валидация промтов (заказ владельца 2026-11-06).
@@ -46,10 +47,10 @@ export const promptCreateSchema = z.object({
    * полагаться на узнавание по заголовку (заказ владельца 24.11: пара «начитка
    * + план» лежит одним промтом).
    */
-  part_of: z.coerce.number().int().positive('Некорректный id промта').optional(),
+  part_of: idValue('Некорректный id промта').optional(),
 });
 
-export const promptIdSchema = z.coerce.number().int().positive('Некорректный id промта');
+export const promptIdSchema = idValue('Некорректный id промта');
 
 /**
  * Очистка архива. `before` — необязательная дата 'YYYY-MM-DD': удалить всё

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
+import type { SessionUser } from '@/lib/auth/rbac';
 import { eq } from 'drizzle-orm';
 import { createTestDb, type TestDb } from '@/lib/db/test-db';
 import {
@@ -49,6 +50,14 @@ vi.mock('@/lib/minimax/oauth', async (importOriginal) => {
 let pg: PGlite | undefined;
 
 const OWNER_ID = 1; // admin из scripts/bootstrap.sql
+const OWNER: SessionUser = {
+  id: OWNER_ID,
+  username: 'admin',
+  email: 'admin@example.com',
+  firstName: 'Владелец',
+  lastName: '',
+  isSuperuser: true,
+};
 const NOW = new Date('2026-11-18T05:00:00Z'); // 08:00 по Москве
 const TODAY = '2026-11-18';
 
@@ -295,12 +304,14 @@ describe('ежесуточный забор бонусов (D-191-бис)', () =
     expect(stats.byProject).toEqual([{ project: 'Мозг', accounts: 1, points: 400 }]);
   });
 
-  it('потраченные очки видны в статистике: клетку забрал потребитель', async () => {
+  it('клетку забрал потребитель — это не наш расход: расход — сгоревшие очки', async () => {
     const accountId = await makeAccount('Работающий', 'busy@example.test');
     await sweepDailyBonus({ now: NOW });
     // Клетку забрал НЕ мы (потребитель — обычно ночью, когда аккаунт не
-    // использовали): очки у него, и он их потратил. Панель остатка не
-    // показывает, поэтому признак — claim_result.
+    // использовали): очки у него. Но ФАКТИЧЕСКОГО списания не было: клетку он
+    // забрал, а работал или нет — это уже видно по наблюдению потребителя
+    // (`markCellSpent`). До 01.12 (промт КАРМАНА #458) здесь стояло «потрачено
+    // 400» — то есть расход считался по ЧУЖОМУ забору, а не по сгоревшим очкам.
     await refs.current!
       .update(accountsDailyBonus)
       .set({ claimResult: 2 })
@@ -309,7 +320,10 @@ describe('ежесуточный забор бонусов (D-191-бис)', () =
     const stats = await dailyBonusStats(TODAY);
     expect(stats.claimed).toBe(0);
     expect(stats.already).toBe(1);
-    expect(stats.spentPoints).toBe(400);
+    // Очки чужой клетки видны отдельной строкой — и не попадают в наш расход.
+    expect(stats.alreadyPoints).toBe(400);
+    expect(stats.spent).toBe(0);
+    expect(stats.spentPoints).toBe(0);
     expect(stats.leftPoints).toBe(0);
   });
 
@@ -344,7 +358,7 @@ describe('сводка по операционным суткам 05:00→05:00 
     await makeAccount('Второй', 'two@example.test');
     await sweepDailyBonus({ now: LATE });
 
-    const stats = await operationalBonusStats(LATE);
+    const stats = await operationalBonusStats(OWNER, LATE);
 
     expect(stats.label).toBe('18.11 → 19.11');
     expect(stats.collected).toBe(2);
@@ -362,7 +376,7 @@ describe('сводка по операционным суткам 05:00→05:00 
     await sweepDailyBonus({ now: LATE });
     await markBonusHanded(accountId, TODAY, null, 400, LATE);
 
-    const stats = await operationalBonusStats(LATE);
+    const stats = await operationalBonusStats(OWNER, LATE);
 
     expect(stats.handed).toBe(1);
     expect(stats.handedPoints).toBe(400);
@@ -377,13 +391,13 @@ describe('сводка по операционным суткам 05:00→05:00 
     await sweepDailyBonus({ now: EARLY });
 
     // Спросили в 04:00 МСК — сутки вчерашние (17.11 → 18.11).
-    const atNight = await operationalBonusStats(EARLY);
+    const atNight = await operationalBonusStats(OWNER, EARLY);
     expect(atNight.label).toBe('17.11 → 18.11');
     expect(atNight.collected).toBe(1);
     expect(atNight.collectedPoints).toBe(400);
 
     // Спросили после смены суток (08:00 МСК) — этот забор уже вчерашний.
-    const atMorning = await operationalBonusStats(LATE);
+    const atMorning = await operationalBonusStats(OWNER, LATE);
     expect(atMorning.label).toBe('18.11 → 19.11');
     expect(atMorning.collected).toBe(0);
     // Но остаток он всё равно увеличил — сток он не привязан к окну.
@@ -401,7 +415,7 @@ describe('сводка по операционным суткам 05:00→05:00 
     await sweepDailyBonus({ now: LATE });
     await markBonusHanded(today, TODAY, null, 400, LATE);
 
-    const stats = await operationalBonusStats(LATE);
+    const stats = await operationalBonusStats(OWNER, LATE);
 
     expect(stats.sliceTo).toBe('2026-11-17');
     expect(stats.sliceDays).toBe(1);
@@ -416,7 +430,7 @@ describe('сводка по операционным суткам 05:00→05:00 
       .set({ claimResult: 2 })
       .where(eq(accountsDailyBonus.accountId, accountId));
 
-    const stats = await operationalBonusStats(LATE);
+    const stats = await operationalBonusStats(OWNER, LATE);
 
     expect(stats.collected).toBe(0);
     expect(stats.consumerTaken).toBe(1);
@@ -485,7 +499,7 @@ describe('правда о бонусах: остаток по суткам и н
       claimedAt: LATE.toISOString(),
     });
 
-    const stats = await operationalBonusStats(LATE);
+    const stats = await operationalBonusStats(OWNER, LATE);
 
     // Свежий остаток — только то, что забрали в текущем окне.
     expect(stats.freshPoints).toBe(1000);
@@ -518,7 +532,7 @@ describe('правда о бонусах: остаток по суткам и н
       claimedAt: LATE.toISOString(),
     });
 
-    const stats = await operationalBonusStats(LATE);
+    const stats = await operationalBonusStats(OWNER, LATE);
 
     expect(stats.freshThousands).toBe(1);
     expect(stats.freshThousandsPoints).toBe(1000);
@@ -545,7 +559,7 @@ describe('правда о бонусах: остаток по суткам и н
       claimedAt: LATE.toISOString(),
     });
 
-    const stats = await operationalBonusStats(LATE);
+    const stats = await operationalBonusStats(OWNER, LATE);
 
     expect(stats.seriesBroken).toBe(0);
     // Текущая клетка аккаунта — последняя (4-я, тысячная).
@@ -570,7 +584,7 @@ describe('правда о бонусах: остаток по суткам и н
       claimedAt: LATE.toISOString(),
     });
 
-    const stats = await operationalBonusStats(LATE);
+    const stats = await operationalBonusStats(OWNER, LATE);
 
     expect(stats.seriesBroken).toBe(1);
     expect(stats.cells).toEqual([{ cell: 1, points: 400, accounts: 1 }]);

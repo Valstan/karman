@@ -31,10 +31,18 @@
  *    нет: по заказу владельца очки не копятся на неделю.
  */
 
+import { formatNumber } from '@/lib/format';
+
 /** Сводка по бонусам за операционные сутки (окно 05:00 → 05:00 МСК). */
 export type BonusStatsView = {
   /** Подпись окна: '21.11 → 22.11'. */
   label: string;
+  /**
+   * Первый день, за который данные ЕСТЬ (null — данных нет).
+   *
+   * Дни до него — «нет данных», а не ноль: графики их не рисуют.
+   */
+  firstDay: string | null;
   /** Сколько клеток забрали мы за сутки. */
   collected: number;
   /** Сколько очков забрали мы за сутки. */
@@ -91,11 +99,6 @@ export type PoolLine = {
   value: string;
 };
 
-/** Число с неразрывными пробелами — так владелец привык читать очки. */
-function num(value: number): string {
-  return value.toLocaleString('ru-RU');
-}
-
 /**
  * Русское окончание по числу: 1 клетка / 2 клетки / 5 клеток.
  *
@@ -112,7 +115,7 @@ export function plural(count: number, one: string, few: string, many: string): s
 
 /** «5 клеток» — число с правильным окончанием. */
 function counted(count: number, one: string, few: string, many: string): string {
-  return `${num(count)} ${plural(count, one, few, many)}`;
+  return `${formatNumber(count)} ${plural(count, one, few, many)}`;
 }
 
 /**
@@ -155,22 +158,22 @@ export function poolBonusLines(
     label: 'Забор',
     value:
       `${counted(stats.collected, 'клетка', 'клетки', 'клеток')} на ` +
-      `${num(stats.collectedPoints)} очков` +
+      `${formatNumber(stats.collectedPoints)} очков` +
       (stats.thousands > 0 ? ` (из них ${stats.thousands} — тысячные)` : '') +
       ` · обошли ${counted(stats.claimedAccounts, 'аккаунт', 'аккаунта', 'аккаунтов')}`,
   });
 
   lines.push({
     label: 'Отдано',
-    value: `${counted(stats.handed, 'аккаунт', 'аккаунта', 'аккаунтов')} на ${num(stats.handedPoints)} очков`,
+    value: `${counted(stats.handed, 'аккаунт', 'аккаунта', 'аккаунтов')} на ${formatNumber(stats.handedPoints)} очков`,
   });
 
   lines.push({
     label: 'Осталось сегодня',
     value:
-      `${num(stats.freshPoints)} очков на ${counted(stats.freshAccounts, 'аккаунте', 'аккаунтах', 'аккаунтах')}` +
+      `${formatNumber(stats.freshPoints)} очков на ${counted(stats.freshAccounts, 'аккаунте', 'аккаунтах', 'аккаунтах')}` +
       (stats.freshThousands > 0
-        ? ` (из них ${num(stats.freshThousandsPoints)} — тысячные, ${counted(stats.freshThousands, 'аккаунт', 'аккаунта', 'аккаунтов')})`
+        ? ` (из них ${formatNumber(stats.freshThousandsPoints)} — тысячные, ${counted(stats.freshThousands, 'аккаунт', 'аккаунта', 'аккаунтов')})`
         : ''),
   });
 
@@ -178,7 +181,7 @@ export function poolBonusLines(
     lines.push({
       label: 'С прошлых суток',
       value:
-        `${num(stats.olderPoints)} очков в ${counted(stats.olderCells, 'клетке', 'клетках', 'клетках')} — ` +
+        `${formatNumber(stats.olderPoints)} очков в ${counted(stats.olderCells, 'клетке', 'клетках', 'клетках')} — ` +
         'номинал, не отдано',
     });
   }
@@ -188,7 +191,7 @@ export function poolBonusLines(
       label: 'Мимо нас',
       value:
         `${counted(stats.consumerTaken, 'клетка', 'клетки', 'клеток')} на ` +
-        `${num(stats.consumerTakenPoints)} очков — забрал потребитель до нашего забора`,
+        `${formatNumber(stats.consumerTakenPoints)} очков — забрал потребитель до нашего забора`,
     });
   }
 
@@ -213,7 +216,7 @@ export function poolBonusLines(
     value:
       stats.pointsPerDay === null
         ? '—'
-        : `${num(Math.round(stats.pointsPerDay))} очк./сутки ` +
+        : `${formatNumber(Math.round(stats.pointsPerDay))} очк./сутки ` +
           `(${stats.sliceFrom}—${stats.sliceTo}, ${stats.sliceDays} суток с выдачами)`,
   });
 

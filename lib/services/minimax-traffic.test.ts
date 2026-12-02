@@ -1,23 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
-import { eq } from 'drizzle-orm';
 import { createTestDb, type TestDb } from '@/lib/db/test-db';
-import {
-  accountsAccount,
-  accountsDailyBonus,
-  accountsUsage,
-  secretsAudit,
-  secretsProject,
-} from '@/lib/db/schema';
+import { accountsAccount, accountsDailyBonus, accountsProject } from '@/lib/db/schema';
 import type { SessionUser } from '@/lib/auth/rbac';
 import { trafficStats } from '@/lib/services/minimax-traffic';
 
 /**
- * Гейт блока «Текучка» (заказ владельца 23.11): сколько аккаунтов в системе,
- * сколько потрачено сегодня, сколько осталось и какие были последние выдачи.
+ * Гейт блока «Текучка» (заказ владельца 23.11, переписан 01.12.2026 по промту
+ * КАРМАНА #458).
  *
- * Проверяется на настоящей схеме (pglite + наши миграции): окно суток
- * 05:00→05:00 МСК, леджер бонусов, журнал активаций и аудит комнат.
+ * **Потрачено — это расход очков, а не число активаций.** Блок читает ОДИН
+ * источник — леджер `accounts_daily_bonus`; журнал активаций и аудит комнат
+ * числами не считают (иначе они были бы вторым источником правды).
+ *
+ * Проверяется на настоящей схеме (pglite + наши миграции): операционные сутки
+ * 05:00→05:00 МСК и леджер бонусов.
  */
 const refs = vi.hoisted(() => ({ current: undefined as TestDb | undefined }));
 vi.mock('@/lib/db/client', () => ({
@@ -59,6 +56,46 @@ async function makeAccount(title: string): Promise<number> {
   return row!.id;
 }
 
+/** Проект-комната. */
+async function makeProject(name: string): Promise<number> {
+  const [row] = await refs.current!
+    .insert(accountsProject)
+    .values({ userId: OWNER_ID, name })
+    .returning({ id: accountsProject.id });
+  return row!.id;
+}
+
+/** Строка леджера: клетка, забор, выдача и (по желанию) сгорание. */
+async function makeCell(values: {
+  accountId: number;
+  dayNo: number;
+  points: number;
+  claimResult?: number;
+  claimedAt?: string;
+  handedAt?: string | null;
+  handedPoints?: number | null;
+  projectId?: number | null;
+  spentAt?: string | null;
+  spentPoints?: number | null;
+  spentBy?: string | null;
+}): Promise<void> {
+  await refs.current!.insert(accountsDailyBonus).values({
+    userId: OWNER_ID,
+    accountId: values.accountId,
+    usedOn: '2026-11-23',
+    dayNo: values.dayNo,
+    points: values.points,
+    claimResult: values.claimResult ?? 1,
+    claimedAt: values.claimedAt ?? IN_WINDOW,
+    handedAt: values.handedAt ?? null,
+    handedPoints: values.handedPoints ?? null,
+    handedToProjectId: values.projectId ?? null,
+    spentAt: values.spentAt ?? null,
+    spentPoints: values.spentPoints ?? null,
+    spentBy: values.spentBy ?? null,
+  });
+}
+
 beforeEach(async () => {
   const t = await createTestDb();
   pg = t.pg;
@@ -75,189 +112,137 @@ describe('блок «Текучка»', () => {
     const stats = await trafficStats(OWNER, NOW);
     expect(stats.total).toBe(0);
     expect(stats.spent).toBe(0);
+    expect(stats.spentPoints).toBe(0);
     expect(stats.handed).toBe(0);
     expect(stats.consumerTaken).toBe(0);
     expect(stats.manual).toBe(0);
+    expect(stats.balancePoints).toBe(0);
     expect(stats.recent).toEqual([]);
     expect(stats.label).toBe('23.11 → 24.11');
   });
 
-  it('считает аккаунты в системе и потраченные за сутки', async () => {
+  it('потрачено — это СГОРЕВШИЕ очки, а не число выдач', async () => {
     const first = await makeAccount('Матрица РМЗ — 1');
     const second = await makeAccount('Матрица РМЗ — 2');
+
+    // Выдали 1000 очков, и потребитель на них поработал — очки сгорели.
+    await makeCell({
+      accountId: first,
+      dayNo: 7,
+      points: 1000,
+      handedAt: IN_WINDOW,
+      handedPoints: 1000,
+      spentAt: IN_WINDOW,
+      spentPoints: 1000,
+      spentBy: 'consumer',
+    });
+    // Выдали, но сгорание не зафиксировано — это «в работе», не расход.
+    await makeCell({
+      accountId: second,
+      dayNo: 3,
+      points: 400,
+      handedAt: IN_WINDOW,
+      handedPoints: 400,
+    });
+
+    const stats = await trafficStats(OWNER, NOW);
+    expect(stats.handed).toBe(2);
+    expect(stats.handedPoints).toBe(1400);
+    expect(stats.spent).toBe(1);
+    expect(stats.spentPoints).toBe(1000);
+    expect(stats.inWork).toBe(1);
+  });
+
+  it('клетка, забранная потребителем мимо нас, — отдельная группа', async () => {
     const third = await makeAccount('Матрица РМЗ — 3');
-
-    // Выдали аккаунт в окне (комнате) — 1000 очков.
-    await refs.current!
-      .insert(accountsDailyBonus)
-      .values({
-        userId: OWNER_ID,
-        accountId: first,
-        usedOn: '2026-11-23',
-        dayNo: 7,
-        points: 1000,
-        claimResult: 1,
-        claimedAt: IN_WINDOW,
-        handedAt: IN_WINDOW,
-        handedPoints: 1000,
-      });
-    // Клетку забрал потребитель (мимо нас) — очки сгорели у него.
-    await refs.current!
-      .insert(accountsDailyBonus)
-      .values({
-        userId: OWNER_ID,
-        accountId: third,
-        usedOn: '2026-11-23',
-        dayNo: 3,
-        points: 400,
-        claimResult: 2,
-        claimedAt: IN_WINDOW,
-      });
-    // Выдача ВЧЕРА — за окном суток не считается.
-    await refs.current!
-      .insert(accountsDailyBonus)
-      .values({
-        userId: OWNER_ID,
-        accountId: second,
-        usedOn: '2026-11-22',
-        dayNo: 3,
-        points: 400,
-        claimResult: 1,
-        claimedAt: BEFORE_WINDOW,
-        handedAt: BEFORE_WINDOW,
-        handedPoints: 400,
-      });
+    await makeCell({
+      accountId: third,
+      dayNo: 3,
+      points: 400,
+      claimResult: 2,
+      handedAt: null,
+    });
 
     const stats = await trafficStats(OWNER, NOW);
-    expect(stats.total).toBe(3);
-    expect(stats.handed).toBe(1);
-    expect(stats.handedPoints).toBe(1000);
     expect(stats.consumerTaken).toBe(1);
-    expect(stats.spent).toBe(2);
+    expect(stats.handed).toBe(0);
   });
 
-  it('аккаунт, посчитанный дважды, потрачен один раз', async () => {
-    const account = await makeAccount('Матрица РМЗ — 1');
-    // Выдача пишется и в леджер, и в журнал активаций — а потрачен он один раз.
-    await refs.current!
-      .insert(accountsDailyBonus)
-      .values({
-        userId: OWNER_ID,
-        accountId: account,
-        usedOn: '2026-11-23',
-        dayNo: 7,
-        points: 1000,
-        claimResult: 1,
-        claimedAt: IN_WINDOW,
-        handedAt: IN_WINDOW,
-        handedPoints: 1000,
-      });
-    await refs.current!
-      .insert(accountsUsage)
-      .values({
-        userId: OWNER_ID,
-        accountId: account,
-        usedOn: '2026-11-23',
-        tokens: 1000,
-        source: 'api',
-        createdAt: IN_WINDOW,
-      });
+  it('выдача вчера за окном суток не считается', async () => {
+    const second = await makeAccount('Матрица РМЗ — 2');
+    await makeCell({
+      accountId: second,
+      dayNo: 3,
+      points: 400,
+      claimedAt: BEFORE_WINDOW,
+      handedAt: BEFORE_WINDOW,
+      handedPoints: 400,
+    });
 
     const stats = await trafficStats(OWNER, NOW);
-    expect(stats.handed).toBe(1);
-    expect(stats.manual).toBe(0);
-    expect(stats.spent).toBe(1);
+    expect(stats.handed).toBe(0);
+    expect(stats.handedPoints).toBe(0);
   });
 
-  it('ручная активация владельцем видна отдельной группой', async () => {
-    const account = await makeAccount('Матрица РМЗ — 1');
-    await refs.current!
-      .insert(accountsUsage)
-      .values({
-        userId: OWNER_ID,
-        accountId: account,
-        usedOn: '2026-11-23',
-        tokens: 400,
-        source: 'owner',
-        createdAt: IN_WINDOW,
-      });
+  it('остаток — очки в банке: наши клетки, которые мы не отдали', async () => {
+    const bank = await makeAccount('В банке');
+    await makeCell({ accountId: bank, dayNo: 4, points: 1000 });
 
     const stats = await trafficStats(OWNER, NOW);
-    expect(stats.manual).toBe(1);
-    expect(stats.spent).toBe(1);
+    expect(stats.balancePoints).toBe(1000);
+    expect(stats.balanceAccounts).toBe(1);
   });
 
-  it('последние выдачи берутся из аудита: комната, проект и очки', async () => {
+  it('последние выдачи берутся из леджера: кому и сколько очков', async () => {
     const account = await makeAccount('Матрица РМЗ — 1');
-    await refs.current!
-      .insert(secretsProject)
-      .values({ userId: OWNER_ID, name: 'brain', slug: 'brain' });
-    const [room] = await refs.current!
-      .select({ id: secretsProject.id })
-      .from(secretsProject)
-      .where(eq(secretsProject.slug, 'brain'));
-    await refs.current!
-      .insert(secretsAudit)
-      .values({
-        projectId: room!.id,
-        action: 'minimax_account_issued',
-        detail:
-          `выдан аккаунт #${account} «Матрица РМЗ — 1»: класс points_1000, клетка 7, ` +
-          'очки 1000 (забор при выдаче, claim 1), access отдан, область programming, ' +
-          'проект MatricaRMZ, жизнь access 720 мин',
-        at: IN_WINDOW,
-      });
+    const room = await makeProject('brain');
+    await makeCell({
+      accountId: account,
+      dayNo: 7,
+      points: 1000,
+      handedAt: IN_WINDOW,
+      handedPoints: 1000,
+      projectId: room,
+    });
 
     const stats = await trafficStats(OWNER, NOW);
     expect(stats.recent).toHaveLength(1);
     const issue = stats.recent[0]!;
     expect(issue.accountId).toBe(account);
     expect(issue.room).toBe('brain');
-    expect(issue.project).toBe('MatricaRMZ');
-    expect(issue.area).toBe('programming');
     expect(issue.points).toBe(1000);
     expect(issue.owner).toBe(false);
   });
 
   it('выдача владельца (кнопка «Выдать аккаунт») попадает в список', async () => {
     const account = await makeAccount('Матрица РМЗ — 1');
-    await refs.current!
-      .insert(accountsDailyBonus)
-      .values({
-        userId: OWNER_ID,
-        accountId: account,
-        usedOn: '2026-11-23',
-        dayNo: 7,
-        points: 1000,
-        claimResult: 1,
-        claimedAt: IN_WINDOW,
-        handedAt: IN_WINDOW,
-        handedPoints: 1000,
-      });
+    await makeCell({
+      accountId: account,
+      dayNo: 7,
+      points: 1000,
+      handedAt: IN_WINDOW,
+      handedPoints: 1000,
+    });
 
     const stats = await trafficStats(OWNER, NOW);
     expect(stats.recent).toHaveLength(1);
     expect(stats.recent[0]!.owner).toBe(true);
     expect(stats.recent[0]!.points).toBe(1000);
     expect(stats.recent[0]!.title).toBe('Матрица РМЗ — 1');
+    // Выдача владельцу — его программирование, а не расход комнаты.
+    expect(stats.manual).toBe(1);
   });
 
   it('в списке — свежие сверху, и их не больше десяти', async () => {
     for (let i = 0; i < 12; i += 1) {
       const account = await makeAccount(`Матрица РМЗ — ${i}`);
-      await refs.current!
-        .insert(accountsDailyBonus)
-        .values({
-          userId: OWNER_ID,
-          accountId: account,
-          usedOn: '2026-11-23',
-          dayNo: 7,
-          points: 400,
-          claimResult: 1,
-          claimedAt: IN_WINDOW,
-          handedAt: new Date(Date.parse(IN_WINDOW) + i * 60_000).toISOString(),
-          handedPoints: 400,
-        });
+      await makeCell({
+        accountId: account,
+        dayNo: 7,
+        points: 400,
+        handedAt: new Date(Date.parse(IN_WINDOW) + i * 60_000).toISOString(),
+        handedPoints: 400,
+      });
     }
 
     const stats = await trafficStats(OWNER, NOW);

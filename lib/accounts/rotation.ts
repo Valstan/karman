@@ -101,9 +101,11 @@
  * Модуль чистый (без server-only и без БД) — юнит-тестируется.
  */
 
-import { moscowLocalToUtcIso, utcToMoscowLocal } from '@/lib/reminders/time';
+import { moscowLocalToUtcIso } from '@/lib/reminders/time';
+import { moscowToday } from '@/lib/moscow';
 import { panelClaimable, panelClaimed } from '@/lib/minimax/panel';
 import { shiftDate } from './stats';
+import { OPERATIONAL_DAY_HOUR, operationalDayKey } from './accounting';
 
 /**
  * Часы ночного сброса суточного лимита MiniMax (московское время).
@@ -129,7 +131,7 @@ export const DAILY_RESET_HOURS = [0, 3] as const;
  * нет (можно отдать аккаунт, чей бонус ещё не обновился).
  */
 export function dailyResetAfter(at: Date, hours: readonly number[] = DAILY_RESET_HOURS): Date {
-  const localDate = utcToMoscowLocal(at).slice(0, 10);
+  const localDate = moscowToday(at);
   const nextPerHour: number[] = [];
   for (const hour of hours) {
     const hh = String(hour).padStart(2, '0');
@@ -164,7 +166,7 @@ export function bonusRestoredAt(usedAt: string | null): string | null {
  * ранний из двух последних сбросов.
  */
 export function freeBefore(now: Date, hours: readonly number[] = DAILY_RESET_HOURS): Date {
-  const localDate = utcToMoscowLocal(now).slice(0, 10);
+  const localDate = moscowToday(now);
   const lastPerHour: number[] = [];
   for (const hour of hours) {
     const hh = String(hour).padStart(2, '0');
@@ -202,10 +204,14 @@ export const ACTIVATED_PREVIEW_LIMIT = 5;
  * (`tokens`) — менять их значило бы тащить миграцию ради слов.
  */
 
-/** Московская дата 'YYYY-MM-DD' для момента времени. */
-export function moscowToday(now: Date = new Date()): string {
-  return utcToMoscowLocal(now).slice(0, 10);
-}
+/**
+ * Московская дата 'YYYY-MM-DD' для момента времени.
+ *
+ * Правило живёт в `lib/moscow.ts` — здесь оно переэкспортировано, потому что
+ * домен «Минимакса» ссылается на него отовсюду и переименовывать импорт у
+ * десятка модулей ради единственного определения смысла не имеет.
+ */
+export { moscowToday };
 
 /**
  * Когда аккаунт снова станет свободен (ISO) или null — если он ещё не
@@ -376,17 +382,23 @@ export const SOON_RELEASE_WINDOW_MS = 30 * 60_000;
  *
  * Операционные сутки Кармана начинаются не в полночь, а в 05:00: в этот момент
  * забор берёт бонус по всем аккаунтам, и с этого момента очки на них свежие.
+ *
+ * **Само правило — в `lib/accounts/accounting.ts`** (`OPERATIONAL_DAY_HOUR` и
+ * `operationalDayKey`): там оно и объявлено единственным местом, а здесь стояла
+ * вторая копия. Две копии одного правила — это ровно тот класс, из-за которого
+ * числа в разных экранах разъезжаются: леджер писался по одной границе, отчёт
+ * считался по другой. Теперь граница берётся оттуда же.
  */
-export const OPERATIONAL_DAY_HOUR = 5;
 
 /**
  * Момент начала текущих суток (последние 05:00 МСК) — UTC-инстант.
+ *
+ * Тот же ключ суток, что и в отчётности (`operationalDayKey`), — то есть
+ * «какие сейчас сутки» решается в одном месте, а здесь только превращается
+ * ключ в момент начала.
  */
 export function operationalDayStart(at: Date): Date {
-  const local = utcToMoscowLocal(at);
-  const day = local.slice(0, 10);
-  const hour = Number(local.slice(11, 13));
-  const dayStart = hour >= OPERATIONAL_DAY_HOUR ? day : shiftDate(day, -1);
+  const dayStart = operationalDayKey(at);
   return new Date(
     moscowLocalToUtcIso(`${dayStart}T${String(OPERATIONAL_DAY_HOUR).padStart(2, '0')}:00`),
   );

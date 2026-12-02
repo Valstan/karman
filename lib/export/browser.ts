@@ -12,6 +12,16 @@ import type { ExportPersonBlock } from '@/lib/export/compose';
  *
  * Модуль без React: функции принимают готовый текст и блоки и ничего не знают
  * про состояние экрана.
+ *
+ * ## Частичный отказ — частичный
+ *
+ * Файлы тянутся по одному, и любой может не доехать: у него есть код ответа
+ * (404, 403) или его нет вовсе (обрыв связи, офлайн, DNS). `fetch` в первом
+ * случае возвращает «ответ с кодом», а во втором — БРОСАЕТ исключение. Старый
+ * код ловил только первое, поэтому второй случай рушил всю операцию: архив не
+ * собирался вовсе, и «Поделиться» не срабатывало даже текстом. Правило одно на
+ * весь модуль: неудача одного файла — частичный отказ, а не отмена всего.
+ * Тот же контракт у пакетной загрузки файлов документа (`lib/documents/upload.ts`).
  */
 
 export type ExportFileRef = {
@@ -33,9 +43,18 @@ export function downloadBlob(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** BOM — чтобы Блокнот на Windows не показал кириллицу кракозябрами. */
+/**
+ * BOM (U+FEFF) — чтобы Блокнот на Windows не показал кириллицу кракозябрами.
+ *
+ * Одно место на модуль: и .txt-файл, и текст внутри архива пишутся одинаково.
+ * Раньше это был НЕВИДИМЫЙ символ прямо в строке (U+FEFF внутри шаблонной
+ * литерали), и его легко было потерять незаметно — правкой форматтера, копи-
+ * пастой из редактора, переносом строки. Явный `'\uFEFF'` читается как то, что
+ * это, и не исчезает сам.
+ */
+const BOM = '\uFEFF';
 export function textBlob(text: string): Blob {
-  return new Blob([`﻿${text}`], { type: 'text/plain;charset=utf-8' });
+  return new Blob([BOM + text], { type: 'text/plain;charset=utf-8' });
 }
 
 /** Word — библиотека грузится по требованию: весит заметно, нужна не каждому. */
@@ -69,6 +88,9 @@ export async function buildDocx(blocks: ExportPersonBlock[], withFileNames: bool
  * Возвращает число файлов, которые скачать не удалось: молчаливо неполный
  * архив — худший исход, человек уносит его как копию и узнаёт о пропаже, когда
  * она понадобится.
+ *
+ * Неудача одного файла не отменяет остальные: ни HTTP-ошибка, ни сетевой сбой не
+ * роняют сборку — архив собирается из того, что доехало, а неудачные считаются.
  */
 export async function buildZip(
   textFileName: string,
@@ -78,16 +100,29 @@ export async function buildZip(
 ): Promise<{ blob: Blob; failed: number }> {
   const JSZip = (await import('jszip')).default;
   const zip = new JSZip();
-  zip.file(textFileName, `﻿${text}`);
+  zip.file(textFileName, BOM + text);
   let failed = 0;
   const usedNames = new Set<string>();
   for (const file of files) {
-    const res = await fetch(fileUrl(file.id));
-    if (!res.ok) {
+    try {
+      const res = await fetch(fileUrl(file.id));
+      if (!res.ok) {
+        failed += 1;
+        continue;
+      }
+      // `arrayBuffer`, а не `blob`: JSZip умеет читать Blob только через
+      // FileReader, которого в node нет, — и гейт на этот модуль (vitest с
+      // окружением node) просто не смог бы собрать архив. Байты те же самые.
+      const data = await res.arrayBuffer();
+      zip.file(`Файлы/${uniqueFileName(file.name, usedNames)}`, data);
+    } catch {
+      // Сетевой сбой (обрыв, офлайн, DNS) — это тот же «файл не скачался», что и
+      // HTTP-ошибка: архив собирается из того, что доехало, а счётчик failed
+      // растёт. Раньше исключение уходило наружу, и человек не получал НИЧЕГО —
+      // ни архива с текстом, ни остальных файлов, — хотя счётчик failed именно
+      // для такого случая и был объявлен.
       failed += 1;
-      continue;
     }
-    zip.file(`Файлы/${uniqueFileName(file.name, usedNames)}`, await res.blob());
   }
   return { blob: await zip.generateAsync({ type: 'blob' }), failed };
 }
@@ -99,6 +134,10 @@ export type ShareOutcome = 'shared' | 'copied' | 'cancelled' | 'failed';
  * Картинки прикладываются, только если браузер умеет делиться файлами И они
  * переданы; умеет ли — выясняем ДО загрузки пустышкой того же типа, иначе на
  * платформе без поддержки мы качаем мегабайты сканов, чтобы их выбросить.
+ *
+ * Исход — всегда честный ответ, а не исключение наружу: 'cancelled' — человек
+ * передумал, 'failed' — отказали (недоступен буфер обмена, браузер не смог),
+ * 'copied'/'shared' — сделано. Недоступная картинка текст не отменяет.
  */
 export async function shareText(
   text: string,
@@ -106,8 +145,16 @@ export async function shareText(
   fileUrl: (id: number) => string,
 ): Promise<ShareOutcome> {
   if (typeof navigator === 'undefined' || !navigator.share) {
-    await navigator.clipboard.writeText(text);
-    return 'copied';
+    try {
+      await navigator.clipboard.writeText(text);
+      return 'copied';
+    } catch {
+      // Буфер обмена бывает недоступен (небезопасный контекст, запрет браузера,
+      // нет прав) — это отказ, а не исключение наружу: исход 'failed' для этого
+      // случая объявлен, но был недостижим, и вызывающий ловил исключение
+      // вместо честного результата.
+      return 'failed';
+    }
   }
   try {
     let files: File[] = [];
@@ -120,10 +167,17 @@ export async function shareText(
     if (canShareFiles) {
       const fetched = await Promise.all(
         wanted.map(async (image) => {
-          const res = await fetch(fileUrl(image.id));
-          if (!res.ok) return null;
-          const blob = await res.blob();
-          return new File([blob], image.name, { type: blob.type });
+          try {
+            const res = await fetch(fileUrl(image.id));
+            if (!res.ok) return null;
+            const blob = await res.blob();
+            return new File([blob], image.name, { type: blob.type });
+          } catch {
+            // Одна недоступная картинка не должна отменять «Поделиться»: текст-то
+            // в меню или буфер уходит целиком. Раньше Promise.all рвался, и весь
+            // отказ уходил в 'failed' — то есть человек не получал даже текст.
+            return null;
+          }
         }),
       );
       files = fetched.filter((f): f is File => f !== null);

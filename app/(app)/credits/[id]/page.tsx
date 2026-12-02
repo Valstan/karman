@@ -12,6 +12,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatDate, formatMoney, formatPercent } from '@/lib/format';
 import { fromKopecks, toKopecks } from '@/lib/money';
 import { creditStatusLabel, creditStatusVariant, paymentTypeLabel } from '@/lib/constants';
+import { idValue } from '@/lib/validation/common';
 
 function Info({ label, value }: { label: string; value: string }) {
   return (
@@ -28,12 +29,13 @@ export default async function CreditDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const creditId = Number(id);
   const user = await requireUser();
 
-  if (!Number.isInteger(creditId)) {
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) {
     notFound();
   }
+  const creditId = parsedId.data;
 
   const [detail, banks] = await Promise.all([
     getCreditDetail(user, creditId),

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { createTestDb, type TestDb } from '@/lib/db/test-db';
-import { authUser, reminder, telegramLink } from '@/lib/db/schema';
+import { authUser, reminder, reminderSchedule, telegramLink } from '@/lib/db/schema';
 import {
   reconcileDomainReminders,
   reminderSyncEnabled,
@@ -65,6 +65,29 @@ async function unlinkedUser(userId: number) {
       email: `u${userId}@example.test`,
     })
     .onConflictDoNothing();
+  await refs.current!
+    .insert(reminder)
+    .values({
+      userId,
+      title: 'Сводка KARMAN',
+      bodyTemplate: '',
+      sourceType: 'digest',
+      ruleId: RULE_DIGEST,
+      priority: 'normal',
+      silent: false,
+      status: 'active',
+    });
+}
+
+/**
+ * Дайджест БЕЗ строки расписания — «сирота».
+ *
+ * Так он и появляется: создание дайджеста шло двумя вставками (напоминание, потом
+ * расписание) БЕЗ общей транзакции, и обрыв между ними оставлял напоминание без
+ * расписания навсегда: в due-scan оно не попадает (сканируется расписание), то
+ * есть ежедневная сводка молча переставала приходить.
+ */
+async function orphanDigest(userId: number) {
   await refs.current!
     .insert(reminder)
     .values({
@@ -142,5 +165,71 @@ describe('синхронизация доменных напоминаний: с
     const hasTrace = logs.some((line) => line.includes('синхронизация доменных напоминаний'));
     expect(hasTrace).toBe(true);
     expect(logs.some((line) => line.includes('удалено'))).toBe(true);
+  });
+});
+
+/**
+ * Целостность пары «напоминание ↔ расписание».
+ *
+ * Напоминание без расписания — сирота: в due-scan оно не попадает (сканируется
+ * расписание), поэтому ежедневная сводка молча перестаёт приходить. Синхронизация
+ * для этого случая и существует, но починить она не могла: UPDATE по
+ * `reminder_id` не задевал отсутствующую строку, а счётчик «починено» и след в логе
+ * всё равно рапортовали об успехе — то есть след врал ровно тогда, когда чинить
+ * было нечего.
+ */
+describe('синхронизация: целостность «напоминание ↔ расписание»', () => {
+  it('починяет дайджест-сироту: расписание появляется и срабатывание назначено', async () => {
+    await linkedUser();
+    await orphanDigest(OWNER_ID);
+
+    const result = await reconcileDomainReminders();
+
+    const schedules = await refs.current!.select().from(reminderSchedule);
+    expect(schedules).toHaveLength(1);
+    expect(schedules[0]!.nextFireAt).not.toBeNull();
+    // Срабатывание — в будущем, иначе «починенное» расписание сразу уйдёт в due-scan.
+    expect(new Date(schedules[0]!.nextFireAt!).getTime()).toBeGreaterThan(Date.now());
+    expect(result.repaired).toBe(1);
+  });
+
+  it('починка не трогает рабочее расписание (прогресс и пауза сохраняются)', async () => {
+    await linkedUser();
+    await reconcileDomainReminders();
+    const before = await refs.current!.select().from(reminderSchedule);
+    expect(before[0]!.nextFireAt).not.toBeNull();
+
+    const result = await reconcileDomainReminders();
+
+    const after = await refs.current!.select().from(reminderSchedule);
+    expect(after[0]!.nextFireAt).toBe(before[0]!.nextFireAt);
+    expect(result.repaired).toBe(0);
+  });
+
+  it('создание дайджеста атомарно: сбой вставки расписания не оставляет сироту', async () => {
+    await linkedUser();
+    // Ломаем вставку расписания на уровне БД — эмулируем обрыв между двумя
+    // вставками (рестарт воркера, деплой, разрыв соединения).
+    await refs.current!.execute(sql.raw(`
+      CREATE OR REPLACE FUNCTION fail_schedule_insert() RETURNS trigger AS $$
+      BEGIN
+        RAISE EXCEPTION 'сбой вставки расписания';
+      END;
+      $$ LANGUAGE plpgsql;
+    `));
+    await refs.current!.execute(sql.raw(`
+      CREATE TRIGGER trg_fail_schedule BEFORE INSERT ON reminder_schedule
+      FOR EACH ROW EXECUTE FUNCTION fail_schedule_insert();
+    `));
+
+    await expect(reconcileDomainReminders()).rejects.toThrow();
+
+    // Половинной записи быть не должно: либо есть и напоминание, и расписание,
+    // либо нет ничего.
+    const rows = await refs.current!
+      .select({ id: reminder.id })
+      .from(reminder)
+      .where(eq(reminder.sourceType, 'digest'));
+    expect(rows).toHaveLength(0);
   });
 });

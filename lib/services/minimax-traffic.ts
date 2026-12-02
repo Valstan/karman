@@ -1,78 +1,46 @@
 import 'server-only';
-import { and, desc, eq, gte, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm';
+import { and, desc, isNotNull, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
-import {
-  accountsAccount,
-  accountsDailyBonus,
-  accountsUsage,
-  secretsAudit,
-  secretsProject,
-} from '@/lib/db/schema';
-import { moscowToday, operationalDayStart } from '@/lib/accounts/rotation';
-import { formatShortDate } from '@/lib/format';
-import { CLAIM_RESULT_CLAIMED } from '@/lib/minimax/claim';
-import { parseIssueDetail, type TrafficIssue, type TrafficStats } from '@/lib/accounts/traffic';
+import { accountsAccount, accountsDailyBonus } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
+import { formatShortDate } from '@/lib/format';
+import { operationalDayKey, type AccountingReport } from '@/lib/accounts/accounting';
+import { accountingView } from '@/lib/services/accounting';
+import type { TrafficIssue, TrafficStats } from '@/lib/accounts/traffic';
 
 /**
- * Данные блока «Текучка» (заказ владельца 23.11).
+ * «Текучка» — блок про ПОТОК аккаунтов MultiMax (заказ владельца 23.11,
+ * переписан 01.12.2026 по промту КАРМАНА #458).
  *
  * ## Откуда что берётся
  *
+ * **Всё из одного источника — леджера `accounts_daily_bonus`** (см.
+ * `lib/accounts/accounting.ts`). Раньше блок собирал «потрачено» из трёх
+ * пересекающихся групп (выдали / клетку забрал потребитель / вручную владельцем),
+ * а «осталось» считалось отдельно — и в одном месте числа расходились с
+ * другими. Теперь:
+ *
  * | Вопрос | Источник |
  * |---|---|
- * | сколько аккаунтов в системе | список аккаунтов владельца (`accounts_account`) — его уже грузит страница |
- * | сколько потрачено сегодня | леджер бонусов (`accounts_daily_bonus`) + журнал активаций (`accounts_usage`) |
- * | сколько осталось | список аккаунтов: готовы к выдаче и с целыми очками (`lib/accounts/traffic.ts`) |
- * | последние 10 выдач | аудит комнат (`secrets_audit`, действие `minimax_account_issued`) |
+ * | сколько аккаунтов в системе | список аккаунтов владельца (`accounts_account`) |
+ * | сколько потрачено (очки сгорели) | леджер: `spent_at`/`spent_points` |
+ * | сколько отдали и по сколько очков | леджер: `handed_at`/`handed_points` |
+ * | сколько осталось | леджер: наши клетки без выдачи |
+ * | последние 10 выдач | леджер: те же строки выдачи, свежие сверху |
  *
- * **Аудит, а не новый счётчик.** Прямо так и просил заказ: «используй существующий
- * аудит, а не заводи новый счётчик». В строке аудита выдачи есть всё нужное:
- * комната (структурно — `project_id` → `secrets_project.slug`), проект и область
- * потребителя (в тексте подробности) и очки, которые нёс аккаунт в момент
- * выдачи (тоже в тексте: «очки 1000» — это номинал клетки по ответу вендора на
- * забор, сделанный в момент выдачи).
+ * Аудит комнат (`secrets_audit`) остаётся для СЛЕДСТВИЯ («кто и когда брал» по
+ * тексту), но числа блока он не считает: иначе это был бы второй источник.
  *
  * ## Окно «сегодня»
  *
  * Операционные сутки 05:00 → 05:00 МСК — тот же контур, что у блока
- * «Пул и бонусы» (`operationalBonusStats`). По времени события, а не по
- * московской дате строки: вендорские сутки и наши — разные календари, и забор
- * в 00:00–03:00 МСК попадает в `used_on` следующей даты, хотя по нашим суткам
- * он ещё внутри текущих.
- *
- * ## Почему «потрачено» собирается из трёх групп
- *
- * 1. **Отдали** (леджер, `handed_at` в окне) — мы отдали аккаунт потребителю или
- *    владельцу. Сюда попадают и выдачи комнатам, и владельцу через кнопку
- *    «Выдать аккаунт».
- * 2. **Клетку забрал потребитель** (леджер, `claim_result ≠ 1` и `claimed_at` в
- *    окне) — очки сгорели у потребителя, мимо нас.
- * 3. **Вручную** (журнал активаций, `created_at` в окне) — ручная активация
- *    владельцем кнопкой «Активировать»: в журнал пишется, а в леджер — нет.
- *
- * Группы могут пересекаться (одна и та же выдача стоит и в леджере, и в
- * журнале), поэтому счёт — по РАЗНЫМ аккаунтам, объединением множеств: один
- * аккаунт не может попасть в «потрачено» дважды.
+ * «Пул и бонусы». По времени события, а не по московской дате строки: вендорские
+ * сутки и наши — разные календари, и забор в 00:00–03:00 МСК попадает в
+ * `used_on` следующей даты, хотя по нашим суткам он ещё внутри текущих.
  */
-
-const DAY_MS = 24 * 3_600_000;
 
 /** Сколько выдач показываем в списке «последние 10». */
 const RECENT_LIMIT = 10;
-
-/**
- * Метка времени Postgres ('2026-11-19 07:00:00+00') → ISO.
- *
- * Колонки `timestamptz` в схеме объявлены строкой (`mode: 'string'`), и Postgres
- * отдаёт их в своём формате. Он разбирается `new Date`, но наружу отдаём ISO —
- * чтобы сортировка строк по времени была честной, а не «как получилось».
- */
-function isoTime(value: string): string {
-  const ms = new Date(value).getTime();
-  if (Number.isNaN(ms)) return value;
-  return new Date(ms).toISOString();
-}
 
 /**
  * Свод блока «Текучка» на текущие операционные сутки.
@@ -84,138 +52,112 @@ export async function trafficStats(
   user: SessionUser,
   now: Date = new Date(),
 ): Promise<TrafficStats> {
-  const from = operationalDayStart(now);
-  const to = new Date(from.getTime() + DAY_MS);
-  const fromIso = from.toISOString();
-  const toIso = to.toISOString();
-
-  const [totalRows, handedRows, consumerRows, journalRows, auditRows, ownerRows] =
-    await Promise.all([
-      // Всего аккаунтов в системе: пул целиком, а не только выданные.
-      db
-        .select({ n: sql<number>`count(*)::int` })
-        .from(accountsAccount)
-        .where(ownership(user, accountsAccount.userId)),
-      // Отдали: очки ушли с аккаунтом.
-      db
-        .select({
-          accountId: accountsDailyBonus.accountId,
-          points: accountsDailyBonus.handedPoints,
-        })
-        .from(accountsDailyBonus)
-        .where(
-          and(
-            isNotNull(accountsDailyBonus.handedAt),
-            gte(accountsDailyBonus.handedAt, fromIso),
-            lt(accountsDailyBonus.handedAt, toIso),
-          ),
+  const { report, cells, projectNames } = await accountingView(user, now);
+  const [totalRows, recentRows] = await Promise.all([
+    db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(accountsAccount)
+      .where(ownership(user, accountsAccount.userId)),
+    db
+      .select({
+        at: accountsDailyBonus.handedAt,
+        accountId: accountsDailyBonus.accountId,
+        points: accountsDailyBonus.handedPoints,
+        projectId: accountsDailyBonus.handedToProjectId,
+        cell: accountsDailyBonus.dayNo,
+      })
+      .from(accountsDailyBonus)
+      .where(
+        and(
+          isNotNull(accountsDailyBonus.handedAt),
+          ownership(user, accountsDailyBonus.userId),
         ),
-      // Клетку забрал потребитель — очки сгорели у него, мимо нас.
-      db
-        .select({ accountId: accountsDailyBonus.accountId })
-        .from(accountsDailyBonus)
-        .where(
-          and(
-            ne(accountsDailyBonus.claimResult, CLAIM_RESULT_CLAIMED),
-            gte(accountsDailyBonus.claimedAt, fromIso),
-            lt(accountsDailyBonus.claimedAt, toIso),
-          ),
-        ),
-      // Журнал активаций: ловит ручную активацию владельцем (в леджере её нет).
-      db
-        .select({ accountId: accountsUsage.accountId })
-        .from(accountsUsage)
-        .where(
-          and(
-            gte(accountsUsage.createdAt, fromIso),
-            lt(accountsUsage.createdAt, toIso),
-          ),
-        ),
-      // Последние выдачи комнат — из аудита.
-      db
-        .select({
-          at: secretsAudit.at,
-          detail: secretsAudit.detail,
-          room: secretsProject.slug,
-        })
-        .from(secretsAudit)
-        .leftJoin(secretsProject, eq(secretsAudit.projectId, secretsProject.id))
-        .where(eq(secretsAudit.action, 'minimax_account_issued'))
-        .orderBy(desc(secretsAudit.at))
-        .limit(RECENT_LIMIT),
-      // Выдачи владельца (кнопка «Выдать аккаунт»): в аудите их нет — там только
-      // комнаты, — но в леджере они помечены пустым проектом.
-      db
-        .select({
-          at: accountsDailyBonus.handedAt,
-          accountId: accountsDailyBonus.accountId,
-          points: accountsDailyBonus.handedPoints,
-          title: accountsAccount.title,
-        })
-        .from(accountsDailyBonus)
-        .leftJoin(accountsAccount, eq(accountsAccount.id, accountsDailyBonus.accountId))
-        .where(
-          and(
-            isNotNull(accountsDailyBonus.handedAt),
-            isNull(accountsDailyBonus.handedToProjectId),
-          ),
-        )
-        .orderBy(desc(accountsDailyBonus.handedAt))
-        .limit(RECENT_LIMIT),
-    ]);
+      )
+      .orderBy(desc(accountsDailyBonus.handedAt))
+      .limit(RECENT_LIMIT),
+  ]);
 
-  // Счёт по РАЗНЫМ аккаунтам: группы пересекаются, а аккаунт потрачен один раз.
-  const handedIds = new Set(handedRows.map((row) => row.accountId));
-  const consumerIds = new Set<number>();
-  for (const row of consumerRows) {
-    if (!handedIds.has(row.accountId)) consumerIds.add(row.accountId);
-  }
-  const manualIds = new Set<number>();
-  for (const row of journalRows) {
-    if (handedIds.has(row.accountId)) continue;
-    if (consumerIds.has(row.accountId)) continue;
-    manualIds.add(row.accountId);
-  }
+  const titles = await accountTitles(
+    [...new Set(recentRows.map((row) => row.accountId))],
+  );
 
-  const handedPoints = handedRows.reduce((total, row) => total + (row.points ?? 0), 0);
-
-  // Последние 10 выдач: комнаты (аудит) + выдачи владельца (леджер), свежие сверху.
-  const recent: TrafficIssue[] = [
-    ...auditRows.map((row) => {
-      const detail = parseIssueDetail(row.detail);
-      return {
-        at: isoTime(row.at),
-        accountId: detail.accountId,
-        title: detail.title,
-        room: row.room,
-        project: detail.project,
-        area: detail.area,
-        points: detail.points,
-        owner: false,
-      } satisfies TrafficIssue;
-    }),
-    ...ownerRows.map((row) => ({
-      at: row.at ? isoTime(row.at) : '',
-      accountId: row.accountId,
-      title: row.title,
-      room: null,
-      project: null,
-      area: null,
-      points: row.points,
-      owner: true,
-    } satisfies TrafficIssue)),
-  ]
-    .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))
-    .slice(0, RECENT_LIMIT);
+  const recent: TrafficIssue[] = recentRows.map((row) => ({
+    at: row.at ?? '',
+    accountId: row.accountId,
+    title: titles.get(row.accountId) ?? null,
+    // Комната-потребитель = проект, которому мы отдали аккаунт.
+    room: row.projectId === null ? null : (projectNames.get(row.projectId) ?? null),
+    // Проект и область потребителя знает только аудит (там заголовки
+    // X-MiniMax-Project / X-MiniMax-Area) — в леджере их нет, и выдумывать их
+    // нельзя: «—» честнее правдоподобного названия.
+    project: null,
+    area: null,
+    points: row.points,
+    owner: row.projectId === null,
+  }));
 
   return {
-    label: `${formatShortDate(moscowToday(from))} → ${formatShortDate(moscowToday(to))}`,
+    label: reportLabel(report),
     total: totalRows[0]?.n ?? 0,
-    spent: handedIds.size + consumerIds.size + manualIds.size,
-    handed: handedIds.size,
-    handedPoints,
-    consumerTaken: consumerIds.size,
-    manual: manualIds.size,
+    spent: report.days.find((day) => day.day === report.today)?.spentAccounts ?? 0,
+    spentPoints: report.days.find((day) => day.day === report.today)?.spentPoints ?? 0,
+    handed: report.days.find((day) => day.day === report.today)?.handed ?? 0,
+    handedPoints: report.days.find((day) => day.day === report.today)?.handedPoints ?? 0,
+    consumerTaken:
+      report.days.find((day) => day.day === report.today)?.consumerClaimed ?? 0,
+    manual: manualCount(cells, report),
+    inWork: report.balance.inWorkCells,
+    balancePoints: report.balance.points,
+    balanceAccounts: report.balance.accounts,
+    balanceOlderPoints: report.balance.olderPoints,
     recent,
   };
 }
+
+/** Подпись окна суток: '21.11 → 22.11'. */
+function reportLabel(report: AccountingReport): string {
+  const today = report.today;
+  const to = nextDay(today);
+  return `${formatShortDate(today)} → ${formatShortDate(to)}`;
+}
+
+/** Следующие сутки (календарный сдвиг на сутки). */
+function nextDay(day: string): string {
+  const parts = day.split('-');
+  const shifted = new Date(
+    Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])) + 86_400_000,
+  );
+  return shifted.toISOString().slice(0, 10);
+}
+
+/**
+ * Сколько аккаунтов владелец включил вручную (своим программированием).
+ *
+ * Отдельная цифра рядом с «потрачено»: очки, сгоревшие на программировании
+ * владельца, не должны выглядеть как расход комнат-потребителей.
+ */
+function manualCount(
+  cells: readonly { accountId: number; projectId: number | null; handedDay: string | null }[],
+  report: AccountingReport,
+): number {
+  const ids = new Set<number>();
+  for (const cell of cells) {
+    if (cell.projectId !== null) continue;
+    if (cell.handedDay !== report.today) continue;
+    ids.add(cell.accountId);
+  }
+  return ids.size;
+}
+
+/** Свои метки аккаунтов по их id — для списка последних выдач. */
+async function accountTitles(ids: readonly number[]): Promise<Map<number, string>> {
+  if (ids.length === 0) return new Map();
+  const rows = await db
+    .select({ id: accountsAccount.id, title: accountsAccount.title })
+    .from(accountsAccount)
+    .where(sql`${accountsAccount.id} in (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`);
+  return new Map(rows.map((row) => [row.id, row.title]));
+}
+
+/** Операционные сутки строки — для тех, кто спрашивает напрямую. */
+export { operationalDayKey };

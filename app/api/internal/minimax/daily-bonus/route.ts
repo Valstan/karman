@@ -46,16 +46,18 @@ export async function POST(req: Request) {
       });
       const stats = await dailyBonusStats(report.date);
       console.log(
-        '[minimax/daily-bonus] %s: аккаунтов %d, забрали %d, уже было %d, пропущено %d, ошибок %d, очков в банке %d; отдано %d (%d очк.), потрачено %d, осталось %d',
+        '[minimax/daily-bonus] %s: аккаунтов %d, забрали %d, уже было %d (%d очк. у потребителя), пропущено %d, ошибок %d, очков в банке %d; отдано %d (%d очк.), сгорело %d (%d очк.), осталось %d',
         report.date,
         report.accounts,
         report.claimed,
         report.already,
+        stats.alreadyPoints,
         report.skipped,
         report.failed,
         report.points,
         stats.handed,
         stats.handedPoints,
+        stats.spent,
         stats.spentPoints,
         stats.leftPoints,
       );

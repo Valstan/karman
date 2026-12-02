@@ -1,5 +1,5 @@
-import { timingSafeEqual } from 'node:crypto';
 import { runtimeSecret } from '@/lib/ecosystem/runtime-secrets';
+import { bearerValue, secretsEqual } from '@/lib/api/bearer';
 
 /**
  * Вход машинного канала промтов (`/api/prompts`).
@@ -29,6 +29,9 @@ export async function promptsConfigured(): Promise<boolean> {
 /**
  * Constant-time сравнение Bearer-токена запроса с секретом канала промтов.
  * Возвращает false, если секрет не сконфигурирован (см. promptsConfigured).
+ *
+ * Разбор Bearer и сверка — общие (`lib/api/bearer.ts`): правило было написано
+ * здесь, в `lib/hotline/auth.ts` и в `lib/prompts/section-auth.ts` тремя копиями.
  */
 export async function checkPromptsBearer(
   authHeader: string | null | undefined,
@@ -37,14 +40,9 @@ export async function checkPromptsBearer(
   if (!secret) {
     return false;
   }
-  const prefix = 'Bearer ';
-  if (!authHeader || !authHeader.startsWith(prefix)) {
+  const provided = bearerValue(authHeader);
+  if (provided === null) {
     return false;
   }
-  const provided = Buffer.from(authHeader.slice(prefix.length));
-  const expected = Buffer.from(secret);
-  if (provided.length !== expected.length) {
-    return false;
-  }
-  return timingSafeEqual(provided, expected);
+  return secretsEqual(provided, secret);
 }

@@ -2,6 +2,7 @@
 
 import { createIdentity, revokeIdentity } from '@/lib/services/passport';
 import { passportIdentityCreateSchema } from '@/lib/validation/secret';
+import { idValue } from '@/lib/validation/common';
 import { requireSecretsAccess, revalidateAll, type ActionResult } from './_internal';
 
 /**
@@ -35,7 +36,9 @@ export async function revokeIdentityAction(id: number): Promise<ActionResult<{ k
   const guard = await requireSecretsAccess();
   if (guard.user === null) return { ok: false, error: guard.error };
   const user = guard.user;
-  const result = await revokeIdentity(user, id);
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const result = await revokeIdentity(user, parsedId.data);
   if (!result.ok) return { ok: false, error: result.error };
   revalidateAll();
   return { ok: true, data: { killed: result.killed } };

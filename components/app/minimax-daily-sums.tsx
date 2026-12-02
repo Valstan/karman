@@ -39,11 +39,18 @@ export const DAILY_SUMS_PREVIEW = 5;
 export function MinimaxDailySums({
   days,
   serverNow,
+  firstDay,
 }: {
   /** Свод по дням (только дни с активациями, свежие сверху). */
   days: DailyUsage[];
   /** Момент, на котором сервер посчитал данные (ISO) — конец последнего дня. */
   serverNow: string;
+  /**
+   * Первый день, за который данные есть (null — данных нет вовсе).
+   *
+   * Дни ДО него — «нет данных», а не ноль: их в таблицу не подставляем.
+   */
+  firstDay?: string | null;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [metric, setMetric] = useState<DailyMetric>('activations');
@@ -52,9 +59,14 @@ export function MinimaxDailySums({
   const visible = useMemo(() => {
     const rows = expanded
       ? days
-      : fillDailySeries(days, DAILY_SUMS_PREVIEW, utcToMoscowLocal(serverNow).slice(0, 10));
+      : fillDailySeries(
+          days,
+          DAILY_SUMS_PREVIEW,
+          utcToMoscowLocal(serverNow).slice(0, 10),
+          firstDay,
+        );
     return sortDailyUsage(rows, metric, direction);
-  }, [days, expanded, metric, direction, serverNow]);
+  }, [days, expanded, metric, direction, serverNow, firstDay]);
 
   function sortBy(next: DailyMetric) {
     if (next === metric) {

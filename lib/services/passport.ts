@@ -6,7 +6,6 @@ import {
   passportAssertion,
   passportIdentity,
   passportIssuer,
-  secretsAudit,
   secretsProject,
   secretsToken,
 } from '@/lib/db/schema';
@@ -18,6 +17,7 @@ import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import type { PassportIdentityCreateInput } from '@/lib/validation/secret';
 import { rateLimit } from '@/lib/secrets/rate-limit';
 import { generateToken, hashToken, looksLikeToken } from '@/lib/secrets/token';
+import { logAudit, isoNow } from './secrets/internal';
 
 /**
  * Паспортный вход в vault (ADR-0012 мозга, волна 2): проект предъявляет
@@ -48,18 +48,11 @@ function sessionTtlMinutes(): number {
   return Math.min(MAX_TTL_MINUTES, Math.max(MIN_TTL_MINUTES, Math.trunc(raw)));
 }
 
-const isoNow = () => new Date().toISOString();
-
-async function logAudit(
-  projectId: number | null,
-  tokenId: number | null,
-  action: string,
-  detail: string | null,
-  ip: string | null,
-  actor: string | null,
-): Promise<void> {
-  await db.insert(secretsAudit).values({ projectId, tokenId, action, detail, ip, actor });
-}
+/**
+ * `logAudit` и `isoNow` — общие помощники зоны vault (`./secrets/internal`):
+ * паспорт пишет в ТУ ЖЕ таблицу `secrets_audit` и по той же форме, что и
+ * остальные комнаты, а своя копия была вторым экземпляром.
+ */
 
 export type SessionOpened = {
   ok: true;

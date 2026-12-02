@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { optionalDateString, dateString } from './common';
+import { optionalDateString, dateString, idValue, formBoolean } from './common';
 
 /**
  * Валидация напоминаний. `at` — московский момент 'YYYY-MM-DDTHH:MM' (datetime-local):
@@ -22,7 +22,10 @@ const reminderFields = {
   // Опционально: для repeat:'dates' момент задаётся списком дат (см. superRefine).
   at: localDateTime.optional(),
   priority: z.enum(['normal', 'high']).default('normal'),
-  silent: z.coerce.boolean().optional().default(false),
+  // Флаги доставки — общим правилом `formBoolean`: под `z.coerce.boolean()`
+  // строка 'false' превратилась бы в `true` — то есть «со звуком» стал бы
+  // «без звука», а «по любому дню» — «только по будням».
+  silent: formBoolean.default(false),
   // Расписание:
   repeat: z.enum(['none', 'daily', 'weekly', 'monthly', 'yearly', 'dates']).default('none'),
   interval: z.coerce.number().int().min(1).max(366).default(1),
@@ -37,8 +40,8 @@ const reminderFields = {
   // опускаемый (корневой фикс в common.ts под Zod v4), отдельный .optional() не нужен.
   endUntil: optionalDateString,
   // Доставка (тихие часы / рабочие дни) — применяются движком к повторам:
-  businessDaysOnly: z.coerce.boolean().optional().default(false),
-  quietEnabled: z.coerce.boolean().optional().default(false),
+  businessDaysOnly: formBoolean.default(false),
+  quietEnabled: formBoolean.default(false),
   quietFrom: localTime.optional(),
   quietTo: localTime.optional(),
   quietDefer: localTime.optional(),
@@ -60,8 +63,19 @@ function refineReminder(
 
 export const reminderCreateSchema = z.object(reminderFields).superRefine(refineReminder);
 
+/**
+ * Статус, который кнопка «пауза» может поставить.
+ *
+ * Домен статусов шире (`active | paused | done | archived`, `lib/reminders/types.ts`),
+ * но поставить из интерфейса можно только два: «работает» и «на паузе».
+ * Клиент шлёт значение сам, а запись идёт в `reminder.status` как есть, поэтому
+ * без этой проверки в базу попадала бы строка вне домена — и подпись в таблице
+ * потом читалась бы как «undefined».
+ */
+export const reminderToggleStatusSchema = z.enum(['active', 'paused']);
+
 export const reminderUpdateSchema = z
-  .object({ ...reminderFields, id: z.coerce.number().int().positive() })
+  .object({ ...reminderFields, id: idValue() })
   .superRefine(refineReminder);
 
 export type ReminderCreateInput = z.infer<typeof reminderCreateSchema>;

@@ -3,35 +3,18 @@
  * (Europe/Moscow, фиксированный UTC+3 с 2014 г., без DST); храним и сравниваем —
  * UTC-инстанты. Чистые функции (без server-only) — тестируются юнит-тестами.
  *
- * НЕ переиспользуем lib/dates.ts: та работает с process-local временем и строками
- * дат без таймзоны — другой контракт.
+ * Формулы дат (`lib/dates.ts`) живут по своему контракту — строки `YYYY-MM-DD` без
+ * таймзонных конверсий; московский календарь оттуда не берётся.
+ *
+ * Сами переводы московского времени живут в `lib/moscow.ts` (единственное место,
+ * где определён UTC+3), а здесь они переэкспортированы: имя модуля изначально
+ * было «время напоминаний», и переименовывать его — значит менять публичный
+ * контракт десятка импортов без нужды.
  */
 
-const MOSCOW_OFFSET_MINUTES = 3 * 60; // UTC+3, фиксировано
+import { moscowLocalToUtcIso, utcToMoscowLocal } from '@/lib/moscow';
 
-/**
- * Московский локальный момент 'YYYY-MM-DDTHH:MM' → ISO-строка UTC-инстанта.
- * Пример: '2026-06-20T09:00' → '2026-06-20T06:00:00.000Z'.
- */
-export function moscowLocalToUtcIso(local: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(local.trim());
-  if (!match) {
-    throw new Error(`Некорректный московский момент: ${local}`);
-  }
-  const y = Number(match[1]);
-  const mo = Number(match[2]);
-  const d = Number(match[3]);
-  const h = Number(match[4]);
-  const mi = Number(match[5]);
-  const utcMs = Date.UTC(y, mo - 1, d, h, mi) - MOSCOW_OFFSET_MINUTES * 60_000;
-  return new Date(utcMs).toISOString();
-}
-
-/** UTC-инстант (ISO/Date) → московский wall-clock 'YYYY-MM-DDTHH:MM'. */
-export function utcToMoscowLocal(utc: string | Date): string {
-  const ms = (typeof utc === 'string' ? new Date(utc) : utc).getTime() + MOSCOW_OFFSET_MINUTES * 60_000;
-  return new Date(ms).toISOString().slice(0, 16);
-}
+export { moscowLocalToUtcIso, utcToMoscowLocal };
 
 /** ISO-инстант + N часов (для snooze «+1 час»). Чистая, тестируемая. */
 export function addHoursIso(fromIso: string, hours: number): string {

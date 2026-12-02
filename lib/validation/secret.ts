@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { idValue, formBoolean } from './common';
 
 /** Валидация менеджера секретов. */
 
@@ -11,7 +12,7 @@ export const secretProjectCreateSchema = z.object({
 });
 
 export const secretProjectUpdateSchema = secretProjectCreateSchema.extend({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
 });
 
 // Имя ключа в стиле env-переменной (переиспользуется в UI-upsert и в push-по-токену).
@@ -38,35 +39,23 @@ const optionalNote = z
   .optional()
   .transform((v) => (v ? v : undefined));
 
-/**
- * Флаг из формы. НЕ `z.coerce.boolean()`: под ним обычный `Boolean(v)`, а он
- * непустую строку считает истиной — `'false'` и `'0'` дают `true`.
- *
- * Здесь это не теория: единственный флаг наших форм — `canWrite`, то есть право
- * писать в комнату с чужими секретами. Пока поле рисуется галочкой, RHF отдаёт
- * настоящий boolean и всё сходится; но выбор «нельзя», приехавший строкой из
- * `<select>` или из ручного запроса, молча превратился бы в «можно». Право
- * доступа не должно зависеть от того, чем нарисовано поле.
- */
-const formBoolean = z
-  .union([z.boolean(), z.string()])
-  // `.optional()` обязателен: union, включающий `undefined`, не делает КЛЮЧ
-  // необязательным — Zod продолжает требовать его наличия в объекте.
-  .optional()
-  .transform((v) =>
-    typeof v === 'string' ? ['true', 'on', '1', 'yes'].includes(v.trim().toLowerCase()) : Boolean(v),
-  );
-
 export const secretItemUpsertSchema = z.object({
-  projectId: z.coerce.number().int().positive(),
+  projectId: idValue(),
   key: secretKeyName,
   value: secretValue,
 });
 
 export const secretTokenCreateSchema = z.object({
-  projectId: z.coerce.number().int().positive(),
+  projectId: idValue(),
   name: z.string().trim().min(1, 'Введите название токена').max(200),
   // read-write токен (проект сможет писать секреты). По умолчанию read-only.
+  //
+  // Флаг разбирается общим правилом `formBoolean` (`lib/validation/common.ts`):
+  // НЕ `z.coerce.boolean()`, под которым обычный `Boolean(v)` любую непустую
+  // строку считает истиной — `'false'` и `'0'` дали бы `true`. Здесь это не
+  // теория: `canWrite` — это право писать в комнату с чужими секретами, и
+  // выбор «нельзя», приехавший строкой, молча превратился бы в «можно».
+  // Право доступа не должно зависеть от того, чем нарисовано поле.
   canWrite: formBoolean,
 });
 
@@ -80,7 +69,7 @@ const cardFieldValue = z
   .max(262144, 'Слишком большое значение (макс 256 КБ)');
 
 export const secretCardCreateSchema = z.object({
-  projectId: z.coerce.number().int().positive(),
+  projectId: idValue(),
   title: z.string().trim().min(1, 'Введите наименование').max(500),
   // Программное обозначение (как в env прода); пусто — личная карточка без env-связки.
   envKey: secretKeyName.optional().or(z.literal('').transform(() => undefined)),
@@ -88,10 +77,10 @@ export const secretCardCreateSchema = z.object({
 
 export const secretCardUpdateSchema = secretCardCreateSchema
   .omit({ projectId: true })
-  .extend({ id: z.coerce.number().int().positive() });
+  .extend({ id: idValue() });
 
 export const secretCardFieldUpsertSchema = z.object({
-  cardId: z.coerce.number().int().positive(),
+  cardId: idValue(),
   name: z.string().trim().min(1, 'Введите имя поля').max(200),
   kind: z.enum(['text', 'secret', 'url']).default('text'),
   value: cardFieldValue,
@@ -99,7 +88,7 @@ export const secretCardFieldUpsertSchema = z.object({
 
 /** Импорт карточек из CSV (vault Ф3). Кап 8 МБ на файл (анти-abuse). */
 export const secretCardImportSchema = z.object({
-  projectId: z.coerce.number().int().positive(),
+  projectId: idValue(),
   csv: z.string().min(1, 'Пустой файл').max(8 * 1024 * 1024, 'Файл слишком большой (макс 8 МБ)'),
 });
 
@@ -110,9 +99,9 @@ export const secretCardImportSchema = z.object({
  */
 export const secretGrantCreateSchema = z
   .object({
-    sourceProjectId: z.coerce.number().int().positive(),
+    sourceProjectId: idValue(),
     sourceKey: secretKeyName,
-    targetProjectId: z.coerce.number().int().positive(),
+    targetProjectId: idValue(),
     aliasKey: secretKeyName.optional().or(z.literal('').transform(() => undefined)),
     note: optionalNote,
   })
@@ -137,7 +126,7 @@ export const secretGrantProposeSchema = z.object({
 
 /** Тело DELETE /api/secrets/grants — отзыв выдачи токеном любой из сторон. */
 export const secretGrantApiRevokeSchema = z.object({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
 });
 
 /**
@@ -156,7 +145,7 @@ export const secretPolicyDeclareSchema = z.object({
 
 /** Тело DELETE /api/secrets/policies — отзыв политики приёма токеном получателя. */
 export const secretPolicyRevokeSchema = z.object({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
 });
 
 /**
@@ -165,8 +154,8 @@ export const secretPolicyRevokeSchema = z.object({
  */
 export const secretPolicyCreateSchema = z
   .object({
-    targetProjectId: z.coerce.number().int().positive(),
-    sourceProjectId: z.coerce.number().int().positive(),
+    targetProjectId: idValue(),
+    sourceProjectId: idValue(),
     sourceKey: secretKeyName,
     aliasKey: secretKeyName.optional().or(z.literal('').transform(() => undefined)),
     note: optionalNote,
@@ -191,7 +180,7 @@ export const secretProvisionSchema = z.object({
  * достаточно числа: форма может прислать пустую строку, и падать на этом незачем.
  */
 export const secretBootstrapCreateSchema = z.object({
-  projectId: z.coerce.number().int().positive(),
+  projectId: idValue(),
   ttlMinutes: z.coerce.number().optional().default(30),
   canWrite: formBoolean,
   note: optionalNote,
@@ -207,7 +196,7 @@ export const secretBootstrapCreateSchema = z.object({
  * которая позже проявится безмолвным `403` на входе проекта.
  */
 export const passportIdentityCreateSchema = z.object({
-  issuerId: z.coerce.number().int().positive(),
+  issuerId: idValue(),
   identityValue: z
     .string()
     .trim()
@@ -219,7 +208,7 @@ export const passportIdentityCreateSchema = z.object({
     .trim()
     .min(1, 'Укажите метку (например, Valstan/MyRepo)')
     .max(200),
-  projectId: z.coerce.number().int().positive({ message: 'Выберите комнату' }),
+  projectId: idValue('Выберите комнату'),
   canWrite: formBoolean,
   note: optionalNote,
 });

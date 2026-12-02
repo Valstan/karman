@@ -4,8 +4,8 @@ import {
   familyPersonCreateSchema,
   familyPersonUpdateSchema,
   familyRelationSchema,
-  idSchema,
 } from '@/lib/validation/family';
+import { idSchema } from '@/lib/validation/common';
 import {
   addFamilyRelation,
   createFamilyPerson,
