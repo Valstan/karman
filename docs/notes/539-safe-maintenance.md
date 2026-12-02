@@ -151,12 +151,24 @@ AssertionError: expected true to be false // Object.is equality
 ### Локальные гейты
 
 - `npm run typecheck` — зелёный.
-- `npm run lint` — зелёный.
-- `npm run test` — 1180 пройдено из 1181 (111 файлов): добавлен гейт (19 кейсов);
-  упал `lib/security/prune-own-class.test.ts` — **он падает и на `origin/main` без
-  моих правок** (харнесс под Git Bash на Windows, симлинк `current`; в CI —
-  ubuntu-latest, где зелёно). Проверено откатом: правки сняты, гейт падает так же.
+- `npm run lint` — зелёный. Локально гейт краснеет на `tmp/stress-family.mjs` — это
+  **gitignored** черновик прошлой сессии в `tmp/` (находка #557: «lint гоняет gitignored
+  `tmp/`»); с `--ignore-pattern "tmp/**"` — зелёный. Ветка `tmp/` вне git и в PR не входит.
+- `npm run test` — **1234 пройдено из 1235** (119 файлов): добавлен гейт (19 кейсов).
+  Два красных файла — **не от правки**:
+  - `lib/security/prune-own-class.test.ts` — падает **точно так же на чистом
+    `origin/main`** (проверено откатом на `b26536c`: харнесс `prune_own_class.test.sh` под
+    Git Bash на Windows не создаёт симлинк `current` — `ln -s` без `MSYS=winsymlinks`
+    делает копию, и проверка «живой релиз не сносится» ловит не то; в CI — ubuntu-latest,
+    где зелёно);
+  - `tmp/zod-semantics.test.ts` — gitignored черновик из `tmp/`, подхвачен гейтом
+    (`include: ['**/*.test.{ts,tsx}']` не исключает `tmp/`) и падающий без тестов.
 - `npm run build` — зелёный.
+
+Семантика Zod сверена пробой, а не на глаз: на старой форме
+`z.coerce.boolean().optional().default(true)` и на новой `formBoolean.default(true)`
+правка документа без `isActive` даёт одно и то же (`isActive: true`); расходится только
+точечно — `'false'` → было `true`, стало `false` (это и есть починка).
 
 ---
 
@@ -165,13 +177,13 @@ AssertionError: expected true to be false // Object.is equality
 | Находка | Где | Почему не в этом PR |
 |---|---|---|
 | Дубль «загрузить поля и файлы документов и сгруппировать по документу» (~35 строк) | `lib/services/circle.ts` (строки 202–235) и `lib/services/documents.ts` (строки 435–464) | Другая тема (домен «Документы»). Сведение — отдельный PR; там же нужен гейт на чтение документов, которого у модуля нет |
-| Копия `logAudit` в двух файлах | `lib/services/bootstrap.ts`, `lib/services/passport.ts` — тело совпадает с канонической `logAudit` из `lib/services/secrets/internal.ts` | Другая тема (vault). Канон живёт в `lib/services/secrets/internal.ts`, но эти два модуля — не «зоны secrets» |
+| ~~Копия `logAudit` в двух файлах~~ | `lib/services/bootstrap.ts`, `lib/services/passport.ts` — тело совпадало с канонической `logAudit` из `lib/services/secrets/internal.ts` | **Закрыто в `main`:** после мержа #434 оба модуля импортируют канон (`./secrets/internal`), копий не осталось |
 | Копия `touchToken` в двух файлах | `lib/services/secrets.ts` (строка 907) и `lib/services/secrets/policy.ts` (строка 192) | Другая тема (vault); обе копии живут в зоне `secrets`, сведение — там же, где и остальные помощники |
-| Константа `OPERATIONAL_DAY_HOUR` и правило «какие это операционные сутки» написаны дважды | `lib/accounts/accounting.ts` (строка 77) и `lib/accounts/rotation.ts` (строка 385) | Другая тема (домен «Минимакс»). Расхождение копий разъехало бы «остаток очков» и «кто свободен» — правило надо свести там же, где сходятся оба счёта |
+| ~~Константа `OPERATIONAL_DAY_HOUR` и правило «какие это операционные сутки» написаны дважды~~ | `lib/accounts/accounting.ts` и `lib/accounts/rotation.ts` | **Закрыто в `main`:** после мержа #434 `rotation.ts` импортирует канон (`OPERATIONAL_DAY_HOUR`, `operationalDayKey`), а гейт `lib/security/one-source.test.ts` держит «объявлений 1» |
 | `updateDocument` возвращает `false`, когда патч пуст, и действие говорит «Документ не найден» | `lib/services/documents.ts` (строка 352), `lib/actions/documents.ts` (строка 63) | Пустой патч с формы не приходит (форма шлёт все поля), то есть это правда о поле, а не о документе. Разбирается вместе с доменом «Документы» |
 | Дубли печати московской даты, дубль `csvDate`, `updateAccount` без проверки числа строк, мёртвый `cx` в раскладке древа, предел файлов на документ | см. `docs/PENDING_FOLLOWUPS.md` | Уже заведены предыдущими нитями (#469, #502, #525) — одна тема на PR, и они не в этом |
-| `docs/PENDING_FOLLOWUPS.md` упирается в потолок гейта | на `origin/main` там 50 655 байт из 51 200 (гейт `PENDING_FOLLOWUPS.md size` в `ci.yml`) — свободно 545 байт; запись #539 влезла только после сжатия до указателя, запас после неё — 32 байта | `docs/SESSION_HANDOFF.md` | Закрытое уезжает в `docs/pending-archive/`, но что считать закрытым — решение владельца |
-| Соседняя полоса пишет в ту же папку `lib/validation/` (её ветка — правило идентификатора `idValue`) | `refactor/one-rule-557` | Границы пересеклись: правило идентификатора и правило флага — разные правила и разные строки. Этот PR правит только флаг; чужое дерево очищено от моих правок |
+| `docs/PENDING_FOLLOWUPS.md` упирается в потолок гейта | на `origin/main` (`b26536c`) там **51 029 байт** из 51 200 (гейт `PENDING_FOLLOWUPS.md size` в `ci.yml`) — свободно 171 байт; запись #539 (указатель на разбор, §4) влезла только после сжатия, и после неё запас — **10 байт** | `docs/SESSION_HANDOFF.md` | Закрытое уезжает в `docs/pending-archive/`, но что считать закрытым — решение владельца |
+| ~~Соседняя полоса пишет в ту же папку `lib/validation/` (её ветка — правило идентификатора `idValue`)~~ | `refactor/one-rule-557` → **смержена в `main` как #434** | **Закрыто:** #434 уже в `main`; при приёме этого PR конфликт в пяти модулях `lib/validation/*` разрешён наложением обеих правок — `idValue()` из #434 и `formBoolean` из #539. Правило идентификатора и правило флага — разные правила и разные строки |
 
 ---
 
