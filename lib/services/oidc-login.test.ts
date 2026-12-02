@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { createTestDb, type TestDb } from '@/lib/db/test-db';
 import { authOidcIdentity, authUser } from '@/lib/db/schema';
 import { resolveOidcLogin } from '@/lib/services/oidc-login';
@@ -192,11 +192,15 @@ describe('последний вход помечается', () => {
     const userId = await makeUser('one', true);
     await makeIdentity(userId, null);
     await resolveOidcLogin(ISSUER, CLAIMS, '2026-12-02T10:00:00.000Z');
+    // Метку времени сверяем В UTC прямо в БД: текст, который отдаёт драйвер,
+    // зависит от пояса машины (на CI — UTC, на машине владельца — МСК), а
+    // проверять надо МОМЕНТ, а не его местную запись.
     const [row] = await refs.current!
-      .select({ lastLoginAt: authOidcIdentity.lastLoginAt })
+      .select({
+        at: sql<string>`to_char(${authOidcIdentity.lastLoginAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS')`,
+      })
       .from(authOidcIdentity)
       .where(eq(authOidcIdentity.userId, userId));
-    // Метка времени — timestamptz; pglite отдаёт её московским текстом.
-    expect(String(row?.lastLoginAt)).toContain('2026-12-02 13:00');
+    expect(row?.at).toBe('2026-12-02 10:00:00');
   });
 });
