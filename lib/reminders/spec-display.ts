@@ -1,31 +1,20 @@
 import { utcToMoscowLocal } from './time';
-import type { ScheduleEnd, ScheduleSpec } from './types';
+import type { ReminderFormValues } from './spec-build';
+import type { ScheduleSpec } from './types';
 
-/** Поля формы напоминания (UI). Пустые числовые — '' (не отправляются в zod). */
-export type ReminderFormValues = {
-  title: string;
-  body: string;
-  at: string; // 'YYYY-MM-DDTHH:MM' (МСК)
-  priority: 'normal' | 'high';
-  silent: boolean;
-  repeat: 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'dates';
-  interval: number;
-  weekdays: number[]; // 0=Вс..6=Сб
-  monthday: number | '';
-  dates: string[]; // repeat:'dates' — произвольные даты 'YYYY-MM-DD'
-  datesTime: string; // repeat:'dates' — единое время 'HH:MM' | ''
-  endType: 'never' | 'afterN' | 'until';
-  endN: number | '';
-  endUntil: string; // 'YYYY-MM-DD' | ''
-  businessDaysOnly: boolean;
-  quietEnabled: boolean;
-  quietFrom: string; // 'HH:MM' | ''
-  quietTo: string; // 'HH:MM' | ''
-  quietDefer: string; // 'HH:MM' | ''
-};
-
-/** Дефолт тихих часов при включении чекбокса: ночь 22:00–08:00 → перенос на 08:00. */
-export const QUIET_HOURS_DEFAULT = { from: '22:00', to: '08:00', deferTo: '08:00' };
+/**
+ * Отображение спецификации расписания: спека → поля формы и обратно.
+ *
+ * ## Где что живёт
+ *
+ * Сборка спеки (форма/запрос → `ScheduleSpec`) — в `lib/reminders/spec-build.ts`:
+ * это ОДНО место, его зовёт и сервер, и предпросмотр в форме. Здесь осталось
+ * только отображение: спека → значения формы (чтобы открыть существующее
+ * напоминание на правку) и спека → человеческий текст (таблица напоминаний).
+ *
+ * Модуль чистый: без `server-only` и без БД — тестируется юнитами и импортируется
+ * клиентом.
+ */
 
 export const WEEKDAY_LABELS = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 /** Порядок показа: Пн..Вс. */
@@ -44,6 +33,12 @@ const INTERVAL_UNIT: Record<string, string> = {
   yearly: 'г.',
 };
 
+/**
+ * Спека → значения формы (часть полей): открыть напоминание на правку.
+ *
+ * Обратное преобразование — `buildReminderSpec` в `lib/reminders/spec-build.ts`;
+ * здесь только отображение спеки в поля формы.
+ */
 export function specToFormValues(spec: ScheduleSpec | null): Partial<ReminderFormValues> {
   if (!spec) {
     return { repeat: 'none', interval: 1, weekdays: [], endType: 'never' };
@@ -85,49 +80,6 @@ export function specToFormValues(spec: ScheduleSpec | null): Partial<ReminderFor
   }
   // dates / relative — форма их не редактирует (P4/позже)
   return { repeat: 'none', interval: 1, weekdays: [], ...endFields };
-}
-
-function endFromValues(v: ReminderFormValues): ScheduleEnd | undefined {
-  if (v.endType === 'afterN' && v.endN !== '') return { type: 'afterN', n: Number(v.endN) };
-  if (v.endType === 'until' && v.endUntil) return { type: 'until', until: v.endUntil };
-  return undefined; // never
-}
-
-/**
- * Значения формы → ScheduleSpec. Зеркало серверного `buildSpec`
- * (lib/services/reminders.ts) — нужно для предпросмотра «когда сработает» прямо в
- * форме (сервер пересчитывает спеку при сохранении, он остаётся источником правды).
- * Держать в синхроне с buildSpec; обратное преобразование — specToFormValues.
- */
-export function formValuesToSpec(v: ReminderFormValues): ScheduleSpec {
-  const end = endFromValues(v);
-  if (v.repeat === 'none') {
-    return { kind: 'oneoff', at: v.at, ...(end ? { end } : {}) };
-  }
-  if (v.repeat === 'dates') {
-    return {
-      kind: 'dates',
-      dates: [...v.dates].sort(),
-      times: [v.datesTime || '09:00'],
-      ...(end ? { end } : {}),
-    };
-  }
-  const quietHours =
-    v.quietEnabled && v.quietFrom && v.quietTo && v.quietDefer
-      ? { from: v.quietFrom, to: v.quietTo, deferTo: v.quietDefer }
-      : undefined;
-  return {
-    kind: 'recurring',
-    freq: v.repeat,
-    interval: Number(v.interval) || 1,
-    startDate: v.at.slice(0, 10),
-    time: v.at.slice(11, 16),
-    ...(v.repeat === 'weekly' && v.weekdays.length ? { weekdays: v.weekdays } : {}),
-    ...(v.repeat === 'monthly' && v.monthday !== '' ? { monthday: Number(v.monthday) } : {}),
-    ...(v.businessDaysOnly ? { businessDaysOnly: true } : {}),
-    ...(quietHours ? { quietHours } : {}),
-    ...(end ? { end } : {}),
-  };
 }
 
 /** UTC-инстант (ISO) → 'ДД.ММ.ГГГГ ЧЧ:ММ' в московском времени. */

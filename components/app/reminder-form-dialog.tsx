@@ -28,12 +28,16 @@ import { cn } from '@/lib/utils';
 import { createReminderAction, updateReminderAction } from '@/lib/actions/reminders';
 import {
   QUIET_HOURS_DEFAULT,
+  DEFAULT_DATES_TIME,
+  buildReminderSpec,
+  reminderRequest,
+  type ReminderFormValues,
+} from '@/lib/reminders/spec-build';
+import {
   specToFormValues,
-  formValuesToSpec,
   formatMoscowInstant,
   WEEKDAY_LABELS,
   WEEKDAY_ORDER,
-  type ReminderFormValues,
 } from '@/lib/reminders/spec-display';
 import { nextFires } from '@/lib/reminders/schedule';
 import type { ReminderListItem } from '@/lib/services/reminders';
@@ -50,7 +54,7 @@ function defaults(reminder?: ReminderListItem): ReminderFormValues {
     weekdays: [],
     monthday: '',
     dates: [],
-    datesTime: '09:00',
+    datesTime: DEFAULT_DATES_TIME,
     endType: 'never',
     endN: '',
     endUntil: '',
@@ -89,19 +93,25 @@ export function ReminderFormDialog({
   const isRecurring = repeat === 'daily' || repeat === 'weekly' || repeat === 'monthly' || repeat === 'yearly';
   const isDates = repeat === 'dates';
 
-  // Живой предпросмотр «когда сработает»: строим спеку из текущих значений (зеркало
-  // серверного buildSpec) и считаем ближайшие срабатывания. Сервер — источник правды.
+  // Живой предпросмотр «когда сработает»: считаем по ТОМУ ЖЕ запросу, который
+  // уйдёт в действие (и который сервер разберёт тем же правилом). Раньше
+  // предпросмотр считался по отдельной копии правила, и она разошлась с
+  // серверной: тихие часы с очищенным полем показывались без переноса, пустая
+  // дата гасила предпросмотр целиком, а «хвосты» другого режима повтора
+  // обещали несуществующее окончание. Теперь предпросмотр и сохранённое
+  // напоминание считаются по одному правилу — `lib/reminders/spec-build.ts`.
   const allValues = useWatch({ control });
   const preview = useMemo(() => {
     const v = allValues as ReminderFormValues | undefined;
     if (!v) return { valid: false, fires: [] as string[] };
+    const request = reminderRequest(v);
     const hasInput =
-      v.repeat === 'dates'
-        ? (v.dates?.filter(Boolean).length ?? 0) > 0
-        : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v.at ?? '');
+      request.repeat === 'dates'
+        ? (request.dates?.length ?? 0) > 0
+        : /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(request.at ?? '');
     if (!hasInput) return { valid: false, fires: [] as string[] };
     try {
-      const spec = formValuesToSpec(v);
+      const spec = buildReminderSpec(request);
       return { valid: true, fires: nextFires(spec, new Date().toISOString(), 5) };
     } catch {
       return { valid: false, fires: [] as string[] };
@@ -109,41 +119,9 @@ export function ReminderFormDialog({
   }, [allValues]);
 
   async function onSubmit(v: ReminderFormValues) {
-    const common = { title: v.title, body: v.body, priority: v.priority, silent: v.silent };
-    let payload: Record<string, unknown>;
-    if (v.repeat === 'dates') {
-      // Произвольные даты: at/повтор/доставка/окончание не нужны.
-      const dates = [...new Set(v.dates.filter(Boolean))].sort();
-      payload = {
-        ...common,
-        repeat: 'dates',
-        dates,
-        ...(v.datesTime ? { datesTime: v.datesTime } : {}),
-      };
-    } else {
-      const recurring = v.repeat !== 'none';
-      const quietOn = recurring && v.quietEnabled;
-      payload = {
-        ...common,
-        at: v.at,
-        repeat: v.repeat,
-        interval: Number(v.interval) || 1,
-        weekdays: v.repeat === 'weekly' ? v.weekdays : [],
-        ...(v.repeat === 'monthly' && v.monthday ? { monthday: Number(v.monthday) } : {}),
-        endType: v.endType,
-        ...(v.endType === 'afterN' && v.endN ? { endN: Number(v.endN) } : {}),
-        ...(v.endType === 'until' && v.endUntil ? { endUntil: v.endUntil } : {}),
-        businessDaysOnly: recurring && v.businessDaysOnly,
-        quietEnabled: quietOn,
-        ...(quietOn
-          ? {
-              quietFrom: v.quietFrom || QUIET_HOURS_DEFAULT.from,
-              quietTo: v.quietTo || QUIET_HOURS_DEFAULT.to,
-              quietDefer: v.quietDefer || QUIET_HOURS_DEFAULT.deferTo,
-            }
-          : {}),
-      };
-    }
+    // Тело запроса собирается в одном месте (`reminderRequest`) — тем же, по
+    // которому считается предпросмотр выше.
+    const payload = reminderRequest(v);
 
     const result = isEdit
       ? await updateReminderAction({ id: reminder!.id, ...payload })
