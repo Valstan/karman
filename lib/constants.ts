@@ -3,8 +3,22 @@ import { daysUntil } from '@/lib/dates';
 
 type BadgeVariant = 'default' | 'secondary' | 'destructive' | 'outline';
 
-/** Документ считается «истекающим скоро», если до конца срока ≤ этого числа дней. */
+/**
+ * Документ считается «истекающим скоро», если до конца срока ≤ этого числа дней.
+ *
+ * Одно правило — три потребителя: бейдж на карточке (`documentExpiryBadge`),
+ * список истекающих на дашборде и счётчик в ежедневном дайджесте. Раньше оно
+ * было написано в двух местах (`DOCUMENT_EXPIRY_SOON_DAYS` и `DOC_WINDOW_DAYS`
+ * в `lib/reminders/domain-templates.ts`) — два числа с одним смыслом, и они
+ * могли разъехаться молча.
+ */
 export const DOCUMENT_EXPIRY_SOON_DAYS = 30;
+
+/**
+ * Окно «платежи в ближайшие N дней» на дашборде. Без нижней границы:
+ * просроченные платежи тоже показываются.
+ */
+export const UPCOMING_PAYMENTS_WINDOW_DAYS = 30;
 
 export const CREDIT_STATUS_LABELS: Record<CreditStatus, string> = {
   active: 'Активен',
