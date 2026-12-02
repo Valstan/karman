@@ -126,7 +126,7 @@ buildReminderSpec(source)  // тело запроса (или разобранн
 | находка | где | почему не в этом PR |
 |---|---|---|
 | Публичные контракты действий и валидации | `lib/actions/reminders.ts`, `lib/validation/reminder.ts` | Не менялись: тело запроса, набор полей и форма — те же. `lib/validation/reminder.ts` — зона чужого открытого PR #433, его не трогали |
-| Дубль предела файлов на документ: `MAX_FILES = 20` в `components/app/document-files-panel.tsx` и `MAX_FILES_PER_DOCUMENT = 20` в `lib/storage/media-paths.ts` | `components/`, `lib/storage/` | Другая тема (предел, а не отказ); отложен дважды (#525, #557) — нужен отдельный чистый модуль пределов, `media-paths.ts` тянет `node:path` в клиентский бандл |
+| Дубль предела файлов на документ: `MAX_FILES = 20` в `components/app/document-files-panel.tsx` и `MAX_FILES_PER_DOCUMENT = 20` в `lib/storage/media-paths.ts` | `components/`, `lib/storage/` | Другая тема (предел, а не отказ); отложен дважды (#525, #557) — нужен отдельный чистый модуль пределов, `media-paths.ts` тянет `node:path` в клиентский бандл. В `docs/PENDING_FOLLOWUPS.md` его нет, а файл стоит на потолке гейта (51 029 из 51 200 байт) — находка живёт здесь |
 | Проверка предела файлов и позиция файла — предварительные SELECT'ы (гонка: две загрузки дадут 21 файл) | `app/api/documents/[id]/files/route.ts`, `lib/services/documents.ts` | Настоящая гонка, но чинится **уникальным индексом в БД**, то есть миграцией, а миграция едет на прод по слову владельца (#025) |
 | Счётчик тестов в `docs/gates.md` и «Текущая нитка» в `docs/SESSION_HANDOFF.md` | `docs/` | Эти два файла правит открытый PR #433 (соседняя полоса). По правилу репозитория границы пересекаются — второй ждёт merge первого и ребейзит свою ветку; потребность записана в теле PR |
 
