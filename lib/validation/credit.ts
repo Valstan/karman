@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { money, optionalMoney, dateString } from './common';
+import { money, optionalMoney, dateString, formBoolean } from './common';
 
 export const PAYMENT_TYPES = ['annuity', 'differentiated', 'other'] as const;
 export const CREDIT_STATUSES = ['active', 'overdue', 'closed'] as const;
@@ -16,7 +16,9 @@ export const creditCreateSchema = z.object({
   status: z.enum(CREDIT_STATUSES).default('active'),
   termMonths: z.coerce.number().int().min(1, 'Минимум 1 месяц').max(600),
   // Сгенерировать график платежей автоматически при создании.
-  generateSchedule: z.coerce.boolean().optional().default(true),
+  // Флаг — общим правилом `formBoolean`: под `z.coerce.boolean()` строка 'false'
+  // превратилась бы в `true`, и график платежей был бы сгенерирован без спроса.
+  generateSchedule: formBoolean.default(true),
 });
 
 export const creditUpdateSchema = creditCreateSchema

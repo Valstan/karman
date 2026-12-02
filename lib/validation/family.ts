@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { formBoolean } from './common';
 
 const short = (max: number, what: string) => z.string().trim().max(max, `${what} — длиннее ${max} символов`).default('');
 
@@ -25,7 +26,10 @@ export const familyPersonSchema = z
     surnameMeaning: short(2000, 'Значение фамилии'),
     notes: short(4000, 'Заметки'),
     holder: short(150, 'Чей документ'),
-    isSelf: z.coerce.boolean().default(false),
+    // «Это я» — общим правилом `formBoolean`: под `z.coerce.boolean()` строка
+    // 'false' превратилась бы в `true`, и точка отсчёта родства уехала бы на
+    // другого человека, а у настоящего «я» флаг снялся бы.
+    isSelf: formBoolean.default(false),
   })
   .refine((p) => p.lastName !== '' || p.firstName !== '' || p.nickname !== '', {
     message: 'Впишите хотя бы имя или как зовут в семье',

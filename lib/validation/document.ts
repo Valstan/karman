@@ -22,7 +22,7 @@ export const documentFieldsSchema = z.object({
     .default([]),
 });
 
-import { optionalDateString } from './common';
+import { optionalDateString, formBoolean } from './common';
 
 export const documentCreateSchema = z.object({
   title: z.string().trim().min(1, 'Введите название').max(200),
@@ -33,7 +33,9 @@ export const documentCreateSchema = z.object({
   expiryDate: optionalDateString,
   issuingAuthority: z.string().trim().max(200).optional().nullable(),
   holder: z.string().trim().max(150, 'Чей документ — длиннее 150 символов').optional().default(''),
-  isActive: z.coerce.boolean().optional().default(true),
+  // Флаг — общим правилом `formBoolean`: под `z.coerce.boolean()` строка 'false'
+  // превратилась бы в `true`, и «недействующий» документ остался бы действующим.
+  isActive: formBoolean.default(true),
   categoryId: z.coerce.number().int().positive().optional(),
 });
 
