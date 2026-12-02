@@ -1,7 +1,7 @@
 import 'server-only';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
-import { secretsAudit, secretsBootstrap, secretsProject, secretsToken } from '@/lib/db/schema';
+import { secretsBootstrap, secretsProject, secretsToken } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import { actorOwner } from '@/lib/secrets/actor';
 import {
@@ -11,6 +11,7 @@ import {
   looksLikeBootstrapCode,
 } from '@/lib/secrets/bootstrap-code';
 import { generateToken } from '@/lib/secrets/token';
+import { logAudit, isoNow } from './secrets/internal';
 import type { SecretBootstrapCreateInput } from '@/lib/validation/secret';
 
 /**
@@ -26,20 +27,11 @@ import type { SecretBootstrapCreateInput } from '@/lib/validation/secret';
  * требует произнесённых секретов вовсе — он лучше и остаётся штатным путём для
  * CI. Времянка — для случаев, где OIDC неоткуда взять: рантайм на VPS, ручной
  * онбординг, восстановление после потери токена.
+ *
+ * `logAudit` и `isoNow` — общие помощники зоны vault (`./secrets/internal`):
+ * времянка пишет в ТУ ЖЕ таблицу `secrets_audit` и по той же форме, что и
+ * остальные комнаты, а своя копия helpers'а была третьим экземпляром.
  */
-
-const isoNow = () => new Date().toISOString();
-
-async function logAudit(
-  projectId: number | null,
-  tokenId: number | null,
-  action: string,
-  detail: string | null,
-  ip: string | null,
-  actor: string | null,
-): Promise<void> {
-  await db.insert(secretsAudit).values({ projectId, tokenId, action, detail, ip, actor });
-}
 
 export type BootstrapIssued = {
   /** Показывается владельцу ОДИН раз — это и есть то, что можно продиктовать. */

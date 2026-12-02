@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { formBoolean } from './common';
+import { idValue, formBoolean } from './common';
 
 /** Валидация менеджера секретов. */
 
@@ -12,7 +12,7 @@ export const secretProjectCreateSchema = z.object({
 });
 
 export const secretProjectUpdateSchema = secretProjectCreateSchema.extend({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
 });
 
 // Имя ключа в стиле env-переменной (переиспользуется в UI-upsert и в push-по-токену).
@@ -40,13 +40,13 @@ const optionalNote = z
   .transform((v) => (v ? v : undefined));
 
 export const secretItemUpsertSchema = z.object({
-  projectId: z.coerce.number().int().positive(),
+  projectId: idValue(),
   key: secretKeyName,
   value: secretValue,
 });
 
 export const secretTokenCreateSchema = z.object({
-  projectId: z.coerce.number().int().positive(),
+  projectId: idValue(),
   name: z.string().trim().min(1, 'Введите название токена').max(200),
   // read-write токен (проект сможет писать секреты). По умолчанию read-only.
   //
@@ -69,7 +69,7 @@ const cardFieldValue = z
   .max(262144, 'Слишком большое значение (макс 256 КБ)');
 
 export const secretCardCreateSchema = z.object({
-  projectId: z.coerce.number().int().positive(),
+  projectId: idValue(),
   title: z.string().trim().min(1, 'Введите наименование').max(500),
   // Программное обозначение (как в env прода); пусто — личная карточка без env-связки.
   envKey: secretKeyName.optional().or(z.literal('').transform(() => undefined)),
@@ -77,10 +77,10 @@ export const secretCardCreateSchema = z.object({
 
 export const secretCardUpdateSchema = secretCardCreateSchema
   .omit({ projectId: true })
-  .extend({ id: z.coerce.number().int().positive() });
+  .extend({ id: idValue() });
 
 export const secretCardFieldUpsertSchema = z.object({
-  cardId: z.coerce.number().int().positive(),
+  cardId: idValue(),
   name: z.string().trim().min(1, 'Введите имя поля').max(200),
   kind: z.enum(['text', 'secret', 'url']).default('text'),
   value: cardFieldValue,
@@ -88,7 +88,7 @@ export const secretCardFieldUpsertSchema = z.object({
 
 /** Импорт карточек из CSV (vault Ф3). Кап 8 МБ на файл (анти-abuse). */
 export const secretCardImportSchema = z.object({
-  projectId: z.coerce.number().int().positive(),
+  projectId: idValue(),
   csv: z.string().min(1, 'Пустой файл').max(8 * 1024 * 1024, 'Файл слишком большой (макс 8 МБ)'),
 });
 
@@ -99,9 +99,9 @@ export const secretCardImportSchema = z.object({
  */
 export const secretGrantCreateSchema = z
   .object({
-    sourceProjectId: z.coerce.number().int().positive(),
+    sourceProjectId: idValue(),
     sourceKey: secretKeyName,
-    targetProjectId: z.coerce.number().int().positive(),
+    targetProjectId: idValue(),
     aliasKey: secretKeyName.optional().or(z.literal('').transform(() => undefined)),
     note: optionalNote,
   })
@@ -126,7 +126,7 @@ export const secretGrantProposeSchema = z.object({
 
 /** Тело DELETE /api/secrets/grants — отзыв выдачи токеном любой из сторон. */
 export const secretGrantApiRevokeSchema = z.object({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
 });
 
 /**
@@ -145,7 +145,7 @@ export const secretPolicyDeclareSchema = z.object({
 
 /** Тело DELETE /api/secrets/policies — отзыв политики приёма токеном получателя. */
 export const secretPolicyRevokeSchema = z.object({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
 });
 
 /**
@@ -154,8 +154,8 @@ export const secretPolicyRevokeSchema = z.object({
  */
 export const secretPolicyCreateSchema = z
   .object({
-    targetProjectId: z.coerce.number().int().positive(),
-    sourceProjectId: z.coerce.number().int().positive(),
+    targetProjectId: idValue(),
+    sourceProjectId: idValue(),
     sourceKey: secretKeyName,
     aliasKey: secretKeyName.optional().or(z.literal('').transform(() => undefined)),
     note: optionalNote,
@@ -180,7 +180,7 @@ export const secretProvisionSchema = z.object({
  * достаточно числа: форма может прислать пустую строку, и падать на этом незачем.
  */
 export const secretBootstrapCreateSchema = z.object({
-  projectId: z.coerce.number().int().positive(),
+  projectId: idValue(),
   ttlMinutes: z.coerce.number().optional().default(30),
   canWrite: formBoolean,
   note: optionalNote,
@@ -196,7 +196,7 @@ export const secretBootstrapCreateSchema = z.object({
  * которая позже проявится безмолвным `403` на входе проекта.
  */
 export const passportIdentityCreateSchema = z.object({
-  issuerId: z.coerce.number().int().positive(),
+  issuerId: idValue(),
   identityValue: z
     .string()
     .trim()
@@ -208,7 +208,7 @@ export const passportIdentityCreateSchema = z.object({
     .trim()
     .min(1, 'Укажите метку (например, Valstan/MyRepo)')
     .max(200),
-  projectId: z.coerce.number().int().positive({ message: 'Выберите комнату' }),
+  projectId: idValue('Выберите комнату'),
   canWrite: formBoolean,
   note: optionalNote,
 });

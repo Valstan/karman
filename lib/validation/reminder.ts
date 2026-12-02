@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { optionalDateString, dateString, formBoolean } from './common';
+import { optionalDateString, dateString, idValue, formBoolean } from './common';
 
 /**
  * Валидация напоминаний. `at` — московский момент 'YYYY-MM-DDTHH:MM' (datetime-local):
@@ -63,8 +63,19 @@ function refineReminder(
 
 export const reminderCreateSchema = z.object(reminderFields).superRefine(refineReminder);
 
+/**
+ * Статус, который кнопка «пауза» может поставить.
+ *
+ * Домен статусов шире (`active | paused | done | archived`, `lib/reminders/types.ts`),
+ * но поставить из интерфейса можно только два: «работает» и «на паузе».
+ * Клиент шлёт значение сам, а запись идёт в `reminder.status` как есть, поэтому
+ * без этой проверки в базу попадала бы строка вне домена — и подпись в таблице
+ * потом читалась бы как «undefined».
+ */
+export const reminderToggleStatusSchema = z.enum(['active', 'paused']);
+
 export const reminderUpdateSchema = z
-  .object({ ...reminderFields, id: z.coerce.number().int().positive() })
+  .object({ ...reminderFields, id: idValue() })
   .superRefine(refineReminder);
 
 export type ReminderCreateInput = z.infer<typeof reminderCreateSchema>;

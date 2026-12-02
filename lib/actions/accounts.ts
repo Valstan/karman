@@ -26,6 +26,7 @@ import { ensureLiveAccessToken, tokenBackedAccountIds } from '@/lib/services/acc
 import { claimForIssue, markBonusHanded } from '@/lib/services/minimax-daily-bonus';
 import { OWNER_TIMEZONE } from '@/lib/minimax/panel';
 import { isUniqueViolation } from '@/lib/db/pg-error';
+import { idValue } from '@/lib/validation/common';
 import { currentUserOrNull, revalidateAll, requireSecretsAccess, type ActionResult } from './_internal';
 
 /**
@@ -184,7 +185,9 @@ export async function deleteAccountAction(id: number): Promise<ActionResult> {
   const user = await currentUserOrNull();
   if (!user) return { ok: false, error: 'Требуется авторизация' };
   if (!user.isSuperuser) return { ok: false, error: 'Раздел доступен только владельцу' };
-  const deleted = await deleteAccount(user, id);
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const deleted = await deleteAccount(user, parsedId.data);
   if (!deleted) return { ok: false, error: 'Аккаунт не найден' };
   revalidateAll();
   return { ok: true };
@@ -241,7 +244,9 @@ export async function correctActivationIndexAction(values: unknown): Promise<Act
 export async function revealAccountPasswordAction(id: number): Promise<ActionResult<{ password: string }>> {
   const { user, error } = await requireSecretsAccess();
   if (!user) return { ok: false, error: error ?? 'Нет доступа' };
-  const password = await accountPassword(user, id);
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const password = await accountPassword(user, parsedId.data);
   if (password === null) return { ok: false, error: 'Аккаунт не найден' };
   return { ok: true, data: { password } };
 }
@@ -298,7 +303,9 @@ export async function deleteProjectAction(id: number): Promise<ActionResult> {
   const user = await currentUserOrNull();
   if (!user) return { ok: false, error: 'Требуется авторизация' };
   if (!user.isSuperuser) return { ok: false, error: 'Раздел доступен только владельцу' };
-  const deleted = await deleteProject(user, id);
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const deleted = await deleteProject(user, parsedId.data);
   if (!deleted) return { ok: false, error: 'Проект не найден' };
   revalidateAll();
   return { ok: true };

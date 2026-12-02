@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { optionalDateString, idValue, formBoolean } from './common';
 
 /**
  * Произвольные поля документа. Набор присылается ЦЕЛИКОМ и заменяет прежний:
@@ -10,7 +11,7 @@ import { z } from 'zod';
  * не заполнил и ушёл сохранять — терять из-за этого весь ввод нельзя.
  */
 export const documentFieldsSchema = z.object({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
   fields: z
     .array(
       z.object({
@@ -21,8 +22,6 @@ export const documentFieldsSchema = z.object({
     .max(60, 'Больше 60 полей на документ нельзя')
     .default([]),
 });
-
-import { optionalDateString, formBoolean } from './common';
 
 export const documentCreateSchema = z.object({
   title: z.string().trim().min(1, 'Введите название').max(200),
@@ -36,11 +35,11 @@ export const documentCreateSchema = z.object({
   // Флаг — общим правилом `formBoolean`: под `z.coerce.boolean()` строка 'false'
   // превратилась бы в `true`, и «недействующий» документ остался бы действующим.
   isActive: formBoolean.default(true),
-  categoryId: z.coerce.number().int().positive().optional(),
+  categoryId: idValue().optional(),
 });
 
 export const documentUpdateSchema = documentCreateSchema.partial().extend({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
 });
 
 export type DocumentCreateInput = z.infer<typeof documentCreateSchema>;

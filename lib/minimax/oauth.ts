@@ -1,5 +1,6 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { PANEL_STATUS_CLAIMABLE } from '@/lib/minimax/panel';
+import { codeChallenge } from '@/lib/auth/oidc-pkce';
 
 /**
  * OAuth device-flow MiniMax Code — добыча токена агента для аккаунта.
@@ -80,11 +81,6 @@ export type OAuthResult<T> = { ok: true; data: T } | { ok: false; error: DeviceF
 export function pkcePair(): { verifier: string; challenge: string } {
   const verifier = randomBytes(32).toString('base64url');
   return { verifier, challenge: codeChallenge(verifier) };
-}
-
-/** code_challenge = base64url(sha256(code_verifier)) — ровно как требует MiniMax. */
-export function codeChallenge(verifier: string): string {
-  return createHash('sha256').update(verifier, 'utf8').digest('base64url');
 }
 
 /** Полная ссылка подтверждения: у MiniMax код вводится вручную на странице. */

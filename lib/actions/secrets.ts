@@ -36,6 +36,7 @@ import {
 } from '@/lib/services/secrets';
 import { createBootstrap, revokeBootstrap } from '@/lib/services/bootstrap';
 import { isUniqueViolation } from '@/lib/db/pg-error';
+import { idValue } from '@/lib/validation/common';
 import { requireSecretsAccess, revalidateAll, type ActionResult } from './_internal';
 
 export async function createProjectAction(values: unknown): Promise<ActionResult<{ id: number }>> {
@@ -75,7 +76,9 @@ export async function deleteProjectAction(id: number): Promise<ActionResult> {
   const guard = await requireSecretsAccess();
   if (guard.user === null) return { ok: false, error: guard.error };
   const user = guard.user;
-  const ok = await deleteProject(user, id);
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const ok = await deleteProject(user, parsedId.data);
   if (!ok) return { ok: false, error: 'Проект не найден' };
   revalidateAll();
   return { ok: true };
@@ -97,7 +100,9 @@ export async function deleteItemAction(id: number): Promise<ActionResult> {
   const guard = await requireSecretsAccess();
   if (guard.user === null) return { ok: false, error: guard.error };
   const user = guard.user;
-  const ok = await deleteItem(user, id);
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const ok = await deleteItem(user, parsedId.data);
   if (!ok) return { ok: false, error: 'Секрет не найден' };
   revalidateAll();
   return { ok: true };
@@ -108,8 +113,10 @@ export async function revealItemAction(id: number): Promise<ActionResult<{ value
   const guard = await requireSecretsAccess();
   if (guard.user === null) return { ok: false, error: guard.error };
   const user = guard.user;
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
   try {
-    const value = await revealItem(user, id);
+    const value = await revealItem(user, parsedId.data);
     if (value === null) return { ok: false, error: 'Секрет не найден' };
     return { ok: true, data: { value } };
   } catch {
@@ -157,7 +164,9 @@ export async function deleteCardAction(id: number): Promise<ActionResult> {
   const guard = await requireSecretsAccess();
   if (guard.user === null) return { ok: false, error: guard.error };
   const user = guard.user;
-  const ok = await deleteCard(user, id);
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const ok = await deleteCard(user, parsedId.data);
   if (!ok) return { ok: false, error: 'Карточка не найдена' };
   revalidateAll();
   return { ok: true };
@@ -179,7 +188,9 @@ export async function deleteCardFieldAction(id: number): Promise<ActionResult> {
   const guard = await requireSecretsAccess();
   if (guard.user === null) return { ok: false, error: guard.error };
   const user = guard.user;
-  const ok = await deleteCardField(user, id);
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const ok = await deleteCardField(user, parsedId.data);
   if (!ok) return { ok: false, error: 'Поле не найдено' };
   revalidateAll();
   return { ok: true };
@@ -209,8 +220,10 @@ export async function revealCardFieldAction(id: number): Promise<ActionResult<{ 
   const guard = await requireSecretsAccess();
   if (guard.user === null) return { ok: false, error: guard.error };
   const user = guard.user;
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
   try {
-    const value = await revealCardField(user, id);
+    const value = await revealCardField(user, parsedId.data);
     if (value === null) return { ok: false, error: 'Поле не найдено' };
     return { ok: true, data: { value } };
   } catch {
@@ -243,7 +256,9 @@ export async function revokeGrantAction(id: number): Promise<ActionResult> {
   const guard = await requireSecretsAccess();
   if (guard.user === null) return { ok: false, error: guard.error };
   const user = guard.user;
-  const ok = await revokeGrant(user, id);
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const ok = await revokeGrant(user, parsedId.data);
   if (!ok) return { ok: false, error: 'Выдача не найдена' };
   revalidateAll();
   return { ok: true };
@@ -267,7 +282,9 @@ export async function createPolicyAction(values: unknown): Promise<ActionResult<
 export async function revokePolicyAction(id: number): Promise<ActionResult> {
   const guard = await requireSecretsAccess();
   if (guard.user === null) return { ok: false, error: guard.error };
-  const ok = await revokePolicy(guard.user, id);
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const ok = await revokePolicy(guard.user, parsedId.data);
   if (!ok) return { ok: false, error: 'Политика приёма не найдена' };
   revalidateAll();
   return { ok: true };
@@ -290,7 +307,9 @@ export async function revokeTokenAction(id: number): Promise<ActionResult> {
   const guard = await requireSecretsAccess();
   if (guard.user === null) return { ok: false, error: guard.error };
   const user = guard.user;
-  const ok = await revokeToken(user, id);
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const ok = await revokeToken(user, parsedId.data);
   if (!ok) return { ok: false, error: 'Токен не найден' };
   revalidateAll();
   return { ok: true };
@@ -321,7 +340,9 @@ export async function revokeBootstrapAction(id: number): Promise<ActionResult> {
   const guard = await requireSecretsAccess();
   if (guard.user === null) return { ok: false, error: guard.error };
   const user = guard.user;
-  const ok = await revokeBootstrap(user, id);
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const ok = await revokeBootstrap(user, parsedId.data);
   // Обменянную времянку гасить нечего — она уже мертва; отзывается выданный токен.
   if (!ok) return { ok: false, error: 'Времянка не найдена или уже погашена' };
   revalidateAll();

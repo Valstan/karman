@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { money, optionalMoney, dateString, formBoolean } from './common';
+import { money, optionalMoney, dateString, idValue, formBoolean } from './common';
 
 export const PAYMENT_TYPES = ['annuity', 'differentiated', 'other'] as const;
 export const CREDIT_STATUSES = ['active', 'overdue', 'closed'] as const;
@@ -7,7 +7,7 @@ export const CREDIT_STATUSES = ['active', 'overdue', 'closed'] as const;
 export const creditCreateSchema = z.object({
   name: z.string().trim().max(200).optional().default(''),
   description: z.string().trim().max(2000).optional().default(''),
-  bankId: z.coerce.number().int().positive('Выберите банк'),
+  bankId: idValue('Выберите банк'),
   amount: money,
   interestRate: money,
   monthlyPayment: optionalMoney,
@@ -24,7 +24,7 @@ export const creditCreateSchema = z.object({
 export const creditUpdateSchema = creditCreateSchema
   .omit({ generateSchedule: true })
   .partial()
-  .extend({ id: z.coerce.number().int().positive() });
+  .extend({ id: idValue() });
 
 export type CreditCreateInput = z.infer<typeof creditCreateSchema>;
 export type CreditUpdateInput = z.infer<typeof creditUpdateSchema>;

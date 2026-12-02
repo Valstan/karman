@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { formBoolean } from './common';
+import { idValue, formBoolean } from './common';
 
 const short = (max: number, what: string) => z.string().trim().max(max, `${what} — длиннее ${max} символов`).default('');
 
@@ -37,7 +37,7 @@ export const familyPersonSchema = z
   });
 
 export const familyPersonUpdateSchema = z.object({
-  id: z.coerce.number().int().positive(),
+  id: idValue(),
   person: familyPersonSchema,
 });
 
@@ -50,7 +50,7 @@ export const familyPersonCreateSchema = z.object({
   link: z
     .object({
       /** К кому привязать нового. */
-      anchorId: z.coerce.number().int().positive(),
+      anchorId: idValue(),
       /** Кем новый приходится якорю. */
       as: z.enum(['parent', 'child', 'spouse']),
     })
@@ -59,12 +59,10 @@ export const familyPersonCreateSchema = z.object({
 
 export const familyRelationSchema = z.object({
   kind: z.enum(['parent', 'spouse']),
-  fromId: z.coerce.number().int().positive(),
-  toId: z.coerce.number().int().positive(),
+  fromId: idValue(),
+  toId: idValue(),
   note: short(200, 'Пометка'),
 });
-
-export const idSchema = z.object({ id: z.coerce.number().int().positive() });
 
 export type FamilyPersonInput = z.infer<typeof familyPersonSchema>;
 export type FamilyPersonCreateInput = z.infer<typeof familyPersonCreateSchema>;
