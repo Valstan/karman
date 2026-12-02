@@ -1,11 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import {
-  formValuesToSpec,
-  formatMoscowInstant,
-  specToFormValues,
-  describeSpec,
-  type ReminderFormValues,
-} from './spec-display';
+import { formatMoscowInstant, specToFormValues, describeSpec } from './spec-display';
+import type { ReminderFormValues } from './spec-build';
 import type { ScheduleSpec } from './types';
 
 const base: ReminderFormValues = {
@@ -30,93 +25,67 @@ const base: ReminderFormValues = {
   quietDefer: '',
 };
 
-describe('formValuesToSpec', () => {
-  it('repeat=none → oneoff', () => {
-    expect(formValuesToSpec(base)).toEqual({ kind: 'oneoff', at: '2026-06-20T09:00' });
+describe('specToFormValues — спека открывается на правку', () => {
+  it('разовое напоминание', () => {
+    expect(specToFormValues({ kind: 'oneoff', at: '2026-06-20T09:00' })).toMatchObject({
+      at: '2026-06-20T09:00',
+      repeat: 'none',
+    });
   });
 
-  it('daily → recurring со startDate/time из at', () => {
-    expect(formValuesToSpec({ ...base, repeat: 'daily', interval: 2 })).toEqual({
+  it('нет спеки — пустая форма', () => {
+    expect(specToFormValues(null)).toEqual({
+      repeat: 'none',
+      interval: 1,
+      weekdays: [],
+      endType: 'never',
+    });
+  });
+
+  it('повтор: якорь, дни недели, число месяца, тихие часы', () => {
+    const spec: ScheduleSpec = {
       kind: 'recurring',
-      freq: 'daily',
+      freq: 'weekly',
       interval: 2,
       startDate: '2026-06-20',
       time: '09:00',
-    });
-  });
-
-  it('weekly включает weekdays только если выбраны', () => {
-    expect(formValuesToSpec({ ...base, repeat: 'weekly', weekdays: [1, 3] })).toMatchObject({
-      kind: 'recurring',
-      freq: 'weekly',
       weekdays: [1, 3],
-    });
-    expect(formValuesToSpec({ ...base, repeat: 'weekly', weekdays: [] })).not.toHaveProperty('weekdays');
-  });
-
-  it('monthly включает monthday только если задан', () => {
-    expect(formValuesToSpec({ ...base, repeat: 'monthly', monthday: 15 })).toMatchObject({
-      freq: 'monthly',
       monthday: 15,
-    });
-    expect(formValuesToSpec({ ...base, repeat: 'monthly', monthday: '' })).not.toHaveProperty('monthday');
-  });
-
-  it('окончания: afterN и until', () => {
-    expect(formValuesToSpec({ ...base, endType: 'afterN', endN: 5 }).end).toEqual({ type: 'afterN', n: 5 });
-    expect(formValuesToSpec({ ...base, endType: 'until', endUntil: '2026-12-31' }).end).toEqual({
-      type: 'until',
-      until: '2026-12-31',
-    });
-    expect(formValuesToSpec(base).end).toBeUndefined();
-  });
-
-  it('тихие часы и будни — только при полном наборе/флаге', () => {
-    const spec = formValuesToSpec({
-      ...base,
-      repeat: 'daily',
+      businessDaysOnly: true,
+      quietHours: { from: '22:00', to: '08:00', deferTo: '08:00' },
+    };
+    expect(specToFormValues(spec)).toMatchObject({
+      at: '2026-06-20T09:00',
+      repeat: 'weekly',
+      interval: 2,
+      weekdays: [1, 3],
+      monthday: 15,
       businessDaysOnly: true,
       quietEnabled: true,
       quietFrom: '22:00',
       quietTo: '08:00',
       quietDefer: '08:00',
     });
-    expect(spec).toMatchObject({
-      businessDaysOnly: true,
-      quietHours: { from: '22:00', to: '08:00', deferTo: '08:00' },
+  });
+
+  it('окончания открываются в свои поля', () => {
+    expect(specToFormValues({ kind: 'oneoff', at: '2026-06-20T09:00', end: { type: 'afterN', n: 5 } })).toMatchObject({
+      endType: 'afterN',
+      endN: 5,
     });
-    // неполный набор тихих часов → не добавляем
     expect(
-      formValuesToSpec({ ...base, repeat: 'daily', quietEnabled: true, quietFrom: '22:00' }),
-    ).not.toHaveProperty('quietHours');
+      specToFormValues({ kind: 'oneoff', at: '2026-06-20T09:00', end: { type: 'until', until: '2026-12-31' } }),
+    ).toMatchObject({ endType: 'until', endUntil: '2026-12-31' });
+  });
+
+  it('форма поверх формы — значения формы не теряются', () => {
+    const merged = { ...base, ...specToFormValues({ kind: 'dates', dates: ['2026-07-10'], times: ['18:00'] }) } as ReminderFormValues;
+    expect(merged.dates).toEqual(['2026-07-10']);
+    expect(merged.datesTime).toBe('18:00');
   });
 });
 
-describe('formValuesToSpec — режим dates', () => {
-  it('repeat=dates → kind:dates, даты сортируются, единое время', () => {
-    expect(
-      formValuesToSpec({ ...base, repeat: 'dates', dates: ['2026-07-10', '2026-06-30'], datesTime: '18:00' }),
-    ).toEqual({ kind: 'dates', dates: ['2026-06-30', '2026-07-10'], times: ['18:00'] });
-  });
-
-  it('пустое время → дефолт 09:00', () => {
-    expect(formValuesToSpec({ ...base, repeat: 'dates', dates: ['2026-07-10'], datesTime: '' })).toEqual({
-      kind: 'dates',
-      dates: ['2026-07-10'],
-      times: ['09:00'],
-    });
-  });
-});
-
-describe('round-trip dates: spec → форма → spec', () => {
-  it('specToFormValues ∘ formValuesToSpec — тождество для dates', () => {
-    const spec: ScheduleSpec = { kind: 'dates', dates: ['2026-06-30', '2026-07-10'], times: ['18:00'] };
-    const merged = { ...base, ...specToFormValues(spec) } as ReminderFormValues;
-    expect(formValuesToSpec(merged)).toEqual(spec);
-  });
-});
-
-describe('describeSpec — dates', () => {
+describe('describeSpec', () => {
   it('описывает количество дат и время', () => {
     expect(describeSpec({ kind: 'dates', dates: ['2026-06-30', '2026-07-10'], times: ['18:00'] })).toBe(
       'По датам: 2 дат в 18:00',
@@ -124,6 +93,21 @@ describe('describeSpec — dates', () => {
     expect(describeSpec({ kind: 'dates', dates: ['2026-06-30'], times: ['09:00'] })).toBe(
       'По датам: 1 дата в 09:00',
     );
+  });
+
+  it('описывает повтор с окончанием и доставкой', () => {
+    expect(
+      describeSpec({
+        kind: 'recurring',
+        freq: 'daily',
+        interval: 2,
+        startDate: '2026-06-20',
+        time: '09:00',
+        end: { type: 'afterN', n: 5 },
+        businessDaysOnly: true,
+        quietHours: { from: '22:00', to: '08:00', deferTo: '08:00' },
+      }),
+    ).toBe('каждые 2 дн. в 09:00, 5 раз · будни · тихо 22:00–08:00');
   });
 });
 

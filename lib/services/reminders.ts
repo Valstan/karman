@@ -4,7 +4,8 @@ import { db } from '@/lib/db/client';
 import { reminder, reminderSchedule } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import { computeNextFire } from '@/lib/reminders/schedule';
-import type { QuietHours, ScheduleEnd, ScheduleSpec } from '@/lib/reminders/types';
+import { buildReminderSpec } from '@/lib/reminders/spec-build';
+import type { ScheduleSpec } from '@/lib/reminders/types';
 import type { ReminderCreateInput, ReminderUpdateInput } from '@/lib/validation/reminder';
 
 export type ReminderListItem = {
@@ -19,55 +20,6 @@ export type ReminderListItem = {
   nextFireAt: string | null;
   lastFiredAt: string | null;
 };
-
-function buildEnd(input: ReminderCreateInput): ScheduleEnd | undefined {
-  if (input.endType === 'afterN' && input.endN) {
-    return { type: 'afterN', n: input.endN };
-  }
-  if (input.endType === 'until' && input.endUntil) {
-    return { type: 'until', until: input.endUntil };
-  }
-  return undefined; // never
-}
-
-function buildQuietHours(input: ReminderCreateInput): QuietHours | undefined {
-  if (!input.quietEnabled || !input.quietFrom || !input.quietTo || !input.quietDefer) {
-    return undefined;
-  }
-  return { from: input.quietFrom, to: input.quietTo, deferTo: input.quietDefer };
-}
-
-function buildSpec(input: ReminderCreateInput): ScheduleSpec {
-  const end = buildEnd(input);
-  if (input.repeat === 'dates') {
-    return {
-      kind: 'dates',
-      dates: [...input.dates].sort(),
-      times: [input.datesTime || '09:00'],
-      ...(end ? { end } : {}),
-    };
-  }
-  // refine гарантирует `at` для всех режимов кроме 'dates'.
-  const at = input.at ?? '';
-  if (input.repeat === 'none') {
-    return { kind: 'oneoff', at, ...(end ? { end } : {}) };
-  }
-  const startDate = at.slice(0, 10);
-  const time = at.slice(11, 16);
-  const quietHours = buildQuietHours(input);
-  return {
-    kind: 'recurring',
-    freq: input.repeat,
-    interval: input.interval,
-    startDate,
-    time,
-    ...(input.repeat === 'weekly' && input.weekdays.length ? { weekdays: input.weekdays } : {}),
-    ...(input.repeat === 'monthly' && input.monthday !== undefined ? { monthday: input.monthday } : {}),
-    ...(input.businessDaysOnly ? { businessDaysOnly: true } : {}),
-    ...(quietHours ? { quietHours } : {}),
-    ...(end ? { end } : {}),
-  };
-}
 
 export async function listReminders(user: SessionUser): Promise<ReminderListItem[]> {
   const rows = await db
@@ -101,7 +53,7 @@ export async function listReminders(user: SessionUser): Promise<ReminderListItem
 }
 
 export async function createReminder(user: SessionUser, input: ReminderCreateInput): Promise<number> {
-  const spec = buildSpec(input);
+  const spec = buildReminderSpec(input);
   const nextFireAt = computeNextFire(spec, new Date().toISOString(), 0);
   return db.transaction(async (tx) => {
     const [created] = await tx
@@ -136,7 +88,7 @@ export async function updateReminder(user: SessionUser, input: ReminderUpdateInp
   if (id === null) {
     return false;
   }
-  const spec = buildSpec(input);
+  const spec = buildReminderSpec(input);
   const nextFireAt = computeNextFire(spec, new Date().toISOString(), 0);
 
   await db.transaction(async (tx) => {
