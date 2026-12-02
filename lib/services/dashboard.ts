@@ -8,7 +8,7 @@ import {
   documentsDocument,
 } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
-import { creditDisplayName } from '@/lib/services/credits';
+import { creditDisplayName, paidAmountSql, paymentsOverdueSql, paymentsPaidSql, paymentsScheduledSql, paymentsTotalSql, remainingAmountSql } from '@/lib/services/credits';
 import { untilDays } from '@/lib/services/day-window';
 import {
   DOCUMENT_EXPIRY_SOON_DAYS,
@@ -91,12 +91,12 @@ export async function getDashboard(
 
   const [payments] = await db
     .select({
-      total: sql<number>`COUNT(*)::int`,
-      scheduled: sql<number>`COUNT(*) FILTER (WHERE ${creditsPayment.status} = 'scheduled')::int`,
-      overdue: sql<number>`COUNT(*) FILTER (WHERE ${creditsPayment.status} = 'overdue')::int`,
-      paid: sql<number>`COUNT(*) FILTER (WHERE ${creditsPayment.status} = 'paid')::int`,
-      paidAmount: sql<string>`COALESCE(SUM(${creditsPayment.amount}) FILTER (WHERE ${creditsPayment.status} = 'paid'), 0)::text`,
-      remainingAmount: sql<string>`COALESCE(SUM(${creditsPayment.amount}) FILTER (WHERE ${creditsPayment.status} IN ('scheduled','overdue')), 0)::text`,
+      total: paymentsTotalSql,
+      scheduled: paymentsScheduledSql,
+      overdue: paymentsOverdueSql,
+      paid: paymentsPaidSql,
+      paidAmount: paidAmountSql,
+      remainingAmount: remainingAmountSql,
     })
     .from(creditsPayment)
     .innerJoin(creditsCredit, eq(creditsCredit.id, creditsPayment.creditId))
@@ -112,11 +112,11 @@ export async function getDashboard(
       status: creditsCredit.status,
       startDate: creditsCredit.startDate,
       termMonths: creditsCredit.termMonths,
-      paidAmount: sql<string>`COALESCE(SUM(${creditsPayment.amount}) FILTER (WHERE ${creditsPayment.status} = 'paid'), 0)::text`,
-      remainingAmount: sql<string>`COALESCE(SUM(${creditsPayment.amount}) FILTER (WHERE ${creditsPayment.status} IN ('scheduled','overdue')), 0)::text`,
-      paymentsTotal: sql<number>`COUNT(${creditsPayment.id})::int`,
-      paymentsPaid: sql<number>`COUNT(${creditsPayment.id}) FILTER (WHERE ${creditsPayment.status} = 'paid')::int`,
-      paymentsOverdue: sql<number>`COUNT(${creditsPayment.id}) FILTER (WHERE ${creditsPayment.status} = 'overdue')::int`,
+      paidAmount: paidAmountSql,
+      remainingAmount: remainingAmountSql,
+      paymentsTotal: paymentsTotalSql,
+      paymentsPaid: paymentsPaidSql,
+      paymentsOverdue: paymentsOverdueSql,
     })
     .from(creditsCredit)
     .innerJoin(creditsBank, eq(creditsBank.id, creditsCredit.bankId))
@@ -227,7 +227,7 @@ export async function getDashboard(
   const perBank = await db
     .select({
       bankName: creditsBank.name,
-      remaining: sql<string>`COALESCE(SUM(${creditsPayment.amount}) FILTER (WHERE ${creditsPayment.status} IN ('scheduled','overdue')), 0)::text`,
+      remaining: remainingAmountSql,
     })
     .from(creditsCredit)
     .innerJoin(creditsBank, eq(creditsBank.id, creditsCredit.bankId))

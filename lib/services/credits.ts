@@ -79,6 +79,38 @@ export function creditDisplayName(rawName: string | null | undefined, bankName: 
   return rawName?.trim() ? rawName : bankName;
 }
 
+/**
+ * Правила «сколько платежей» и «сколько денег» по кредитам — ОДНО место.
+ *
+ * ## Что было
+ *
+ * Правило «остаток к погашению» (`Σ amount` по платежам `scheduled`/`overdue`)
+ * было написано в ЧЕТЫРЁХ местах: трижды в `lib/services/dashboard.ts` (сводка
+ * платежей, карточка активного кредита, остаток по банкам) и один раз в
+ * этом файле (карточка кредита). «Оплачено» (`Σ amount` по `paid`) — в трёх.
+ * Счётчики платежей — семь копий, причём в двух разных написаниях:
+ * `COUNT(*)` и `COUNT(creditsPayment.id)` — а это НЕ одно и то же в
+ * `LEFT JOIN`: `COUNT(*)` считает и строку кредита без платежей.
+ *
+ * Четыре копии одного правила — это четыре места правды: пока все дают один
+ * результат, код «правильный», а правка одной копии не трогает остальные
+ * три. Именно это чинили нитки #557 и #903 — там же, где правило стало
+ * одно.
+ *
+ * ## Почему `COUNT(creditsPayment.id)`, а не `COUNT(*)`
+ *
+ * Формула выбрана та, что верна в ЛЮБОМ соединении: `COUNT(id)` считает
+ * платежи, `COUNT(*)` в `LEFT JOIN` считает ещё и кредиты без платежей.
+ * В `INNER JOIN`-запросах (сводка платежей) разницы нет — там id платежа
+ * никогда не null.
+ */
+export const paymentsTotalSql = sql<number>`COUNT(${creditsPayment.id})::int`;
+export const paymentsPaidSql = sql<number>`COUNT(${creditsPayment.id}) FILTER (WHERE ${creditsPayment.status} = 'paid')::int`;
+export const paymentsScheduledSql = sql<number>`COUNT(${creditsPayment.id}) FILTER (WHERE ${creditsPayment.status} = 'scheduled')::int`;
+export const paymentsOverdueSql = sql<number>`COUNT(${creditsPayment.id}) FILTER (WHERE ${creditsPayment.status} = 'overdue')::int`;
+export const paidAmountSql = sql<string>`COALESCE(SUM(${creditsPayment.amount}) FILTER (WHERE ${creditsPayment.status} = 'paid'), 0)::text`;
+export const remainingAmountSql = sql<string>`COALESCE(SUM(${creditsPayment.amount}) FILTER (WHERE ${creditsPayment.status} IN ('scheduled', 'overdue')), 0)::text`;
+
 function withDisplayName(row: Omit<CreditListItem, 'name'>): CreditListItem {
   return { ...row, name: creditDisplayName(row.rawName, row.bankName) };
 }
@@ -111,12 +143,12 @@ export async function getCreditDetail(user: SessionUser, id: number): Promise<Cr
 
   const [aggRow] = await db
     .select({
-      paidAmount: sql<string>`COALESCE(SUM(${creditsPayment.amount}) FILTER (WHERE ${creditsPayment.status} = 'paid'), 0)::text`,
-      remainingAmount: sql<string>`COALESCE(SUM(${creditsPayment.amount}) FILTER (WHERE ${creditsPayment.status} IN ('scheduled','overdue')), 0)::text`,
-      paymentsTotal: sql<number>`COUNT(*)::int`,
-      paymentsPaid: sql<number>`COUNT(*) FILTER (WHERE ${creditsPayment.status} = 'paid')::int`,
-      paymentsScheduled: sql<number>`COUNT(*) FILTER (WHERE ${creditsPayment.status} = 'scheduled')::int`,
-      paymentsOverdue: sql<number>`COUNT(*) FILTER (WHERE ${creditsPayment.status} = 'overdue')::int`,
+      paidAmount: paidAmountSql,
+      remainingAmount: remainingAmountSql,
+      paymentsTotal: paymentsTotalSql,
+      paymentsPaid: paymentsPaidSql,
+      paymentsScheduled: paymentsScheduledSql,
+      paymentsOverdue: paymentsOverdueSql,
     })
     .from(creditsPayment)
     .where(eq(creditsPayment.creditId, id));
