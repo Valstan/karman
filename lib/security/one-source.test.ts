@@ -18,7 +18,9 @@ import { join, relative, sep } from 'node:path';
  * - **PKCE S256** (`codeChallenge`) — две реализации RFC 7636, одна для входа
  *   через ЕСА, другая для device-flow MiniMax;
  * - **строка аудита vault** (`logAudit`) — три копии одной вставки в
- *   `secrets_audit`.
+ *   `secrets_audit`;
+ * - **отметка «токен использован»** (`touchToken`) — две копии одной строки
+ *   `last_used_at`: в `lib/services/secrets.ts` и в `lib/services/secrets/policy.ts`.
  *
  * ## Почему это структурный гейт
  *
@@ -55,6 +57,11 @@ const RULES: Rule[] = [
   {
     name: 'logAudit',
     what: 'строка аудита vault (secrets_audit)',
+    expected: 'lib/services/secrets/internal.ts',
+  },
+  {
+    name: 'touchToken',
+    what: 'отметка «токен использован» (secrets_token.last_used_at)',
     expected: 'lib/services/secrets/internal.ts',
   },
 ];

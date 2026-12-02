@@ -40,6 +40,20 @@
   ],
   "exclude": [
     "node_modules",
-    ".next"
+    ".next",
+    "frontend/dist",
+    "frontend_dist",
+    "out",
+    "logs",
+    "backups",
+    "media",
+    "ssl",
+    ".agents",
+    ".codex",
+    ".gemini",
+    ".idea",
+    ".vscode",
+    ".cursor-server",
+    "tmp"
   ]
 }

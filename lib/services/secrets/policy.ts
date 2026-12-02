@@ -2,11 +2,11 @@ import 'server-only';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { db } from '@/lib/db/client';
-import { secretsGrantPolicy, secretsProject, secretsToken } from '@/lib/db/schema';
+import { secretsGrantPolicy, secretsProject } from '@/lib/db/schema';
 import { isUniqueViolation } from '@/lib/db/pg-error';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import { actorOwner, actorRoom } from '@/lib/secrets/actor';
-import { isoNow, logAudit, ownedProjectId } from './internal';
+import { isoNow, logAudit, ownedProjectId, touchToken } from './internal';
 import { resolveApiToken } from './token';
 
 /**
@@ -186,11 +186,6 @@ async function roomBySlug(slug: string): Promise<RoomRef | null> {
     .where(eq(secretsProject.slug, slug))
     .limit(1);
   return row ?? null;
-}
-
-/** Обновляет last_used токена (тот же принцип, что у выдач). */
-async function touchToken(tokenId: number): Promise<void> {
-  await db.update(secretsToken).set({ lastUsedAt: isoNow() }).where(eq(secretsToken.id, tokenId));
 }
 
 /**

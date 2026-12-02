@@ -1,7 +1,7 @@
 import 'server-only';
 import { and, eq } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
-import { secretsAudit, secretsProject } from '@/lib/db/schema';
+import { secretsAudit, secretsProject, secretsToken } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
 
 /**
@@ -40,4 +40,18 @@ export async function logAudit(
   actor: string | null = null,
 ): Promise<void> {
   await db.insert(secretsAudit).values({ projectId, tokenId, action, detail, ip, actor });
+}
+
+/**
+ * Отметка «токен использован» (`secrets_token.last_used_at`).
+ *
+ * **Правило одно на зону vault:** раньше эта строка была написана в двух
+ * модулях — `lib/services/secrets.ts` и `lib/services/secrets/policy.ts` —
+ * байт в байт. Копия правила разъезжается молча: правка одной не трогает
+ * вторую, и «последнее использование» токена начинает считаться по-разному
+ * в разных ветках выдачи. Канон живёт здесь, рядом с `isoNow`/`logAudit`,
+ * — там же, где и остальные помощники зоны.
+ */
+export async function touchToken(tokenId: number): Promise<void> {
+  await db.update(secretsToken).set({ lastUsedAt: isoNow() }).where(eq(secretsToken.id, tokenId));
 }

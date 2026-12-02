@@ -18,7 +18,29 @@ export default defineConfig({
     // Ищем по всему репозиторию; исключаем сборочные артефакты, иначе в прогон
     // попадают копии тестов из .next/standalone.
     include: ['**/*.test.{ts,tsx}'],
-    exclude: ['node_modules/**', '.next/**', 'releases/**'],
+    // Каталоги вне git — вне гейта (то же правило, что в `eslint.config.mjs` и
+    // `tsconfig.json`; сверяет гейт `lib/security/gate-scope.test.ts`).
+    // Черновики агента (`tmp/`, `.agents/`) под `.test.ts` подхватывались прогоном
+    // и роняли его падением без единого кейса — то есть гейт врал о состоянии кода.
+    exclude: [
+      'node_modules/**',
+      '.next/**',
+      'releases/**',
+      'frontend/dist/**',
+      'frontend_dist/**',
+      'out/**',
+      'logs/**',
+      'backups/**',
+      'media/**',
+      'ssl/**',
+      '.agents/**',
+      '.codex/**',
+      '.gemini/**',
+      '.idea/**',
+      '.vscode/**',
+      '.cursor-server/**',
+      'tmp/**',
+    ],
     // Потолки гейта (решение владельца 05.11). pglite поднимает всю схему заново на
     // каждый тест (`lib/db/test-db.ts`): холодный бут 10–25 с. Дефолты vitest — 10 с
     // на хук и 5 с на тест — из-за них гейт ронялся по таймауту на машине владельца
