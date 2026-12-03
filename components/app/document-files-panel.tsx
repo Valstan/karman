@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { ConfirmDialog } from '@/components/app/confirm-dialog';
 import { uploadFilesInBatch } from '@/lib/documents/upload';
+import { MAX_FILES_PER_DOCUMENT } from '@/lib/documents/limits';
 import type { DocumentFileItem } from '@/lib/services/documents';
 
 /**
@@ -22,7 +23,6 @@ import type { DocumentFileItem } from '@/lib/services/documents';
  */
 
 const ACCEPT = '.jpg,.jpeg,.png,.webp,.pdf';
-const MAX_FILES = 20;
 
 function humanSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} Б`;
@@ -49,8 +49,8 @@ export function DocumentFilesPanel({
     if (inputRef.current) inputRef.current.value = '';
     if (picked.length === 0) return;
 
-    if (files.length + picked.length > MAX_FILES) {
-      toast.error(`Больше ${MAX_FILES} файлов на документ нельзя`);
+    if (files.length + picked.length > MAX_FILES_PER_DOCUMENT) {
+      toast.error(`Больше ${MAX_FILES_PER_DOCUMENT} файлов на документ нельзя`);
       return;
     }
 
@@ -114,8 +114,9 @@ export function DocumentFilesPanel({
       <CardHeader>
         <CardTitle className="text-base">Файлы</CardTitle>
         <CardDescription>
-          Сканы и электронные копии: JPG, PNG, WEBP, PDF, до 10 МБ каждый, не больше {MAX_FILES} на
-          документ. Можно выбрать сразу несколько — многостраничный документ кладите страницами.
+          Сканы и электронные копии: JPG, PNG, WEBP, PDF, до 10 МБ каждый, не больше{' '}
+          {MAX_FILES_PER_DOCUMENT} на документ. Можно выбрать сразу несколько — многостраничный документ
+          кладите страницами.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">

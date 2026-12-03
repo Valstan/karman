@@ -20,8 +20,14 @@ import { idValue } from '@/lib/validation/common';
  * названием выбрасываются здесь, а не отвергаются валидатором: человек добавил
  * строку, не заполнил и нажал «Сохранить» — терять из-за этого весь остальной
  * ввод было бы наказанием за пустую строку.
+ *
+ * Действие возвращает СОХРАНЁННЫЕ строки: панель сбрасывает форму на них, а не
+ * на присланные. Иначе форма показывала бы то, чего в базе нет — выброшенные
+ * пустые строки и необрезанные значения (валидатор режет их по краям).
  */
-export async function saveDocumentFieldsAction(values: unknown): Promise<ActionResult> {
+export async function saveDocumentFieldsAction(
+  values: unknown,
+): Promise<ActionResult<{ fields: { name: string; value: string }[] }>> {
   const user = await currentUserOrNull();
   if (!user) return { ok: false, error: 'Требуется авторизация' };
 
@@ -34,7 +40,7 @@ export async function saveDocumentFieldsAction(values: unknown): Promise<ActionR
   const saved = await replaceDocumentFields(user, parsed.data.id, fields);
   if (!saved) return { ok: false, error: 'Документ не найден' };
   revalidateAll();
-  return { ok: true };
+  return { ok: true, data: { fields } };
 }
 
 export async function createDocumentAction(values: unknown): Promise<ActionResult<{ id: number }>> {

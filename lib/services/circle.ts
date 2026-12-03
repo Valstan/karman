@@ -5,14 +5,13 @@ import {
   authUser,
   circle,
   circleMember,
-  documentField,
   documentFile,
   documentsDocument,
   personProfile,
 } from '@/lib/db/schema';
 import { memberIsActive, memberState, type MemberState } from '@/lib/circle/state';
 import { displayName, emptyProfile, type ProfileValues } from '@/lib/profile/fields';
-import { isImagePath } from '@/lib/storage/media-paths';
+import { loadDocumentParts, groupFieldsByDocument, groupFilesByDocument } from './documents/parts';
 import type { SessionUser } from '@/lib/auth/rbac';
 
 /**
@@ -199,45 +198,17 @@ export async function listVisibleDocuments(user: SessionUser): Promise<CircleDoc
   if (docs.length === 0) return [];
   const docIds = docs.map((d) => d.id);
 
-  const [fields, files] = await Promise.all([
-    db
-      .select({
-        documentId: documentField.documentId,
-        name: documentField.name,
-        value: documentField.value,
-      })
-      .from(documentField)
-      .where(inArray(documentField.documentId, docIds))
-      .orderBy(documentField.position, documentField.id),
-    db
-      .select({
-        documentId: documentFile.documentId,
-        id: documentFile.id,
-        originalName: documentFile.originalName,
-        path: documentFile.path,
-      })
-      .from(documentFile)
-      .where(inArray(documentFile.documentId, docIds))
-      .orderBy(documentFile.position, documentFile.id),
-  ]);
-
-  const fieldsByDoc = new Map<number, { name: string; value: string }[]>();
-  for (const f of fields) {
-    const list = fieldsByDoc.get(f.documentId) ?? [];
-    list.push({ name: f.name, value: f.value });
-    fieldsByDoc.set(f.documentId, list);
-  }
-  const filesByDoc = new Map<number, { id: number; originalName: string; isImage: boolean }[]>();
-  for (const f of files) {
-    const list = filesByDoc.get(f.documentId) ?? [];
-    list.push({ id: f.id, originalName: f.originalName, isImage: isImagePath(f.path) });
-    filesByDoc.set(f.documentId, list);
-  }
+  // Поля и файлы читаются ОДНИМ правилом (`lib/services/documents/parts.ts`) —
+  // тем же, что и для своих документов в разделе «Документы». Копия этого
+  // чтения была написана здесь и разъезжалась молча.
+  const { fields, files } = await loadDocumentParts(docIds);
+  const fieldsByDocument = groupFieldsByDocument(fields);
+  const filesByDocument = groupFilesByDocument(files);
 
   return docs.map((d) => ({
     ...d,
-    fields: fieldsByDoc.get(d.id) ?? [],
-    files: filesByDoc.get(d.id) ?? [],
+    fields: fieldsByDocument.get(d.id) ?? [],
+    files: filesByDocument.get(d.id) ?? [],
   }));
 }
 

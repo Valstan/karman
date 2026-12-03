@@ -131,9 +131,8 @@ const SQL_RULES: { text: string; what: string }[] = [
   },
 ];
 
-/** Все исходники `lib/` — без тестов и без артефактов сборки. */
-function libSources(): { file: string; source: string }[] {
-  const dir = join(ROOT, 'lib');
+/** Все исходники одного каталога — без тестов и без артефактов сборки. */
+function sourcesIn(dir: string): { file: string; source: string }[] {
   const out: { file: string; source: string }[] = [];
   const walk = (current: string) => {
     for (const entry of readdirSync(current)) {
@@ -143,12 +142,35 @@ function libSources(): { file: string; source: string }[] {
         walk(full);
         continue;
       }
-      if (!entry.endsWith('.ts') || entry.endsWith('.test.ts')) continue;
+      if (
+        (!entry.endsWith('.ts') && !entry.endsWith('.tsx')) ||
+        entry.endsWith('.test.ts') ||
+        entry.endsWith('.test.tsx')
+      ) {
+        continue;
+      }
       out.push({ file: relative(ROOT, full).split(sep).join('/'), source: readFileSync(full, 'utf8') });
     }
   };
   walk(dir);
   return out;
+}
+
+/** Все исходники `lib/` — без тестов и без артефактов сборки. */
+function libSources(): { file: string; source: string }[] {
+  return sourcesIn(join(ROOT, 'lib'));
+}
+
+/**
+ * Исходники всего проекта: `lib/`, `components/` и `app/`.
+ *
+ * Нужны там, где копия правила может оказаться в КЛИЕНТСКОМ коде: гейт,
+ * смотрящий только на `lib/`, такую копию не видит. Так было с пределом
+ * файлов на документ — он был написан и в серверном модуле, и в клиентской
+ * панели, а гейт на «правило живёт в одном месте» смотрел только на `lib/`.
+ */
+function projectSources(): { file: string; source: string }[] {
+  return ['lib', 'components', 'app'].flatMap((dir) => sourcesIn(join(ROOT, dir)));
 }
 
 /**
@@ -210,4 +232,73 @@ describe('денежные правила по платежам написаны
       expect(hits, `${rule.what} написан в нескольких местах`).toEqual(['lib/services/credits.ts']);
     });
   }
+});
+
+/**
+ * Правила домена «Документы» — по всему проекту (промт КАРМАНА #931).
+ *
+ * - **чтение полей и файлов документов** — было написано трижды (круг, свои
+ *   документы, карточка документа) и разъезжалось молча;
+ * - **предел файлов на документ** — был написан и в серверном модуле, и в
+ *   клиентской панели (`MAX_FILES = 20` против `MAX_FILES_PER_DOCUMENT = 20`).
+ *   Числа совпадали, поэтому копия выглядела безобидно, пока одна из них не
+ *   разошлась с другой.
+ *
+ * Гейт смотрит на `lib/`, `components/` и `app/` — иначе копия в клиентском
+ * коде от него ускользает.
+ */
+const PROJECT_RULES: Rule[] = [
+  {
+    name: 'loadDocumentParts',
+    what: 'чтение полей и файлов документов',
+    expected: 'lib/services/documents/parts.ts',
+  },
+  {
+    name: 'groupFieldsByDocument',
+    what: 'разложение полей документа по документам',
+    expected: 'lib/services/documents/parts.ts',
+  },
+  {
+    name: 'groupFilesByDocument',
+    what: 'разложение файлов документа по документам',
+    expected: 'lib/services/documents/parts.ts',
+  },
+  {
+    name: 'MAX_FILES_PER_DOCUMENT',
+    what: 'предел файлов на документ',
+    expected: 'lib/documents/limits.ts',
+  },
+];
+
+describe('правила домена «Документы» живут в одном месте', () => {
+  const sources = projectSources();
+
+  for (const rule of PROJECT_RULES) {
+    it(`${rule.name} (${rule.what}) объявлено ровно в одном модуле`, () => {
+      const found = declarationsOf(sources, rule.name);
+      expect(found, `${rule.name} объявлено в нескольких местах`).toEqual([rule.expected]);
+    });
+  }
+
+  it('предел файлов на документ не написан вторым числом', () => {
+    // `MAX_FILES_PER_DOCUMENT` — каноническое имя, и `\b` после `MAX_FILES`
+    // его не задевает (следующий символ — «_», тоже знак слова). Значит
+    // standalone `MAX_FILES` — это ровно та копия, которую ищем.
+    const hits = sources
+      .filter((mod) => /\bMAX_FILES\b/.test(withoutComments(mod.source)))
+      .map((mod) => mod.file);
+    expect(hits, 'предел файлов на документ объявлен ещё где-то').toEqual([]);
+  });
+
+  it('выборка полей документа с id документа — одно место', () => {
+    // Так выглядела копия чтения: поле выбирается вместе с id документа, по
+    // которому потом и раскладывается по документам. Смена текста правила
+    // без смены места роняет гейт — молча уехать не даёт.
+    const hits = sources
+      .filter((mod) => withoutComments(mod.source).includes('documentId: documentField.documentId'))
+      .map((mod) => mod.file);
+    expect(hits, 'выборка полей документа написана в нескольких местах').toEqual([
+      'lib/services/documents/parts.ts',
+    ]);
+  });
 });
