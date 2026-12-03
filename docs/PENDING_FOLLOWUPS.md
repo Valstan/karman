@@ -411,13 +411,6 @@
   `select indexname from pg_indexes where tablename = 'auth_user'` — пусто). Закрыто нитками
   #931, #964, #1102, #1123. Разбор — `docs/notes/525-safe-maintenance.md` (§4).
   `added: 2026-12-01` `snoozed: 0` `last-touch: 2026-12-03`
-- **«Найти bash» написано трижды** (03.12, промт КАРМАНА #1123): функция `findBash()`
-  скопирована байт в байт в трёх гейтах-харнессах (`lib/security/backup-upload.test.ts`,
-  `lib/security/deploy-ssh-args.test.ts`, `lib/security/prune-own-class.test.ts`), и сам
-  прогон харнесса — тоже в трёх копиях. Правка одной копии не трогает остальные: правило
-  «как найти bash на этой машине» разъезжается молча. Кандидат — общий модуль, одна копия
-  правила. Признак проверки: `grep -c "function findBash" lib/security/*.test.ts` → 3.
-  `added: 2026-12-03` `snoozed: 0` `last-touch: 2026-12-03`
 - **Флаги доставки в правке напоминания — решение владельца (промт КАРМАНА #1140, 04.12).**
   Гейт `lib/validation/form-boolean.test.ts:193` называет правило «правка напоминания без
   флагов не трогает их», а проверяет обратное (`silent === false`): флаги правки наследуют

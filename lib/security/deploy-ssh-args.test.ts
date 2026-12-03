@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { runHarness } from './harness';
 
 /**
  * Контроль к G321: значения деплоя едут на бокс переменными окружения, а не
@@ -27,25 +27,6 @@ const ROOT = join(__dirname, '..', '..');
 const HARNESS = join(ROOT, 'scripts', 'tests', 'deploy_ssh_args.test.sh');
 const WORKFLOW = join(ROOT, '.github', 'workflows', 'deploy-prod.yml');
 
-/** Ищем bash: CI — ubuntu-latest, локально на Windows — Git Bash. */
-function findBash(): string | null {
-  const candidates = [
-    process.env.BASH_PATH,
-    'bash',
-    'C:/Program Files/Git/bin/bash.exe',
-    'C:/Program Files/Git/usr/bin/bash.exe',
-  ].filter((c): c is string => Boolean(c));
-  for (const candidate of candidates) {
-    try {
-      execFileSync(candidate, ['--version'], { stdio: 'ignore' });
-      return candidate;
-    } catch {
-      // кандидат не подошёл — пробуем следующий
-    }
-  }
-  return null;
-}
-
 function workflow(): string {
   return readFileSync(WORKFLOW, 'utf8');
 }
@@ -57,31 +38,9 @@ describe('G321: значения деплоя едут переменными о
   });
 
   it('живой прогон: значения доходят целыми, старый способ — нет', () => {
-    const bash = findBash();
-    expect(
-      bash,
-      'для прогона харнесса нужен bash: в CI он есть (ubuntu-latest), локально на Windows — Git Bash (C:/Program Files/Git/bin/bash.exe)',
-    ).not.toBeNull();
-
-    // `out` присваивается в обоих путях (успех — вывод харнесса, сбой —
-    // stdout+stderr), поэтому заранее инициализировать его не нужно: мёртвый
-    // `= ''` читался как «харнесс ничего не вывел».
-    let out: string;
-    let failed = false;
-    try {
-      // Путь к харнессу — POSIX-relative, от корня репозитория (cwd = ROOT):
-      // абсолютный путь на Windows приезжает в bash с обратными слэшами, и bash
-      // трактует их как экранирование. Относительный путь одинаков на всех
-      // платформах, а харнесс сам находит свою папку по `dirname -- "$0"`.
-      out = execFileSync(bash as string, ['scripts/tests/deploy_ssh_args.test.sh'], {
-        cwd: ROOT,
-        encoding: 'utf8',
-      });
-    } catch (err) {
-      failed = true;
-      const e = err as { stdout?: string; stderr?: string };
-      out = `${e.stdout ?? ''}${e.stderr ?? ''}`;
-    }
+    // Харнесс гоняет общий модуль `lib/security/harness.ts`: и «найти bash», и
+    // сам прогон — одно место на проект (было три копии).
+    const { failed, out } = runHarness('scripts/tests/deploy_ssh_args.test.sh', ROOT);
     expect(failed, `харнесс упал:\n${out}`).toBe(false);
     expect(out).toContain('deploy_ssh_args.test.sh: OK');
   }, 120_000);
