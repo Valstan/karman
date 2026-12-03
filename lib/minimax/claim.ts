@@ -109,7 +109,11 @@ export async function claimDailyBonus(
     return { ok: false, error: 'http_error', message: 'вендор недоступен' };
   }
 
-  let payload: ClaimPayload | null = null;
+  // Значение не инициализируется заранее: `payload` присваивается либо
+  // разобранным ответом, либо `null` в `catch` — оба пути покрывают чтение.
+  // Мёртвый `= null` рядом с `catch { payload = null }` был второй записью
+  // одного и того же состояния («ответа нет») в двух местах.
+  let payload: ClaimPayload | null;
   try {
     payload = (await response.json()) as ClaimPayload;
   } catch {
