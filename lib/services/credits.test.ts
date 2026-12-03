@@ -9,6 +9,7 @@ import {
   getCreditDetail,
   listCredits,
   regenerateSchedule,
+  updateCredit,
 } from '@/lib/services/credits';
 import { createPayment, deletePayment, listPayments, updatePayment } from '@/lib/services/payments';
 import type { SessionUser } from '@/lib/auth/rbac';
@@ -279,5 +280,49 @@ describe('домен кредитов и платежей (промт КАРМА
     expect(detail!.aggregates.paymentsTotal).toBe(5); // 4 из графика + 1 созданный
     expect(detail!.aggregates.paymentsPaid).toBe(1);
     expect(detail!.aggregates.paidAmount).toBe('500.00');
+  });
+});
+
+/**
+ * Правка говорит правду: «нечего менять» и «не найдено» — разные факты
+ * (промт КАРМАНА #964).
+ *
+ * Раньше сервис отдавал `false` на ПУСТОМ патче, а действие по этому `false`
+ * говорило «Кредит не найден» / «Платёж не найден». Но пустой патч — это «менять
+ * нечего», а не «объекта нет»: кредит есть, и он мой. Правда была о поле, а не
+ * о кредите.
+ *
+ * Домен «Документы» с этим уже разобрался (промт КАРМАНА #931) — здесь то же
+ * самое было ещё в трёх доменах: кредиты, платежи, банки.
+ */
+describe('правка на пустом патче отвечает правдой (промт КАРМАНА #964)', () => {
+  it('свой кредит: менять нечего, но он есть — значит правда', async () => {
+    const creditId = await createCredit(owner, creditInput({ name: 'Правка кредита', termMonths: 1 }));
+    expect(await updateCredit(owner, { id: creditId })).toBe(true);
+  });
+
+  it('чужой кредит: правды нет', async () => {
+    const creditId = await createCredit(stranger, creditInput({ name: 'Чужой на правку', termMonths: 1 }));
+    expect(await updateCredit(owner, { id: creditId })).toBe(false);
+  });
+
+  it('несуществующий кредит: правды нет', async () => {
+    expect(await updateCredit(owner, { id: 999_999 })).toBe(false);
+  });
+
+  it('свой платёж: менять нечего, но он есть — значит правда', async () => {
+    const creditId = await createCredit(owner, creditInput({ name: 'Правка платежа', termMonths: 1 }));
+    const paymentId = await createPaymentFor(owner, paymentInput({ creditId }));
+    expect(await updatePayment(owner, { id: paymentId })).toBe(true);
+  });
+
+  it('чужой платёж: правды нет', async () => {
+    const creditId = await createCredit(stranger, creditInput({ name: 'Чужой кредит платежа', termMonths: 1 }));
+    const paymentId = await createPaymentFor(stranger, paymentInput({ creditId }));
+    expect(await updatePayment(owner, { id: paymentId })).toBe(false);
+  });
+
+  it('несуществующий платёж: правды нет', async () => {
+    expect(await updatePayment(owner, { id: 999_999 })).toBe(false);
   });
 });
