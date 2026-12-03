@@ -197,6 +197,10 @@ lib/services/accounts.ts: expected [] to deeply equal [ 'lib/services/accounts.t
   так же** (`prune_own_class.test.sh: FAIL — --apply снёс ЖИВОЙ релиз`), то есть
   красный не наш и правками нити не лечится;
 - `npm run build` — зелёный;
+- `npm run deadcode` (knip, report-only) — **новых кандидатов нет**: все новые экспорты
+  живые (канон владения используется в своём же модуле, а knip настроен на
+  `ignoreExportsUsedInFile: true`). Остались те же, что были до правки: два
+  `scripts/*-probe.mjs` и `PACE_WINDOW_DAYS` (за владельцем, живёт в PENDING);
 - гейт `gates` в CI — зелёный (run указан в теле PR).
 
 **Прод не тронут:** миграций нет, схема не менялась, данных не трогали, деплой вручную не
