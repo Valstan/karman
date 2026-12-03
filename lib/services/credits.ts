@@ -1,5 +1,6 @@
 import 'server-only';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, sql, type SQL } from 'drizzle-orm';
+import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db } from '@/lib/db/client';
 import { creditsBank, creditsCredit, creditsPayment } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
@@ -80,6 +81,41 @@ export function creditDisplayName(rawName: string | null | undefined, bankName: 
 }
 
 /**
+ * Правило владения кредитом — ОДНО место (промт КАРМАНА #964).
+ *
+ * «Кредит мой» — это `credits_credit.user_id = мой id`. Правило было написано в
+ * проекте в ДВУХ видах: предварительным SELECT'ом в `lib/services/payments.ts`
+ * (`ownsCredit`) и предикатом в UPDATE/DELETE платежа. Два вида — две копии
+ * одного решения: правка одной не трогала вторую, и читающий человек видел два
+ * написания одного правила, не зная, какое правильное.
+ *
+ * `creditId` — либо конкретный кредит (число), либо колонка «кредит платежа»:
+ * платёж наследует владение от своего кредита, и выражается это ТОЙ ЖЕ
+ * проверкой, а не своей копией.
+ */
+export function myCredit(user: SessionUser, creditId: number | PgColumn): SQL {
+  // `and` отдаёт `undefined`, только если НИ ОДНО условие не задано, — а здесь
+  // оба заданы всегда.
+  return and(eq(creditsCredit.id, creditId), ownership(user, creditsCredit.userId))!;
+}
+
+/**
+ * Есть ли такой кредит и он мой — тем же правилом, что и обычная правка.
+ *
+ * Отдельный ответ на вопрос «а существует ли он вообще» нужен правке на ПУСТОМ
+ * патче: там нечего менять, и «нечего менять» — не то же самое, что «кредита
+ * нет» (правда была бы о поле, а не о кредите).
+ */
+export async function creditExists(user: SessionUser, id: number): Promise<boolean> {
+  const rows = await db
+    .select({ id: creditsCredit.id })
+    .from(creditsCredit)
+    .where(myCredit(user, id))
+    .limit(1);
+  return rows.length > 0;
+}
+
+/**
  * Правила «сколько платежей» и «сколько денег» по кредитам — ОДНО место.
  *
  * ## Что было
@@ -130,7 +166,7 @@ async function findCredit(user: SessionUser, id: number): Promise<CreditListItem
     .select(creditColumns)
     .from(creditsCredit)
     .innerJoin(creditsBank, eq(creditsBank.id, creditsCredit.bankId))
-    .where(and(eq(creditsCredit.id, id), ownership(user, creditsCredit.userId)))
+    .where(myCredit(user, id))
     .limit(1);
   return rows[0] ? withDisplayName(rows[0]) : null;
 }
@@ -247,14 +283,19 @@ export async function updateCredit(user: SessionUser, input: CreditUpdateInput):
   if (fields.termMonths !== undefined) patch.termMonths = fields.termMonths;
 
   if (Object.keys(patch).length === 0) {
-    return false;
+    // Менять нечего — но это НЕ значит «кредита нет». Кредит есть, и он мой:
+    // пустой патч приходит, когда править нечего (форма шлёт все поля, но вызов
+    // может прийти и напрямую). Раньше здесь возвращался false, и действие
+    // говорило «Кредит не найден» — правда была о поле, а не о кредите.
+    // Проверка владения — та же, что и у обычной правки.
+    return await creditExists(user, id);
   }
   patch.updatedAt = sql`NOW()`;
 
   const result = await db
     .update(creditsCredit)
     .set(patch)
-    .where(and(eq(creditsCredit.id, id), ownership(user, creditsCredit.userId)))
+    .where(myCredit(user, id))
     .returning({ id: creditsCredit.id });
 
   return result.length > 0;

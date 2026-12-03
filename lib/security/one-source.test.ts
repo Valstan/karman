@@ -94,6 +94,16 @@ const RULES: Rule[] = [
     what: 'платежей просрочено',
     expected: 'lib/services/credits.ts',
   },
+  {
+    name: 'myCredit',
+    what: 'владение кредитом (credits_credit.user_id = мой id)',
+    expected: 'lib/services/credits.ts',
+  },
+  {
+    name: 'myPayment',
+    what: 'владение платежом (наследуется от кредита)',
+    expected: 'lib/services/payments.ts',
+  },
 ];
 
 /**
@@ -200,7 +210,10 @@ describe('правило живёт в одном месте', () => {
   for (const rule of RULES) {
     it(`${rule.name} (${rule.what}) объявлено ровно в одном модуле`, () => {
       const found = declarationsOf(sources, rule.name);
-      expect(found, `${rule.name} объявлено в нескольких местах`).toEqual([rule.expected]);
+      expect(
+        found,
+        `${rule.name}: правило должно быть объявлено ровно один раз — в ${rule.expected}`,
+      ).toEqual([rule.expected]);
     });
   }
 
@@ -300,5 +313,47 @@ describe('правила домена «Документы» живут в од�
     expect(hits, 'выборка полей документа написана в нескольких местах').toEqual([
       'lib/services/documents/parts.ts',
     ]);
+  });
+});
+
+/**
+ * Владение платежом — одно место (промт КАРМАНА #964).
+ *
+ * Правило «платёж мой тогда и только тогда, когда мой кредит, которому он
+ * принадлежит» было написано в проекте в ДВУХ видах: предварительным
+ * SELECT'ом (`ownsCredit` — своя копия) и предикатом `exists(...)`, размазанным
+ * по UPDATE и DELETE платежа. Два вида — две копии одного решения: правка одной
+ * не трогала другую.
+ *
+ * Гейт смотрит на ТЕКСТ правила, а не только на имя: копия может выглядеть
+ * иначе (другое имя, другой порядок условий), и проверка «символ объявлен один
+ * раз» её тогда не увидит.
+ */
+describe('владение платежом написано в проекте один раз', () => {
+  const sources = libSources();
+
+  it('старое написание правила (своя копия в UPDATE и DELETE) больше не встречается', () => {
+    const hits = sources
+      .filter((mod) =>
+        withoutComments(mod.source).includes(
+          'eq(creditsCredit.id, creditsPayment.creditId), ownership(user, creditsCredit.userId)',
+        ),
+      )
+      .map((mod) => mod.file);
+    expect(
+      hits,
+      'владение платежом написано ещё где-то своей копией — правило живёт в двух местах ' +
+        'и разъезжается молча',
+    ).toEqual([]);
+  });
+
+  it('каноническое правило используется ровно в одном модуле', () => {
+    const hits = sources
+      .filter((mod) => withoutComments(mod.source).includes('myCredit(user, creditsPayment.creditId)'))
+      .map((mod) => mod.file);
+    expect(
+      hits,
+      'владение платежом выражено каноническим правилом в нескольких местах',
+    ).toEqual(['lib/services/payments.ts']);
   });
 });

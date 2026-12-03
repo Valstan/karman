@@ -21,10 +21,41 @@ export const creditCreateSchema = z.object({
   generateSchedule: formBoolean.default(true),
 });
 
-export const creditUpdateSchema = creditCreateSchema
-  .omit({ generateSchedule: true })
-  .partial()
-  .extend({ id: idValue() });
+/**
+ * Правка кредита — единственное место, где «поле не передали» и «поле стёрли»
+ * должны различаться.
+ *
+ * ## Почему схема написана ПОИМЕННО, а не через `creditCreateSchema.partial()`
+ *
+ * В Zod v4 `.partial()` НЕ снимает `.default()` у поля: отсутствующий ключ даёт
+ * умолчание. Это уже зафиксировано гейтом `lib/validation/form-boolean.test.ts`
+ * (там — для документа) — то есть это не гипотеза, а измеренное поведение.
+ *
+ * Значит, производная схема правки затирала поля, которых в запросе НЕ было:
+ * `name` → '', `description` → '', `paymentType` → 'annuity', `status` →
+ * 'active'. Правка кредита без изменений проходила как «успешно сохранено», а
+ * кредит терял имя, описание, тип платежей и статус — молча, без единого
+ * признака в интерфейсе.
+ *
+ * ## Правило здесь
+ *
+ * Умолчаний нет: отсутствующий ключ — `undefined`, сервис такое поле не
+ * трогает. «Не передали» ≠ «стёрли». Ровно тот же приём, что и в
+ * `paymentUpdateSchema` (там то же самое сделано с `optionalMoney`).
+ */
+export const creditUpdateSchema = z.object({
+  name: z.string().trim().max(200).optional(),
+  description: z.string().trim().max(2000).optional(),
+  bankId: idValue('Выберите банк').optional(),
+  amount: money.optional(),
+  interestRate: money.optional(),
+  monthlyPayment: optionalMoney.optional(),
+  paymentType: z.enum(PAYMENT_TYPES).optional(),
+  startDate: dateString.optional(),
+  status: z.enum(CREDIT_STATUSES).optional(),
+  termMonths: z.coerce.number().int().min(1, 'Минимум 1 месяц').max(600).optional(),
+  id: idValue(),
+});
 
 export type CreditCreateInput = z.infer<typeof creditCreateSchema>;
 export type CreditUpdateInput = z.infer<typeof creditUpdateSchema>;

@@ -1,9 +1,9 @@
 import 'server-only';
-import { and, asc, desc, eq, exists, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, exists, sql, type SQL } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { creditsBank, creditsCredit, creditsPayment } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
-import { creditDisplayName } from '@/lib/services/credits';
+import { creditDisplayName, creditExists, myCredit } from '@/lib/services/credits';
 import type { PaymentCreateInput, PaymentUpdateInput } from '@/lib/validation/payment';
 import type { PaymentStatus } from '@/lib/db/schema';
 
@@ -21,24 +21,51 @@ export type PaymentListItem = {
 };
 
 /**
- * Владение платежом наследуется от кредита.
+ * Правило владения платежом — ОДНО место (промт КАРМАНА #964).
+ *
+ * Владение платежом наследуется от кредита: платёж мой тогда и только тогда,
+ * когда мой кредит, которому он принадлежит.
  *
  * Исключения для суперпользователя здесь нет намеренно — оно снято вместе с
  * исключением в `ownership()` (решение владельца 2026-09-03), иначе платежи
  * остались бы единственной доменной сущностью, которую владелец видит у чужого
  * человека.
  *
+ * Правило было написано в проекте в ДВУХ видах — предварительным SELECT'ом
+ * (`ownsCredit`, своя копия) и предикатом `exists(...)` в UPDATE и DELETE
+ * платежа. Виды разъезжались молча: правка одной копии не трогала другую, а
+ * читающий человек видел два написания одного правила и не мог решить, какое
+ * правильное. Теперь оно одно — здесь, а владение кредитом — в
+ * `myCredit()` (`lib/services/credits.ts`).
+ *
  * Проверка живёт В ПРЕДИКАТЕ запроса, а не предварительным SELECT: иначе между
  * проверкой и записью успевает измениться owner_id кредита. Соседние сервисы
- * (`credits.ts`, `documents.ts`) так и сделаны; здесь был единственным
- * исключением — предварительный SELECT с собственной копией правила, из-за
- * чего правило владения платежом жило в ДВУХ местах и разъезжалось.
+ * (`credits.ts`, `documents.ts`) так и сделаны.
  */
-async function ownsCredit(user: SessionUser, creditId: number): Promise<boolean> {
+function myPayment(user: SessionUser, paymentId: number): SQL {
+  return and(
+    eq(creditsPayment.id, paymentId),
+    exists(
+      db
+        .select({ one: sql`1` })
+        .from(creditsCredit)
+        .where(myCredit(user, creditsPayment.creditId)),
+    ),
+  )!;
+}
+
+/**
+ * Есть ли такой платёж и он мой — тем же правилом, что и обычная правка.
+ *
+ * Отдельный ответ нужен правке на ПУСТОМ патче: там нечего менять, и «нечего
+ * менять» — не то же самое, что «платежа нет» (правда была бы о поле, а не о
+ * платеже).
+ */
+async function paymentExists(user: SessionUser, paymentId: number): Promise<boolean> {
   const rows = await db
-    .select({ userId: creditsCredit.userId })
-    .from(creditsCredit)
-    .where(and(eq(creditsCredit.id, creditId), ownership(user, creditsCredit.userId)))
+    .select({ id: creditsPayment.id })
+    .from(creditsPayment)
+    .where(myPayment(user, paymentId))
     .limit(1);
   return rows.length > 0;
 }
@@ -70,7 +97,9 @@ export async function listPayments(user: SessionUser): Promise<PaymentListItem[]
 }
 
 export async function createPayment(user: SessionUser, input: PaymentCreateInput): Promise<number | null> {
-  if (!(await ownsCredit(user, input.creditId))) {
+  // Кредит должен быть мой — тем же правилом владения, что и у правки кредита
+  // (`creditExists` в модуле кредитов).
+  if (!(await creditExists(user, input.creditId))) {
     return null;
   }
   const [created] = await db
@@ -102,7 +131,12 @@ export async function updatePayment(user: SessionUser, input: PaymentUpdateInput
   if (input.status !== undefined) patch.status = input.status;
 
   if (Object.keys(patch).length === 0) {
-    return false;
+    // Менять нечего — но это НЕ значит «платежа нет». Платёж есть, и он мой:
+    // пустой патч приходит, когда править нечего (форма шлёт все поля, но вызов
+    // может прийти и напрямую). Раньше здесь возвращался false, и действие
+    // говорило «Платёж не найден» — правда была о поле, а не о платеже.
+    // Проверка владения — та же, что и у обычной правки.
+    return await paymentExists(user, input.id);
   }
 
   // Владение — В ПРЕДИКАТЕ, а не предварительным SELECT: иначе между проверкой и
@@ -110,17 +144,7 @@ export async function updatePayment(user: SessionUser, input: PaymentUpdateInput
   const result = await db
     .update(creditsPayment)
     .set(patch)
-    .where(
-      and(
-        eq(creditsPayment.id, input.id),
-        exists(
-          db
-            .select({ one: sql`1` })
-            .from(creditsCredit)
-            .where(and(eq(creditsCredit.id, creditsPayment.creditId), ownership(user, creditsCredit.userId))),
-        ),
-      ),
-    )
+    .where(myPayment(user, input.id))
     .returning({ id: creditsPayment.id });
   return result.length > 0;
 }
@@ -128,17 +152,7 @@ export async function updatePayment(user: SessionUser, input: PaymentUpdateInput
 export async function deletePayment(user: SessionUser, id: number): Promise<boolean> {
   const result = await db
     .delete(creditsPayment)
-    .where(
-      and(
-        eq(creditsPayment.id, id),
-        exists(
-          db
-            .select({ one: sql`1` })
-            .from(creditsCredit)
-            .where(and(eq(creditsCredit.id, creditsPayment.creditId), ownership(user, creditsCredit.userId))),
-        ),
-      ),
-    )
+    .where(myPayment(user, id))
     .returning({ id: creditsPayment.id });
   return result.length > 0;
 }

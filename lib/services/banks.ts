@@ -62,6 +62,24 @@ export async function createBank(input: BankCreateInput): Promise<number> {
   return created!.id;
 }
 
+/**
+ * Есть ли такой банк в справочнике.
+ *
+ * Отдельный ответ нужен правке на ПУСТОМ патче: там нечего менять, и «нечего
+ * менять» — не то же самое, что «банка нет» (правда была бы о поле, а не о
+ * банке). У банков, в отличие от кредитов и платежей, владельца нет: справочник
+ * общий на всех (решение владельца 2026-09-03), поэтому спрашиваем только
+ * «существует ли он».
+ */
+async function bankExists(id: number): Promise<boolean> {
+  const rows = await db
+    .select({ id: creditsBank.id })
+    .from(creditsBank)
+    .where(eq(creditsBank.id, id))
+    .limit(1);
+  return rows.length > 0;
+}
+
 export async function updateBank(input: BankUpdateInput): Promise<boolean> {
   const { id, ...fields } = input;
   const patch: Record<string, unknown> = {};
@@ -72,7 +90,11 @@ export async function updateBank(input: BankUpdateInput): Promise<boolean> {
   if (fields.website !== undefined) patch.website = fields.website ?? '';
 
   if (Object.keys(patch).length === 0) {
-    return false;
+    // Менять нечего — но это НЕ значит «банка нет». Банк есть: пустой патч
+    // приходит, когда править нечего (форма шлёт все поля, но вызов может
+    // прийти и напрямую). Раньше здесь возвращался false, и действие говорило
+    // «Банк не найден» — правда была о поле, а не о банке.
+    return await bankExists(id);
   }
   patch.updatedAt = sql`NOW()`;
 
