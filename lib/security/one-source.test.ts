@@ -104,6 +104,21 @@ const RULES: Rule[] = [
     what: 'владение платежом (наследуется от кредита)',
     expected: 'lib/services/payments.ts',
   },
+  {
+    name: 'formatIsoDate',
+    what: 'разбор даты YYYY-MM-DD → DD.MM.YYYY',
+    expected: 'lib/format.ts',
+  },
+  {
+    name: 'formatMoscowInstant',
+    what: 'печать московского времени (ДД.ММ.ГГГГ ЧЧ:ММ)',
+    expected: 'lib/moscow.ts',
+  },
+  {
+    name: 'formatMoscowShortInstant',
+    what: 'печать московского времени (ДД.ММ ЧЧ:ММ)',
+    expected: 'lib/moscow.ts',
+  },
 ];
 
 /**
@@ -355,5 +370,91 @@ describe('владение платежом написано в проекте �
       hits,
       'владение платежом выражено каноническим правилом в нескольких местах',
     ).toEqual(['lib/services/payments.ts']);
+  });
+});
+
+/**
+ * Правила даты живут в одном месте (промт КАРМАНА #1037).
+ *
+ * ## Что было сломано
+ *
+ * - **Разбор даты** был написан дважды: канон `formatIsoDate` (`lib/format.ts`,
+ *   строгий разбор `^ГГГГ-ММ-ДД$`) и своя копия `csvDate` (`lib/csv.ts`), которая
+ *   делила строку по `-` без строгой проверки. Копия жила на трёх экспортных
+ *   роутах, и на мусоре вела себя как та старая, уже исправленная копия:
+ *   метка времени печаталась перевёрнутой (`03 05:44:50+00.09.2026`);
+ * - **печать московского времени** была написана ЧЕТЫРЬМЯ копиями: полная
+ *   подпись «ДД.ММ.ГГГГ ЧЧ:ММ» — в модуле напоминаний и в таблице напоминаний,
+ *   короткая «ДД.ММ ЧЧ:ММ» — в «Текучке» и в обратном отсчёте. Копии разошлись
+ *   в поведении: одна на мусорной метке времени отдавала «—», а три остальные
+ *   падали (RangeError от `toISOString()` на NaN).
+ *
+ * ## Почему это структурный гейт
+ *
+ * Поведением дубли не поймать: пока все копии дают один результат, код
+ * «правильный». Ловится только сравнением исходников — тем же приёмом, что и
+ * остальные правила этого файла.
+ */
+describe('правила даты живут в одном месте', () => {
+  const sources = projectSources();
+
+  /**
+   * Кому можно брать «сырой» московский момент (`utcToMoscowLocal`).
+   *
+   * Это календарные модули: им нужен момент как ДАННЫЕ (ключ суток, разбор
+   * спецификации, конец ряда графика). Печать — это подпись для человека, и она
+   * принадлежит канону (`lib/moscow.ts`). Список открытый, но добавление в него
+   * — сознательное решение, а не побочный эффект правки.
+   */
+  const CALENDAR_MODULES = new Set([
+    'lib/moscow.ts', // канон печати и сам московский календарь
+    'lib/accounts/accounting.ts', // ключ операционных суток
+    'lib/reminders/schedule.ts', // движок расписания (работает с 'YYYY-MM-DDTHH:MM')
+    'lib/reminders/time.ts', // переэкспорт календаря + «следующий московский день»
+    'components/app/minimax-activity-chart.tsx', // конец ряда графика — дата
+    'components/app/minimax-daily-sums.tsx', // конец ряда сводки — дата
+  ]);
+
+  it('печать московского времени — только канон: сырой момент берут лишь календарные модули', () => {
+    const violators = sources
+      .filter((mod) => withoutComments(mod.source).includes('utcToMoscowLocal'))
+      .map((mod) => mod.file)
+      .filter((file) => !CALENDAR_MODULES.has(file));
+    expect(
+      violators,
+      'печать московского времени пишут по-своему — правило живёт в нескольких местах ' +
+        'и разъезжается молча. Подпись для человека — formatMoscowInstant / ' +
+        'formatMoscowShortInstant из lib/moscow.ts; если модулю нужен московский момент ' +
+        'как ДАННЫЕ (ключ суток, разбор спецификации) — это осознанно и в списке выше',
+    ).toEqual([]);
+  });
+
+  it('места печати берут канон, а не пишут своё', () => {
+    const expectations: [string, string][] = [
+      ['lib/reminders/spec-display.ts', 'formatMoscowInstant'],
+      ['components/app/reminders-table.tsx', 'formatMoscowInstant'],
+      ['components/app/minimax-traffic.tsx', 'formatMoscowShortInstant'],
+      ['components/app/minimax-countdown.tsx', 'formatMoscowShortInstant'],
+    ];
+    for (const [file, fn] of expectations) {
+      const mod = sources.find((m) => m.file === file);
+      expect(mod, `${file} не найден`).toBeDefined();
+      expect(
+        withoutComments(mod!.source),
+        `${file} печатает московское время по-своему — канон: ${fn} (lib/moscow.ts)`,
+      ).toContain(fn);
+    }
+  });
+
+  it('разбор даты для выгрузки — канон formatIsoDate, а не своя копия', () => {
+    const csv = sources.find((mod) => mod.file === 'lib/csv.ts');
+    expect(csv, 'lib/csv.ts не найден').toBeDefined();
+    const body = withoutComments(csv!.source);
+    expect(body, 'csvDate обязан брать разбор даты у канона formatIsoDate').toContain(
+      'formatIsoDate(',
+    );
+    expect(body, 'в lib/csv.ts снова появилась своя копия разбора даты').not.toContain(
+      ".split('-')",
+    );
   });
 });

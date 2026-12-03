@@ -15,7 +15,7 @@ import {
   type TrafficStats,
 } from '@/lib/accounts/traffic';
 import { formatNumber } from '@/lib/format';
-import { utcToMoscowLocal } from '@/lib/reminders/time';
+import { formatMoscowShortInstant } from '@/lib/moscow';
 
 /**
  * «Текучка» — поток аккаунтов MiniMax (заказ владельца 23.11).
@@ -28,15 +28,6 @@ import { utcToMoscowLocal } from '@/lib/reminders/time';
  * (`lib/accounts/traffic.ts`) — она под юнит-гейтом, потому что подписи блоков
  * статистики уже однажды разъехались с числами (см. шапку `pool-stats.ts`).
  */
-
-/** Момент по Москве: '23.11 14:32'. */
-function moscowTime(iso: string): string {
-  if (!iso) return '—';
-  const ms = new Date(iso).getTime();
-  if (Number.isNaN(ms)) return '—';
-  const local = utcToMoscowLocal(new Date(ms));
-  return `${local.slice(8, 10)}.${local.slice(5, 7)} ${local.slice(11, 16)}`;
-}
 
 /** Кому отдали: комната-потребитель или сам владелец. */
 function recipient(issue: TrafficIssue): string {
@@ -92,7 +83,7 @@ export function MinimaxTraffic({
                 {issue.points === null ? '—' : formatNumber(issue.points)}
               </TableCell>
               <TableCell className="text-right whitespace-nowrap">
-                {moscowTime(issue.at)}
+                {formatMoscowShortInstant(issue.at)}
               </TableCell>
             </TableRow>
           ))}

@@ -14,6 +14,8 @@
  * все три CSV-роута, а не каждый по отдельности.
  */
 
+import { formatIsoDate } from '@/lib/format';
+
 const BOM = String.fromCharCode(0xfeff); // U+FEFF
 const DELIMITER = ';';
 const NEWLINE = '\r\n';
@@ -49,10 +51,21 @@ export function csvMoney(value: string | number | null | undefined): string {
   return Number.isFinite(n) ? n.toFixed(2).replace('.', ',') : '';
 }
 
-/** "YYYY-MM-DD" → "DD.MM.YYYY". Пусто/нет → "". */
+/**
+ * "YYYY-MM-DD" → "DD.MM.YYYY". Пусто/нет → "".
+ *
+ * Разбор даты — канон проекта (`formatIsoDate` в `lib/format.ts`), и здесь берётся
+ * именно он. Своя копия разбора жила в этом модуле: она делила строку по `-`
+ * без строгой проверки, и на мусоре вела себя как та старая копия, которую в
+ * каноне уже починили: метка времени `2026-09-03 05:44:50+00` печаталась как
+ * `03 05:44:50+00.09.2026` — день с хвостом времени, перевёрнутый на месте.
+ *
+ * Теперь на не-дате отдаётся исходное значение (как `formatDate` в `lib/format.ts`):
+ * пустая ячейка в выгрузке читалась бы как «даты нет», а значение есть и человек
+ * должен видеть, что именно лежит в базе. На живых данных разницы нет — колонки
+ * дат в выгрузках типа `date`, а Postgres отдаёт их строго 'YYYY-MM-DD'.
+ */
 export function csvDate(value: string | null | undefined): string {
   if (!value) return '';
-  const [y, m, d] = value.split('-');
-  if (!y || !m || !d) return value;
-  return `${d}.${m}.${y}`;
+  return formatIsoDate(value) ?? value;
 }

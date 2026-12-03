@@ -10,6 +10,20 @@
  * то UTC-дату, то локальную дату машины.
  *
  * Модуль чистый: без БД и без `server-only` — его импортируют и сервер, и клиент.
+ *
+ * ## Здесь же — печать московского времени
+ *
+ * Правило «как московский момент выглядит у человека» тоже одно: `ДД.ММ.ГГГГ ЧЧ:ММ`
+ * для полной подписи и `ДД.ММ ЧЧ:ММ` для короткой. Оно было написано в проекте
+ * ЧЕТЫРЬМЯ копиями — в модуле напоминаний (`lib/reminders/spec-display.ts`), в таблице
+ * напоминаний (`components/app/reminders-table.tsx`), в «Текучке»
+ * (`components/app/minimax-traffic.tsx`) и в обратном отсчёте
+ * (`components/app/minimax-countdown.tsx`) — и копии уже разошлись в поведении: одна
+ * на мусорной метке времени отдавала «—», а три остальные падали (см. ниже).
+ *
+ * Печать живёт здесь, а не в `lib/format.ts`: там — время в местных часах
+ * браузера/сервера, здесь — по Москве. Смешивать их в одном модуле значило бы
+ * потерять это различие.
  */
 
 const MOSCOW_OFFSET_MINUTES = 3 * 60; // UTC+3, фиксировано
@@ -47,4 +61,47 @@ export function utcToMoscowLocal(utc: string | Date): string {
  */
 export function moscowToday(now: Date = new Date()): string {
   return utcToMoscowLocal(now).slice(0, 10);
+}
+
+/**
+ * Московский wall-clock 'YYYY-MM-DDTHH:MM' по метке времени; null — если метка
+ * не разбирается (пусто или мусор).
+ *
+ * Строгость здесь — единственное, чего не было в копиях правила: `utcToMoscowLocal`
+ * на мусоре бросает (`toISOString()` от NaN → RangeError), и три копии печати
+ * падали на такой метке вместо того, чтобы сказать «—». Проверка разбираемости
+ * стоит ПЕРЕД конверсией, а сама конверсия — та же, что везде (`utcToMoscowLocal`),
+ * то есть смещение UTC+3 в проекте по-прежнему определено в одном месте.
+ */
+function moscowLocalOrNull(utc: string | Date | null | undefined): string | null {
+  if (utc === null || utc === undefined || utc === '') return null;
+  const ms = (typeof utc === 'string' ? new Date(utc) : utc).getTime();
+  if (Number.isNaN(ms)) return null;
+  return utcToMoscowLocal(new Date(ms));
+}
+
+/**
+ * UTC-инстант → 'ДД.ММ.ГГГГ ЧЧ:ММ' по Москве.
+ *
+ * Канон печати московского времени (полная подпись). Копии правила были в
+ * `lib/reminders/spec-display.ts` и `components/app/reminders-table.tsx` — теперь
+ * обе берут эту.
+ */
+export function formatMoscowInstant(utc: string | Date | null | undefined): string {
+  const local = moscowLocalOrNull(utc);
+  if (local === null) return '—';
+  return `${local.slice(8, 10)}.${local.slice(5, 7)}.${local.slice(0, 4)} ${local.slice(11, 16)}`;
+}
+
+/**
+ * UTC-инстант → 'ДД.ММ ЧЧ:ММ' по Москве.
+ *
+ * Канон печати московского времени (короткая подпись). Копии правила были в
+ * `components/app/minimax-traffic.tsx` и `components/app/minimax-countdown.tsx` —
+ * теперь обе берут эту.
+ */
+export function formatMoscowShortInstant(utc: string | Date | null | undefined): string {
+  const local = moscowLocalOrNull(utc);
+  if (local === null) return '—';
+  return `${local.slice(8, 10)}.${local.slice(5, 7)} ${local.slice(11, 16)}`;
 }

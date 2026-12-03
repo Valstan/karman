@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { moscowLocalToUtcIso, moscowToday, utcToMoscowLocal } from './moscow';
+import {
+  formatMoscowInstant,
+  formatMoscowShortInstant,
+  moscowLocalToUtcIso,
+  moscowToday,
+  utcToMoscowLocal,
+} from './moscow';
 
 /**
  * «Сегодня» в проекте — московские сутки. Тест держит границу: между 00:00 и
@@ -35,5 +41,42 @@ describe('переводы московского времени', () => {
 
   it('ненкорректный локальный момент — исключение, а не «Invalid Date»', () => {
     expect(() => moscowLocalToUtcIso('2026-06-20 09:00')).toThrow();
+  });
+});
+
+/**
+ * Печать московского времени — одно правило (промт КАРМАНА #1037).
+ *
+ * Правило было написано в проекте ЧЕТЫРЬМЯ копиями, и копии разошлись в
+ * поведении: одна на мусорной метке времени отдавала «—», а три остальные падали
+ * (`utcToMoscowLocal` на мусоре бросает RangeError — `toISOString()` от NaN).
+ * Гейт держит и вид подписи, и то, что мусор не роняет экран.
+ */
+describe('печать московского времени', () => {
+  it('полная подпись: ДД.ММ.ГГГГ ЧЧ:ММ', () => {
+    expect(formatMoscowInstant('2026-06-20T06:00:00.000Z')).toBe('20.06.2026 09:00');
+    expect(formatMoscowInstant('2026-12-31T21:00:00.000Z')).toBe('01.01.2027 00:00');
+  });
+
+  it('короткая подпись: ДД.ММ ЧЧ:ММ', () => {
+    expect(formatMoscowShortInstant('2026-06-20T06:00:00.000Z')).toBe('20.06 09:00');
+    expect(formatMoscowShortInstant('2026-12-31T21:00:00.000Z')).toBe('01.01 00:00');
+  });
+
+  it('Date принимается так же, как строка', () => {
+    expect(formatMoscowInstant(new Date('2026-06-20T06:00:00.000Z'))).toBe('20.06.2026 09:00');
+  });
+
+  it('мусорная метка времени — «—», а не исключение', () => {
+    // Раньше три копии правила падали здесь (RangeError от toISOString на NaN).
+    expect(formatMoscowInstant('не дата')).toBe('—');
+    expect(formatMoscowShortInstant('не дата')).toBe('—');
+  });
+
+  it('пусто и «нет» — «—»', () => {
+    expect(formatMoscowInstant(null)).toBe('—');
+    expect(formatMoscowInstant(undefined)).toBe('—');
+    expect(formatMoscowInstant('')).toBe('—');
+    expect(formatMoscowShortInstant(null)).toBe('—');
   });
 });
