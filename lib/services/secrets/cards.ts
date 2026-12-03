@@ -1,5 +1,6 @@
 import 'server-only';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, exists, sql, type SQL } from 'drizzle-orm';
+import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db } from '@/lib/db/client';
 import { secretsCard, secretsCardField, secretsProject } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
@@ -98,6 +99,55 @@ export async function createCard(user: SessionUser, input: SecretCardCreateInput
   });
 }
 
+/**
+ * Правило владения карточкой — ОДНО место (промт КАРМАНА #1102).
+ *
+ * «Карточка моя» — это «её комната моя»: карточка принадлежит комнате, а
+ * комната — человеку (`secrets_project.user_id = мой id`). Правило было
+ * написано в проекте в ДВУХ видах: предварительным SELECT'ом (`ownedCard`) и
+ * предикатом `eq(secretsCard.id, id)` в UPDATE и DELETE. Два вида — две копии
+ * одного решения: правка одной не трогала вторую.
+ *
+ * Проверка владения живёт В ПРЕДИКАТЕ запроса, а не предварительным SELECT:
+ * иначе между проверкой и записью успевает исчезнуть комната или карточка, и
+ * правка уезжает в чужую строку (или удаляет её). Соседние домены
+ * (`credits.ts`, `payments.ts`) так и сделаны.
+ */
+export function myCard(user: SessionUser, cardId: number | PgColumn): SQL {
+  return and(
+    eq(secretsCard.id, cardId),
+    exists(
+      db
+        .select({ one: sql`1` })
+        .from(secretsProject)
+        .where(
+          and(
+            eq(secretsProject.id, secretsCard.projectId),
+            ownership(user, secretsProject.userId),
+          ),
+        ),
+    ),
+  )!;
+}
+
+/**
+ * Правило владения полем карточки — ОДНО место (промт КАРМАНА #1102).
+ *
+ * Поле принадлежит карточке, а карточка — комнате: владение наследуется
+ * цепочкой, а не своей копией правила.
+ */
+export function myCardField(user: SessionUser, fieldId: number | PgColumn): SQL {
+  return and(
+    eq(secretsCardField.id, fieldId),
+    exists(
+      db
+        .select({ one: sql`1` })
+        .from(secretsCard)
+        .where(and(eq(secretsCard.id, secretsCardField.cardId), myCard(user, secretsCard.id))),
+    ),
+  )!;
+}
+
 /** Карточка (id + её комната), если комната принадлежит пользователю; иначе null. */
 async function ownedCard(
   user: SessionUser,
@@ -113,9 +163,12 @@ async function ownedCard(
 }
 
 export async function updateCard(user: SessionUser, input: SecretCardUpdateInput): Promise<boolean> {
-  if ((await ownedCard(user, input.id)) === null) return false;
   const enc = encryptSecret(input.title, cardTitleAad(input.id));
-  await db
+  // Владение — В ПРЕДИКАТЕ, а не предварительным SELECT (см. `myCard`).
+  // И число задетых строк смотрится явно: раньше правка возвращала «да» даже
+  // тогда, когда UPDATE не задел НИ ОДНОЙ строки (карточку успели удалить), —
+  // и человек видел «сохранено» при записи, которой не было.
+  const result = await db
     .update(secretsCard)
     .set({
       envKey: input.envKey ?? null,
@@ -124,14 +177,21 @@ export async function updateCard(user: SessionUser, input: SecretCardUpdateInput
       titleTag: enc.authTag,
       updatedAt: isoNow(),
     })
-    .where(eq(secretsCard.id, input.id));
-  return true;
+    .where(myCard(user, input.id))
+    .returning({ id: secretsCard.id });
+  return result.length > 0;
 }
 
 export async function deleteCard(user: SessionUser, cardId: number): Promise<boolean> {
-  const card = await ownedCard(user, cardId);
-  if (card === null) return false;
-  await db.delete(secretsCard).where(eq(secretsCard.id, cardId));
+  // Владение — В ПРЕДИКАТЕ, а не предварительным SELECT (см. `myCard`).
+  // Раньше удаление возвращало «да» даже тогда, когда DELETE не задел ни
+  // одной строки, — и в аудит писалась строка «карточка удалена» про карточку,
+  // которую удалил не мы.
+  const [card] = await db
+    .delete(secretsCard)
+    .where(myCard(user, cardId))
+    .returning({ id: secretsCard.id, projectId: secretsCard.projectId });
+  if (!card) return false;
   // Удаление карточки — та же операция по весу, что удаление секрета: без строки
   // аудита «кто удалил» недоказуемо (см. `deleteItem` в `secrets.ts`).
   await logAudit(card.projectId, null, 'card_deleted', `card=${cardId}`, null, actorOwner(user.id));
@@ -140,45 +200,62 @@ export async function deleteCard(user: SessionUser, cardId: number): Promise<boo
 
 /** Создаёт/обновляет поле карточки (по уникальному (card_id, name)). */
 export async function upsertCardField(user: SessionUser, input: SecretCardFieldUpsertInput): Promise<boolean> {
-  if ((await ownedCard(user, input.cardId)) === null) return false;
   const enc = encryptSecret(input.value, cardFieldAad(input.cardId, input.name));
-  const [posRow] = await db
-    .select({ maxPos: sql<number>`coalesce(max(position), 0)::int` })
-    .from(secretsCardField)
-    .where(eq(secretsCardField.cardId, input.cardId));
-  const maxPos = posRow?.maxPos ?? 0;
-  await db
-    .insert(secretsCardField)
-    .values({
-      cardId: input.cardId,
-      name: input.name,
-      kind: input.kind,
-      ciphertext: enc.ciphertext,
-      iv: enc.iv,
-      authTag: enc.authTag,
-      position: maxPos + 1,
-    })
-    .onConflictDoUpdate({
-      target: [secretsCardField.cardId, secretsCardField.name],
-      set: { kind: input.kind, ciphertext: enc.ciphertext, iv: enc.iv, authTag: enc.authTag, updatedAt: isoNow() },
-    });
-  await db.update(secretsCard).set({ updatedAt: isoNow() }).where(eq(secretsCard.id, input.cardId));
-  return true;
+  return db.transaction(async (tx) => {
+    // Владение карточкой — В ПРЕДИКАТЕ записи: показанная строка карточки
+    // доказывает и владение, и живость карточки. Заодно строка карточки
+    // заблокирована до конца транзакции, и вставка поля уже не может разойтись
+    // с правкой (раньше карточку успевали удалить, и вставка падала ошибкой
+    // внешнего ключа вместо внятного «карточка не найдена»).
+    const [card] = await tx
+      .update(secretsCard)
+      .set({ updatedAt: isoNow() })
+      .where(myCard(user, input.cardId))
+      .returning({ id: secretsCard.id });
+    if (!card) return false;
+
+    const [posRow] = await tx
+      .select({ maxPos: sql<number>`coalesce(max(position), 0)::int` })
+      .from(secretsCardField)
+      .where(eq(secretsCardField.cardId, input.cardId));
+    const maxPos = posRow?.maxPos ?? 0;
+    await tx
+      .insert(secretsCardField)
+      .values({
+        cardId: input.cardId,
+        name: input.name,
+        kind: input.kind,
+        ciphertext: enc.ciphertext,
+        iv: enc.iv,
+        authTag: enc.authTag,
+        position: maxPos + 1,
+      })
+      .onConflictDoUpdate({
+        target: [secretsCardField.cardId, secretsCardField.name],
+        set: { kind: input.kind, ciphertext: enc.ciphertext, iv: enc.iv, authTag: enc.authTag, updatedAt: isoNow() },
+      });
+    return true;
+  });
 }
 
 export async function deleteCardField(user: SessionUser, fieldId: number): Promise<boolean> {
+  // Владение полем — В ПРЕДИКАТЕ, а не предварительным SELECT (см.
+  // `myCardField`): раньше удаление возвращало «да» даже тогда, когда DELETE не
+  // задел ни одной строки.
   const [field] = await db
-    .select({ id: secretsCardField.id, cardId: secretsCardField.cardId, name: secretsCardField.name })
-    .from(secretsCardField)
-    .where(eq(secretsCardField.id, fieldId))
-    .limit(1);
+    .delete(secretsCardField)
+    .where(myCardField(user, fieldId))
+    .returning({ id: secretsCardField.id, cardId: secretsCardField.cardId, name: secretsCardField.name });
   if (!field) return false;
-  const card = await ownedCard(user, field.cardId);
-  if (card === null) return false;
-  await db.delete(secretsCardField).where(eq(secretsCardField.id, fieldId));
+  // Комната нужна для строки аудита — «кто удалил» без неё недоказуемо.
+  const [card] = await db
+    .select({ projectId: secretsCard.projectId })
+    .from(secretsCard)
+    .where(eq(secretsCard.id, field.cardId))
+    .limit(1);
   // Поле карточки удаляется так же молча, если не писать строку аудита (см. `deleteItem`).
   await logAudit(
-    card.projectId,
+    card?.projectId ?? null,
     null,
     'card_field_deleted',
     `card=${field.cardId} field=${field.name}`,

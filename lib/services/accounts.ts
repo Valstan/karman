@@ -1,5 +1,6 @@
 import 'server-only';
-import { and, asc, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db } from '@/lib/db/client';
 import {
   accountsAccount,
@@ -549,6 +550,42 @@ export async function createAccount(user: SessionUser, input: AccountCreateInput
   });
 }
 
+/**
+ * Правило владения аккаунтом — ОДНО место (промт КАРМАНА #1102).
+ *
+ * «Аккаунт мой» — это `accounts_account.user_id = мой id`. Правило было написано
+ * в проекте в ДВУХ видах: предварительным SELECT'ом (`ownedAccount`) и
+ * предикатом `eq(accountsAccount.id, id)` в UPDATE и DELETE. Два вида — две
+ * копии одного решения: правка одной не трогала вторую, а читающий человек
+ * видел два написания одного правила и не мог решить, какое правильное.
+ *
+ * Проверка владения живёт В ПРЕДИКАТЕ запроса, а не предварительным SELECT:
+ * иначе между проверкой и записью успевает измениться владелец аккаунта, и
+ * правка уезжает в чужую строку. Соседние домены (`credits.ts`,
+ * `payments.ts`, `documents.ts`) так и сделаны.
+ */
+export function myAccount(user: SessionUser, accountId: number | PgColumn): SQL {
+  // `and` отдаёт `undefined`, только если НИ ОДНО условие не задано, — а здесь
+  // оба заданы всегда.
+  return and(eq(accountsAccount.id, accountId), ownership(user, accountsAccount.userId))!;
+}
+
+/**
+ * Есть ли такой аккаунт и он мой — тем же правилом, что и обычная правка.
+ *
+ * Отдельный ответ на вопрос «а существует ли он вообще» нужен правке на ПУСТОМ
+ * патче: там нечего менять, и «нечего менять» — не то же самое, что «аккаунта
+ * нет» (правда была бы о поле, а не об аккаунте).
+ */
+export async function accountExists(user: SessionUser, id: number): Promise<boolean> {
+  const rows = await db
+    .select({ id: accountsAccount.id })
+    .from(accountsAccount)
+    .where(myAccount(user, id))
+    .limit(1);
+  return rows.length > 0;
+}
+
 /** Аккаунт пользователя (id + строка) или null, если чужой/нет. */
 async function ownedAccount(
   user: SessionUser,
@@ -563,7 +600,6 @@ async function ownedAccount(
 }
 
 export async function updateAccount(user: SessionUser, input: AccountUpdateInput): Promise<boolean> {
-  if ((await ownedAccount(user, input.id)) === null) return false;
   const patch: Partial<typeof accountsAccount.$inferInsert> = {};
   if (input.title !== undefined) patch.title = input.title;
   if (input.email !== undefined) patch.email = input.email;
@@ -588,15 +624,35 @@ export async function updateAccount(user: SessionUser, input: AccountUpdateInput
       patch.usedProjectId = project.id;
     }
   }
-  if (Object.keys(patch).length === 0) return true;
-  await db.update(accountsAccount).set(patch).where(eq(accountsAccount.id, input.id));
-  return true;
+  if (Object.keys(patch).length === 0) {
+    // Менять нечего — но это НЕ значит «аккаунта нет». Аккаунт есть, и он мой:
+    // пустой патч приходит, когда править нечего (форма шлёт все поля, но вызов
+    // может прийти и напрямую). Проверка владения — та же, что и у обычной
+    // правки.
+    return await accountExists(user, input.id);
+  }
+  // Владение — В ПРЕДИКАТЕ, а не предварительным SELECT: иначе между проверкой
+  // и записью успевает измениться владелец аккаунта. И число задетых строк
+  // смотрится явно: раньше правка возвращала «да» даже тогда, когда UPDATE
+  // не задел НИ ОДНОЙ строки (строку успели удалить), — и человек видел
+  // «сохранено» при записи, которой не было.
+  const result = await db
+    .update(accountsAccount)
+    .set(patch)
+    .where(myAccount(user, input.id))
+    .returning({ id: accountsAccount.id });
+  return result.length > 0;
 }
 
 export async function deleteAccount(user: SessionUser, accountId: number): Promise<boolean> {
-  if ((await ownedAccount(user, accountId)) === null) return false;
-  await db.delete(accountsAccount).where(eq(accountsAccount.id, accountId));
-  return true;
+  // Владение — В ПРЕДИКАТЕ, а не предварительным SELECT (см. `myAccount`).
+  // Число задетых строк смотрится явно: раньше удаление возвращало «да» даже
+  // тогда, когда DELETE не задел ни одной строки.
+  const result = await db
+    .delete(accountsAccount)
+    .where(myAccount(user, accountId))
+    .returning({ id: accountsAccount.id });
+  return result.length > 0;
 }
 
 /**
@@ -787,10 +843,10 @@ export async function activateAccount(
       .where(
         options?.onlyIfFree
           ? and(
-              eq(accountsAccount.id, input.id),
+              myAccount(user, input.id),
               or(isNull(accountsAccount.usedAt), lt(accountsAccount.usedAt, cutoff)),
             )
-          : eq(accountsAccount.id, input.id),
+          : myAccount(user, input.id),
       )
       .returning({ id: accountsAccount.id });
     if (updated.length === 0) return false;
@@ -856,7 +912,6 @@ export async function correctActivationIndex(
   accountId: number,
   activationIndex: number,
 ): Promise<boolean> {
-  if ((await ownedAccount(user, accountId)) === null) return false;
   if (!Number.isInteger(activationIndex) || activationIndex < 1 || activationIndex > 7) {
     return false;
   }
@@ -872,19 +927,26 @@ export async function correctActivationIndex(
     if (!row) return false;
 
     const tokens = pointsForIndex(activationIndex);
+    // У аккаунта «очки за последнюю активацию» — те же, что в строке журнала:
+    // правка номера обязана их обновить, иначе строка аккаунта разойдётся с
+    // журналом. Правка идёт по ПОСЛЕДНЕЙ строке журнала — значит, это и есть
+    // последняя активация.
+    //
+    // Сначала строка аккаунта — с владением В ПРЕДИКАТЕ (см. `myAccount`): если
+    // аккаунта уже нет, правки не было, и трогать журнал нельзя (иначе журнал
+    // разошёлся бы со строкой аккаунта, которой нет).
+    const account = await tx
+      .update(accountsAccount)
+      .set({ lastTokens: tokens })
+      .where(myAccount(user, accountId))
+      .returning({ id: accountsAccount.id });
+    if (account.length === 0) return false;
+
     await tx
       .update(accountsUsage)
       .set({ tokens, activationIndex })
       .where(eq(accountsUsage.id, row.id));
 
-    // У аккаунта «очки за последнюю активацию» — те же, что в строке журнала:
-    // правка номера обязана их обновить, иначе строка аккаунта разойдётся с
-    // журналом. Правка идёт по ПОСЛЕДНЕЙ строке журнала — значит, это и есть
-    // последняя активация.
-    await tx
-      .update(accountsAccount)
-      .set({ lastTokens: tokens })
-      .where(eq(accountsAccount.id, accountId));
     return true;
   });
 }
