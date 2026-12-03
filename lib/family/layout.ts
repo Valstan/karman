@@ -119,9 +119,18 @@ export function layoutTree(graph: FamilyGraph): TreeLayout {
       const b = pos.get(u.members[i]!)!;
       edges.push({ kind: 'spouse', x1: a.x + NODE_W, y1: a.y + NODE_H / 2, x2: b.x, y2: b.y + NODE_H / 2 });
     }
-    let cx = left + (w - (widths.get(u)! === own ? own : w)) / 2;
+    // Дети центрируются под своими родителями по ширине ДЕТЕЙ (`kidsW`), а не
+    // по собственной ширине юнита. Раньше здесь стоял мёртвый инициализатор
+    // `let cx = left + (w - (widths.get(u)! === own ? own : w)) / 2;` — он
+    // вычислялся и сразу затирался следующей строкой, а по виду читался как
+    // правило центрирования. Правило — одно, и оно ниже.
+    // Дети центрируются под своими родителями по ширине ДЕТЕЙ (`kidsW`), а не
+    // по собственной ширине юнита. Раньше здесь стоял мёртвый инициализатор
+    // `let cx = left + (w - (widths.get(u)! === own ? own : w)) / 2;` — он
+    // вычислялся и сразу затирался следующей строкой, а по виду читался как
+    // правило центрирования. Правило — одно, и оно ниже.
     const kidsW = u.children.reduce((s, c) => s + widths.get(c)!, 0) + Math.max(0, u.children.length - 1) * UNIT_GAP;
-    cx = left + (w - kidsW) / 2;
+    let cx = left + (w - kidsW) / 2;
     for (const c of u.children) {
       place(c, cx);
       cx += widths.get(c)! + UNIT_GAP;

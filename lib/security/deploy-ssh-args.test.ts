@@ -63,7 +63,10 @@ describe('G321: значения деплоя едут переменными о
       'для прогона харнесса нужен bash: в CI он есть (ubuntu-latest), локально на Windows — Git Bash (C:/Program Files/Git/bin/bash.exe)',
     ).not.toBeNull();
 
-    let out = '';
+    // `out` присваивается в обоих путях (успех — вывод харнесса, сбой —
+    // stdout+stderr), поэтому заранее инициализировать его не нужно: мёртвый
+    // `= ''` читался как «харнесс ничего не вывел».
+    let out: string;
     let failed = false;
     try {
       // Путь к харнессу — POSIX-relative, от корня репозитория (cwd = ROOT):

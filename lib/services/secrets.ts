@@ -970,7 +970,14 @@ export async function acceptGrantByToken(
   const ownKey = await ownKeyBlocksAlias(r.room, row.aliasKey);
   if (ownKey && !ownKey.ok) return { ok: false, status: 409, error: ownKey.error };
 
-  let accepted = false;
+  // `accepted` не инициализируется заранее: значение читается только после
+  // успешной записи, а `catch` либо отвечает 409, либо пробрасывает ошибку.
+  // Мёртвый инициализатор `= false` читался как «при сбое записи отвечаем
+  // 409» — но при сбое записи пробрасывается ошибка, и 409 означает совсем
+  // другое («предложение уже отозвано или принято»). Мёртвое значение ещё и
+  // маскировало будущую правку: новый путь в `catch`, который ответил бы 500,
+  // молча превратился бы в 409 с чужой формулировкой.
+  let accepted: boolean;
   try {
     const updated = await db
       .update(secretsGrant)
