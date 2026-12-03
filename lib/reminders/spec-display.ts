@@ -1,4 +1,3 @@
-import { utcToMoscowLocal } from './time';
 import type { ReminderFormValues } from './spec-build';
 import type { ScheduleSpec } from './types';
 
@@ -15,6 +14,19 @@ import type { ScheduleSpec } from './types';
  * Модуль чистый: без `server-only` и без БД — тестируется юнитами и импортируется
  * клиентом.
  */
+
+/**
+ * Печать московского времени — канон в `lib/moscow.ts` (промт КАРМАНА #1037).
+ *
+ * Своя копия правила жила здесь, и копий было четыре на проект: полная подпись
+ * «ДД.ММ.ГГГГ ЧЧ:ММ» — здесь и в таблице напоминаний, короткая «ДД.ММ ЧЧ:ММ» —
+ * в «Текучке» и в обратном отсчёте. Копии уже разошлись в поведении: одна на
+ * мусорной метке времени отдавала «—», а три остальные падали.
+ *
+ * Имя и место экспорта прежние — модуль `spec-display` публичный, его читает
+ * форма напоминания; переехало только ТЕЛО правила.
+ */
+export { formatMoscowInstant } from '@/lib/moscow';
 
 export const WEEKDAY_LABELS = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
 /** Порядок показа: Пн..Вс. */
@@ -80,12 +92,6 @@ export function specToFormValues(spec: ScheduleSpec | null): Partial<ReminderFor
   }
   // dates / relative — форма их не редактирует (P4/позже)
   return { repeat: 'none', interval: 1, weekdays: [], ...endFields };
-}
-
-/** UTC-инстант (ISO) → 'ДД.ММ.ГГГГ ЧЧ:ММ' в московском времени. */
-export function formatMoscowInstant(utcIso: string): string {
-  const local = utcToMoscowLocal(utcIso); // 'YYYY-MM-DDTHH:MM'
-  return `${local.slice(8, 10)}.${local.slice(5, 7)}.${local.slice(0, 4)} ${local.slice(11, 16)}`;
 }
 
 /** Краткое человекочитаемое описание расписания для таблицы. */

@@ -1,7 +1,7 @@
 'use client';
 
 import { dailyResetAfter } from '@/lib/accounts/rotation';
-import { utcToMoscowLocal } from '@/lib/reminders/time';
+import { formatMoscowShortInstant } from '@/lib/moscow';
 
 /**
  * Обратный отсчёт до освобождения аккаунта (заказ владельца 04.11: «сколько
@@ -47,13 +47,13 @@ export function formatRemaining(ms: number): string {
  * «06.11 14:20» — момент освобождения по московскому времени (заказ владельца
  * 05.11: «когда он освободится, дата, сколько, через сколько часов и минут»).
  *
- * Время московское: владелец думает о днях в своих часах, а не в UTC.
+ * Время московское: владелец думает о днях в своих часах, а не в UTC. Печать —
+ * канон проекта (`formatMoscowShortInstant` в `lib/moscow.ts`); своя копия
+ * правила жила здесь и падала на мусорной метке времени вместо «—»
+ * (промт КАРМАНА #1037).
  */
 export function formatAvailableAt(iso: string): string {
-  const local = utcToMoscowLocal(iso); // 'YYYY-MM-DDTHH:MM'
-  const month = local.slice(5, 7);
-  const day = local.slice(8, 10);
-  return `${day}.${month} ${local.slice(11)}`;
+  return formatMoscowShortInstant(iso);
 }
 
 /**

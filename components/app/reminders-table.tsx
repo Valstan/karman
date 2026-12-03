@@ -16,16 +16,9 @@ import {
 import { ReminderFormDialog } from './reminder-form-dialog';
 import { ConfirmDialog } from './confirm-dialog';
 import { deleteReminderAction, setReminderStatusAction } from '@/lib/actions/reminders';
-import { utcToMoscowLocal } from '@/lib/reminders/time';
+import { formatMoscowInstant } from '@/lib/moscow';
 import { describeSpec } from '@/lib/reminders/spec-display';
 import type { ReminderListItem } from '@/lib/services/reminders';
-
-function fmt(utcIso: string | null): string {
-  if (!utcIso) return '—';
-  const [date, time] = utcToMoscowLocal(utcIso).split('T');
-  const [y, m, d] = date!.split('-');
-  return `${d}.${m}.${y} ${time}`;
-}
 
 export function RemindersTable({ reminders }: { reminders: ReminderListItem[] }) {
   const router = useRouter();
@@ -72,9 +65,9 @@ export function RemindersTable({ reminders }: { reminders: ReminderListItem[] })
           {reminders.map((r) => {
             const scheduled = r.status !== 'paused' && r.nextFireAt;
             const whenLabel = scheduled
-              ? fmt(r.nextFireAt)
+              ? formatMoscowInstant(r.nextFireAt)
               : r.lastFiredAt
-                ? `отправлено ${fmt(r.lastFiredAt)}`
+                ? `отправлено ${formatMoscowInstant(r.lastFiredAt)}`
                 : '—';
             return (
               <TableRow key={r.id}>
