@@ -161,9 +161,12 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 
 Общие чистые утилиты: `lib/money.ts` (деньги — строками, без float; **разбор суммы —
 одно правило**: одна реализация для строки и для числа, округление до копейки, мусор —
-не `NaN`), `lib/dates.ts`, `lib/csv.ts`, `lib/csv-parse.ts`, `lib/format.ts`,
-`lib/constants.ts`, `lib/utils.ts`, `lib/moscow.ts` (московское время — единственный
-календарь проекта).
+не `NaN`), `lib/dates.ts`, `lib/csv.ts` (сборка CSV; **разбор даты — не здесь**, а у
+канона `formatIsoDate` в `lib/format.ts`), `lib/csv-parse.ts`, `lib/format.ts`
+(**разбор даты — одно правило**: `formatIsoDate`, строгий `^ГГГГ-ММ-ДД$`), `lib/constants.ts`,
+`lib/utils.ts`, `lib/moscow.ts` (московское время — единственный календарь проекта **и
+единственная печать московского времени**: `formatMoscowInstant` «ДД.ММ.ГГГГ ЧЧ:ММ» и
+`formatMoscowShortInstant` «ДД.ММ ЧЧ:ММ»).
 
 Интерфейс:
 

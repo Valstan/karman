@@ -402,29 +402,19 @@
   почему это не срочно — `docs/gates.md` («Дыра, закрытая 01.12»). Признак проверки:
   `npx vitest run lib/db/schema-drift.test.ts`.
   `added: 2026-12-01` `snoozed: 0` `last-touch: 2026-12-01`
-- **Дубль разбора даты в `lib/csv.ts` (01.12, промт КАРМАНА #469).** `csvDate`
-  (`YYYY-MM-DD → DD.MM.YYYY`) дублирует канонический `formatIsoDate` (`lib/format.ts`),
-  объявленный единственным после #445, и разбирает дату через `split('-')` без строгой
-  проверки — то есть на мусоре ведёт себя как старая, уже исправленная копия. Живёт на трёх
-  экспортных роутах (`/api/export/credits`, `/api/export/credits/[id]/payments`,
-  `/api/export/documents`); колонки там типа `date`, так что на живых данных разницы нет.
-  Свести к `formatIsoDate` — отдельным PR (одна тема на PR). Признак проверки:
-  `npx vitest run lib/csv.test.ts lib/format.test.ts`.
-  `added: 2026-12-01` `snoozed: 0` `last-touch: 2026-12-01`
 - **Мёртвый экспорт `PACE_WINDOW_DAYS` в `lib/accounts/weekly.ts` (01.12, промт КАРМАНА #469).**
   Остался от снятых 21.11 недельных сводок, в коде не используется — находит
   `npm run deadcode` (knip). Убрать можно, но это снятие символа из публичного модуля,
   то есть за владельцем. Признак проверки: `npm run deadcode`.
   `added: 2026-12-01` `snoozed: 0` `last-touch: 2026-12-01`
-- **Находки разведки #502 (01.12), отложенные до отдельного PR.** (1) **Дубли печати
-  московской даты:** «ДД.ММ.ГГГГ ЧЧ:ММ по МСК» — дважды (`lib/reminders/spec-display.ts`,
-  `components/app/reminders-table.tsx`), «ДД.ММ ЧЧ:ММ» — дважды
-  (`components/app/minimax-traffic.tsx`, `components/app/minimax-countdown.tsx`); правка одной
-  копии молча расходится с другой — свести к одному месту (`lib/moscow.ts`). (2)
-  **`updateAccount`** (`lib/services/accounts.ts`) не смотрит, сколько строк задел UPDATE, и
-  возвращает `true` — при одновременном удалении правка теряется (класс, починенный в #469
-  для `updateReminder`). Разбор — `docs/notes/502-safe-maintenance.md`.
-  `added: 2026-12-01` `snoozed: 0` `last-touch: 2026-12-01`
+- **Находки разведки #502 (01.12), отложенные до отдельного PR.** **`updateAccount`**
+  (`lib/services/accounts.ts`) не смотрит, сколько строк задел UPDATE, и возвращает
+  `true` — при одновременном удалении правка теряется (класс, починенный в #469 для
+  `updateReminder`). Правка правды в остальных доменах — «владение в предикате
+  записи», а не предварительным SELECT'ом (кредиты, платежи, документы, круг,
+  семья так уже сделаны; аккаунты, напоминания и карточки секретов — нет).
+  Разбор — `docs/notes/502-safe-maintenance.md`, `docs/notes/1037-safe-maintenance.md` (§4).
+  `added: 2026-12-01` `snoozed: 0` `last-touch: 2026-12-03`
 - **Находки разведки #525 (01.12).** Живое: «логин занят» без уникального индекса (признак:
   `select indexname from pg_indexes where tablename = 'auth_user'` — пусто), мёртвый `cx` в
   раскладке древа. Закрыто: дубль предела файлов (#931), владение платежом в двух видах
