@@ -7,7 +7,7 @@ import {
   getDocumentOwnerId,
 } from '@/lib/services/documents';
 import { saveDocumentFile, deleteFileByRelPath } from '@/lib/storage/media';
-import { MAX_FILES_PER_DOCUMENT } from '@/lib/storage/media-paths';
+import { MAX_FILES_PER_DOCUMENT } from '@/lib/documents/limits';
 import { sanitizeFileName } from '@/lib/files/name';
 import { idValue } from '@/lib/validation/common';
 

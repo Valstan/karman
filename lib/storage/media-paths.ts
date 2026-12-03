@@ -13,9 +13,6 @@ import path from 'node:path';
 /** Максимальный размер файла (10 МБ). */
 export const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
-/** Сколько файлов разрешено на один документ. */
-export const MAX_FILES_PER_DOCUMENT = 20;
-
 const MIME_TO_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
@@ -23,7 +20,7 @@ const MIME_TO_EXT: Record<string, string> = {
   'application/pdf': 'pdf',
 };
 
-export type FileValidationError = 'type' | 'size' | 'empty' | 'too_many';
+export type FileValidationError = 'type' | 'size' | 'empty';
 
 /** Расширение по mime или null, если тип не разрешён. */
 export function extForMime(mime: string): string | null {

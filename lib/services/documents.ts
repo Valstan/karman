@@ -11,6 +11,11 @@ import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import type { DocumentCreateInput, DocumentUpdateInput } from '@/lib/validation/document';
 import { isImagePath } from '@/lib/storage/media-paths';
 import { deleteDocumentDir } from '@/lib/storage/media';
+import {
+  groupFieldsByDocument,
+  groupFilesByDocument,
+  loadDocumentParts,
+} from './documents/parts';
 
 /**
  * documents_document.category_id — NOT NULL FK на documents_documentcategory.
@@ -166,18 +171,7 @@ export async function getDocumentDetail(
     .limit(1);
   if (!row) return null;
 
-  const [fields, files] = await Promise.all([
-    db
-      .select({ id: documentField.id, name: documentField.name, value: documentField.value })
-      .from(documentField)
-      .where(eq(documentField.documentId, id))
-      .orderBy(asc(documentField.position), asc(documentField.id)),
-    db
-      .select()
-      .from(documentFile)
-      .where(eq(documentFile.documentId, id))
-      .orderBy(asc(documentFile.position), asc(documentFile.id)),
-  ]);
+  const { fields, files } = await loadDocumentParts([id]);
 
   return {
     id: row.id,
@@ -192,13 +186,13 @@ export async function getDocumentDetail(
     isActive: row.isActive,
     categoryId: row.categoryId,
     circleSharedAt: row.circleSharedAt,
-    fields,
+    fields: fields.map((f) => ({ id: f.id, name: f.name, value: f.value })),
     files: files.map((f) => ({
       id: f.id,
       originalName: f.originalName,
       mime: f.mime,
       sizeBytes: f.sizeBytes,
-      isImage: isImagePath(f.path),
+      isImage: f.isImage,
     })),
   };
 }
@@ -350,7 +344,12 @@ export async function updateDocument(user: SessionUser, input: DocumentUpdateInp
   if (fields.categoryId !== undefined) patch.categoryId = fields.categoryId;
 
   if (Object.keys(patch).length === 0) {
-    return false;
+    // Менять нечего — но это НЕ значит «документа нет». Документ есть, и он мой:
+    // пустой патч приходит, когда править нечего (форма шлёт все поля, но вызов
+    // может прийти и напрямую). Раньше здесь возвращался false, и действие
+    // говорило «Документ не найден» — правда была о поле, а не о документе.
+    // Проверка владения — та же, что и у обычной правки.
+    return (await getDocumentOwnerId(user, id)) !== null;
   }
   patch.updatedAt = sql`NOW()`;
 
@@ -432,39 +431,16 @@ export async function listOwnExportDocuments(user: SessionUser): Promise<OwnExpo
   if (docs.length === 0) return [];
   const docIds = docs.map((d) => d.id);
 
-  const [fields, files] = await Promise.all([
-    db
-      .select({ documentId: documentField.documentId, name: documentField.name, value: documentField.value })
-      .from(documentField)
-      .where(inArray(documentField.documentId, docIds))
-      .orderBy(asc(documentField.position), asc(documentField.id)),
-    db
-      .select({
-        documentId: documentFile.documentId,
-        id: documentFile.id,
-        originalName: documentFile.originalName,
-        path: documentFile.path,
-      })
-      .from(documentFile)
-      .where(inArray(documentFile.documentId, docIds))
-      .orderBy(asc(documentFile.position), asc(documentFile.id)),
-  ]);
+  // Поля и файлы читаются ОДНИМ правилом (`lib/services/documents/parts.ts`) —
+  // тем же, что и для документов круга. Копия этого чтения была написана здесь
+  // в третий раз и разъезжалась молча.
+  const { fields, files } = await loadDocumentParts(docIds);
+  const fieldsByDocument = groupFieldsByDocument(fields);
+  const filesByDocument = groupFilesByDocument(files);
 
-  const fieldsByDoc = new Map<number, { name: string; value: string }[]>();
-  for (const f of fields) {
-    const list = fieldsByDoc.get(f.documentId) ?? [];
-    list.push({ name: f.name, value: f.value });
-    fieldsByDoc.set(f.documentId, list);
-  }
-  const filesByDoc = new Map<number, { id: number; originalName: string; isImage: boolean }[]>();
-  for (const f of files) {
-    const list = filesByDoc.get(f.documentId) ?? [];
-    list.push({ id: f.id, originalName: f.originalName, isImage: isImagePath(f.path) });
-    filesByDoc.set(f.documentId, list);
-  }
   return docs.map((d) => ({
     ...d,
-    fields: fieldsByDoc.get(d.id) ?? [],
-    files: filesByDoc.get(d.id) ?? [],
+    fields: fieldsByDocument.get(d.id) ?? [],
+    files: filesByDocument.get(d.id) ?? [],
   }));
 }
