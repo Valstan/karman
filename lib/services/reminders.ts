@@ -5,7 +5,7 @@ import { db } from '@/lib/db/client';
 import { reminder, reminderSchedule } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import { computeNextFire } from '@/lib/reminders/schedule';
-import { buildReminderSpec } from '@/lib/reminders/spec-build';
+import { buildReminderSpec, mergeScheduleSource } from '@/lib/reminders/spec-build';
 import type { ScheduleSpec } from '@/lib/reminders/types';
 import type { ReminderCreateInput, ReminderUpdateInput } from '@/lib/validation/reminder';
 
@@ -96,10 +96,23 @@ export function myReminder(user: SessionUser, reminderId: number | PgColumn): SQ
 }
 
 export async function updateReminder(user: SessionUser, input: ReminderUpdateInput): Promise<boolean> {
-  const spec = buildReminderSpec(input);
-  const nextFireAt = computeNextFire(spec, new Date().toISOString(), 0);
-
   return db.transaction(async (tx) => {
+    // Правка — это ПАТЧ: «не передали» ≠ «стёрли». Поле пишется, только если его
+    // прислали.
+    //
+    // Раньше схема правки наследовала умолчания схемы создания (в Zod v4
+    // `.partial()` умолчаний НЕ снимает), и сервис писал поля безусловно: правка
+    // без тела стирала тело, без приоритета — сбрасывала приоритет, а без режима
+    // повтора превращала ЕЖЕНЕДЕЛЬНОЕ напоминание в РАЗОВОЕ (режим, дни недели и
+    // даты доезжали пустыми). Человек видел «сохранено» — а половина напоминания
+    // исчезала молча.
+    const patch: Record<string, unknown> = {};
+    if (input.title !== undefined) patch.title = input.title;
+    if (input.body !== undefined) patch.bodyTemplate = input.body;
+    if (input.priority !== undefined) patch.priority = input.priority;
+    if (input.silent !== undefined) patch.silent = input.silent;
+    patch.status = 'active'; // повторное сохранение возвращает в активное
+
     // Владение — В ПРЕДИКАТЕ, а не предварительным SELECT (см. `myReminder`).
     // И число задетых строк смотрится явно: раньше правка возвращала «да»
     // даже тогда, когда UPDATE не задел НИ ОДНОЙ строки (напоминание успели
@@ -107,13 +120,7 @@ export async function updateReminder(user: SessionUser, input: ReminderUpdateInp
     // напоминания и ронял правку ошибкой базы.
     const updated = await tx
       .update(reminder)
-      .set({
-        title: input.title,
-        bodyTemplate: input.body ?? '',
-        priority: input.priority,
-        silent: input.silent ?? false,
-        status: 'active', // повторное сохранение возвращает в активное
-      })
+      .set(patch)
       .where(myReminder(user, input.id))
       .returning({ id: reminder.id });
     if (updated.length === 0) {
@@ -121,6 +128,18 @@ export async function updateReminder(user: SessionUser, input: ReminderUpdateInp
       // не было — и вставлять строку расписания не для чего.
       return false;
     }
+
+    // Спека — из ТЕКУЩЕЙ спеки и присланного: не переданное не меняем. Сама
+    // текущая спека читается после проверки владения, то есть уже для СВОЕГО
+    // напоминания.
+    const current = await tx
+      .select({ spec: reminderSchedule.spec })
+      .from(reminderSchedule)
+      .where(eq(reminderSchedule.reminderId, input.id))
+      .limit(1);
+    const spec = buildReminderSpec(mergeScheduleSource(current[0]?.spec ?? null, input));
+    const nextFireAt = computeNextFire(spec, new Date().toISOString(), 0);
+
     const schedule = await tx
       .update(reminderSchedule)
       .set({ spec, nextFireAt, fireCount: 0, lastFiredAt: null })

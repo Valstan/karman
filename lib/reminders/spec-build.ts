@@ -209,6 +209,98 @@ function buildQuietHours(source: ReminderSpecSource): QuietHours | undefined {
 }
 
 /**
+ * Ключи расписания в теле запроса — только они переносятся в спеку.
+ *
+ * Общие поля напоминания (заголовок, тело, приоритет) в спеку не входят:
+ * расписание — отдельная величина, и «не передали» значит «не меняю».
+ */
+const SCHEDULE_KEYS = [
+  'repeat',
+  'at',
+  'interval',
+  'weekdays',
+  'monthday',
+  'dates',
+  'datesTime',
+  'endType',
+  'endN',
+  'endUntil',
+  'businessDaysOnly',
+  'quietEnabled',
+  'quietFrom',
+  'quietTo',
+  'quietDefer',
+] as const;
+
+/**
+ * Спека → источник сборки (те же имена, что и в теле запроса).
+ *
+ * Обратная сторона `buildReminderSpec`: спека — это УЖЕ СОБРАННОЕ расписание,
+ * а источник — то, чем оно собрано. Нужен для слияния правки с текущей
+ * спекой: «не переданное не меняем».
+ *
+ * `specToFormValues` (`lib/reminders/spec-display.ts`) — та же операция, но для
+ * ФОРМЫ (значения формы: строки вместо чисел и пустая строка вместо
+ * отсутствия). Здесь — для тела запроса.
+ */
+function specToSource(spec: ScheduleSpec | null): ReminderSpecSource {
+  if (!spec) return {};
+  const end = spec.end;
+  const endSource =
+    end?.type === 'afterN'
+      ? { endType: 'afterN' as const, endN: end.n }
+      : end?.type === 'until'
+        ? { endType: 'until' as const, endUntil: end.until }
+        : {};
+
+  if (spec.kind === 'oneoff') {
+    return { repeat: 'none', at: spec.at, ...endSource };
+  }
+  if (spec.kind === 'dates') {
+    return { repeat: 'dates', dates: spec.dates, datesTime: spec.times[0] ?? '', ...endSource };
+  }
+  if (spec.kind === 'recurring') {
+    return {
+      repeat: spec.freq,
+      at: `${spec.startDate}T${spec.time}`,
+      interval: spec.interval,
+      weekdays: spec.weekdays ?? [],
+      ...(spec.monthday !== undefined ? { monthday: spec.monthday } : {}),
+      businessDaysOnly: spec.businessDaysOnly ?? false,
+      quietEnabled: Boolean(spec.quietHours),
+      ...(spec.quietHours
+        ? { quietFrom: spec.quietHours.from, quietTo: spec.quietHours.to, quietDefer: spec.quietHours.deferTo }
+        : {}),
+      ...endSource,
+    };
+  }
+  return {};
+}
+
+/**
+ * Текущая спека + присланное → источник для пересборки спеки.
+ *
+ * «Не передали» = «не меняем»: поля, которых нет в запросе, берутся из текущей
+ * спеки. Поэтому ПЕРЕИМЕНОВАНИЕ напоминания не превращает еженедельное в
+ * разовое, а смена момента не стирает дни недели.
+ *
+ * Правило то же, что у сервисов правки кредита и платежа («не передали» ≠
+ * «стёрли»), но там поле — колонка таблицы, а здесь — часть спеки: расписание
+ * собирается целиком, и «частично пересобрать» его нельзя.
+ */
+export function mergeScheduleSource(
+  current: ScheduleSpec | null,
+  patch: Record<string, unknown>,
+): ReminderSpecSource {
+  const merged: Record<string, unknown> = { ...specToSource(current) };
+  for (const key of SCHEDULE_KEYS) {
+    const value = patch[key];
+    if (value !== undefined) merged[key] = value;
+  }
+  return merged as ReminderSpecSource;
+}
+
+/**
  * Тело запроса (или разобранный вход) → спека расписания.
  *
  * Единственная реализация правила: её зовёт и сервер (`lib/services/reminders.ts`),
