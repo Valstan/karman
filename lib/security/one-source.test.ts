@@ -105,6 +105,26 @@ const RULES: Rule[] = [
     expected: 'lib/services/payments.ts',
   },
   {
+    name: 'myAccount',
+    what: 'владение аккаунтом (accounts_account.user_id = мой id)',
+    expected: 'lib/services/accounts.ts',
+  },
+  {
+    name: 'myReminder',
+    what: 'владение напоминанием (reminder.user_id = мой id)',
+    expected: 'lib/services/reminders.ts',
+  },
+  {
+    name: 'myCard',
+    what: 'владение карточкой секрета (наследуется от комнаты)',
+    expected: 'lib/services/secrets/cards.ts',
+  },
+  {
+    name: 'myCardField',
+    what: 'владение полем карточки (наследуется от карточки)',
+    expected: 'lib/services/secrets/cards.ts',
+  },
+  {
     name: 'formatIsoDate',
     what: 'разбор даты YYYY-MM-DD → DD.MM.YYYY',
     expected: 'lib/format.ts',
@@ -370,6 +390,88 @@ describe('владение платежом написано в проекте �
       hits,
       'владение платежом выражено каноническим правилом в нескольких местах',
     ).toEqual(['lib/services/payments.ts']);
+  });
+});
+
+/**
+ * Владение — В ПРЕДИКАТЕ ЗАПИСИ, а не предварительным SELECT'ом
+ * (промт КАРМАНА #1102).
+ *
+ * ## Что было сломано
+ *
+ * Три домена — «Аккаунты», «Напоминания», «Карточки секретов» — проверяли
+ * владение строкой ОТДЕЛЬНЫМ SELECT'ом, а запись делали по одному лишь id:
+ * `.where(eq(<таблица>.id, ...))`. Между проверкой и записью строка успевает
+ * исчезнуть, и тогда UPDATE не задевал НИ ОДНОЙ строки, а метод возвращал
+ * `true`: человек видел «сохранено» при записи, которой не было, а удаление
+ * карточки вдобавок писало ложный след в аудите.
+ *
+ * ## Почему это структурный гейт
+ *
+ * Поведением дубли не поймать: пока строка жива, оба варианта кода ведут себя
+ * одинаково. Ловится только сравнением исходников — тем же приёмом, что и
+ * остальные правила этого файла.
+ *
+ * Гейт смотрит на ТЕКСТ записи: «`.where(eq(...))` по одному id» — это и есть
+ * старая форма правила, а канон выражен именем (`myAccount`, `myReminder`,
+ * `myCard`, `myCardField`). Проверка идёт по нормализованному тексту (пробелы
+ * схлопнуты), чтобы перенос строки не прятал копию от гейта.
+ */
+describe('владение строкой живёт в предикате записи, а не в отдельной проверке', () => {
+  const sources = libSources();
+
+  /** Текст без комментариев и с нормализованными пробелами. */
+  function flat(source: string): string {
+    return withoutComments(source).replace(/\s+/g, ' ').trim();
+  }
+
+  /**
+   * Старая форма правила: запись по одному лишь id.
+   *
+   * Список — по доменам, где владение должно быть в предикате. Каждая строка
+   * — точный вид старой записи; в новой коде её быть не должно.
+   */
+  const OLD_FORM: { file: string; text: string }[] = [
+    { file: 'lib/services/accounts.ts', text: '.where(eq(accountsAccount.id, input.id))' },
+    { file: 'lib/services/accounts.ts', text: '.where(eq(accountsAccount.id, accountId))' },
+    { file: 'lib/services/reminders.ts', text: '.where(eq(reminder.id, id))' },
+    { file: 'lib/services/secrets/cards.ts', text: '.where(eq(secretsCard.id, input.id))' },
+    { file: 'lib/services/secrets/cards.ts', text: '.where(eq(secretsCard.id, cardId))' },
+    { file: 'lib/services/secrets/cards.ts', text: '.where(eq(secretsCard.id, input.cardId))' },
+    {
+      file: 'lib/services/secrets/cards.ts',
+      text: '.delete(secretsCardField).where(eq(secretsCardField.id, fieldId))',
+    },
+  ];
+
+  it('старое написание (запись по одному id) больше не встречается', () => {
+    for (const rule of OLD_FORM) {
+      const mod = sources.find((m) => m.file === rule.file);
+      expect(mod, `${rule.file} не найден`).toBeDefined();
+      expect(
+        flat(mod!.source),
+        `${rule.file}: владение строкой написано ещё раз отдельной проверкой (${rule.text}) — ` +
+          'правило живёт в двух местах и разъезжается молча. Владение должно быть В ' +
+          'ПРЕДИКАТЕ записи (myAccount / myReminder / myCard / myCardField)',
+      ).not.toContain(rule.text);
+    }
+  });
+
+  it('каноническое правило стоит в самой записи', () => {
+    const expectations: [string, string][] = [
+      ['lib/services/accounts.ts', '.where(myAccount(user,'],
+      ['lib/services/reminders.ts', '.where(myReminder(user,'],
+      ['lib/services/secrets/cards.ts', '.where(myCard(user,'],
+      ['lib/services/secrets/cards.ts', '.where(myCardField(user,'],
+    ];
+    for (const [file, rule] of expectations) {
+      const mod = sources.find((m) => m.file === file);
+      expect(mod, `${file} не найден`).toBeDefined();
+      expect(
+        flat(mod!.source),
+        `${file} не берёт канон владения в записи (${rule})`,
+      ).toContain(rule);
+    }
   });
 });
 

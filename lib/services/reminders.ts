@@ -1,5 +1,6 @@
 import 'server-only';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, type SQL } from 'drizzle-orm';
+import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db } from '@/lib/db/client';
 import { reminder, reminderSchedule } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
@@ -74,25 +75,37 @@ export async function createReminder(user: SessionUser, input: ReminderCreateInp
   });
 }
 
-async function ownedReminderId(user: SessionUser, id: number): Promise<number | null> {
-  const [row] = await db
-    .select({ id: reminder.id })
-    .from(reminder)
-    .where(and(eq(reminder.id, id), ownership(user, reminder.userId)))
-    .limit(1);
-  return row?.id ?? null;
+/**
+ * Правило владения напоминанием — ОДНО место (промт КАРМАНА #1102).
+ *
+ * «Напоминание моё» — это `reminder.user_id = мой id`. Правило было написано в
+ * проекте в ДВУХ видах: предварительным SELECT'ом (`ownedReminderId`) и
+ * предикатом в UPDATE и DELETE. Два вида — две копии одного решения: правка
+ * одной не трогала вторую. Хуже: в ЭТОМ ЖЕ файле `deleteReminder` и
+ * `setReminderStatus` уже писали владение предикатом, а `updateReminder` —
+ * предварительным SELECT'ом. Читающий человек видел два написания одного
+ * правила в одном модуле и не мог решить, какое правильное.
+ *
+ * Проверка владения живёт В ПРЕДИКАТЕ запроса: иначе между проверкой и
+ * записью успевает измениться владелец, и правка уезжает в чужую строку.
+ */
+export function myReminder(user: SessionUser, reminderId: number | PgColumn): SQL {
+  // `and` отдаёт `undefined`, только если НИ ОДНО условие не задано, — а здесь
+  // оба заданы всегда.
+  return and(eq(reminder.id, reminderId), ownership(user, reminder.userId))!;
 }
 
 export async function updateReminder(user: SessionUser, input: ReminderUpdateInput): Promise<boolean> {
-  const id = await ownedReminderId(user, input.id);
-  if (id === null) {
-    return false;
-  }
   const spec = buildReminderSpec(input);
   const nextFireAt = computeNextFire(spec, new Date().toISOString(), 0);
 
-  await db.transaction(async (tx) => {
-    await tx
+  return db.transaction(async (tx) => {
+    // Владение — В ПРЕДИКАТЕ, а не предварительным SELECT (см. `myReminder`).
+    // И число задетых строк смотрится явно: раньше правка возвращала «да»
+    // даже тогда, когда UPDATE не задел НИ ОДНОЙ строки (напоминание успели
+    // удалить), — а дальше код доходил до вставки расписания для несуществующего
+    // напоминания и ронял правку ошибкой базы.
+    const updated = await tx
       .update(reminder)
       .set({
         title: input.title,
@@ -101,27 +114,33 @@ export async function updateReminder(user: SessionUser, input: ReminderUpdateInp
         silent: input.silent ?? false,
         status: 'active', // повторное сохранение возвращает в активное
       })
-      .where(eq(reminder.id, id));
-    const updated = await tx
+      .where(myReminder(user, input.id))
+      .returning({ id: reminder.id });
+    if (updated.length === 0) {
+      // Напоминания нет (удалили) или оно не моё. Расписание не трогаем: правки
+      // не было — и вставлять строку расписания не для чего.
+      return false;
+    }
+    const schedule = await tx
       .update(reminderSchedule)
       .set({ spec, nextFireAt, fireCount: 0, lastFiredAt: null })
-      .where(eq(reminderSchedule.reminderId, id))
+      .where(eq(reminderSchedule.reminderId, input.id))
       .returning({ id: reminderSchedule.id });
     // Строки расписания может не быть («сирота»: напоминание создано, расписание
     // потерялось). Раньше UPDATE не задевал ничего, а метод возвращал true — правка
     // владельца терялась молча, и напоминание так и не срабатывало. Теперь
     // недостающее расписание создаётся: правка обязана дойти до дела.
-    if (updated.length === 0) {
-      await tx.insert(reminderSchedule).values({ reminderId: id, spec, nextFireAt });
+    if (schedule.length === 0) {
+      await tx.insert(reminderSchedule).values({ reminderId: input.id, spec, nextFireAt });
     }
+    return true;
   });
-  return true;
 }
 
 export async function deleteReminder(user: SessionUser, id: number): Promise<boolean> {
   const result = await db
     .delete(reminder)
-    .where(and(eq(reminder.id, id), ownership(user, reminder.userId)))
+    .where(myReminder(user, id))
     .returning({ id: reminder.id });
   return result.length > 0;
 }
@@ -134,7 +153,7 @@ export async function setReminderStatus(
   const result = await db
     .update(reminder)
     .set({ status })
-    .where(and(eq(reminder.id, id), ownership(user, reminder.userId)))
+    .where(myReminder(user, id))
     .returning({ id: reminder.id });
   return result.length > 0;
 }
