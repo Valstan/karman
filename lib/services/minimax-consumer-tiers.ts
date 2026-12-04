@@ -2,6 +2,7 @@ import { and, eq, gte } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { secretsAudit, secretsProject } from '@/lib/db/schema';
 import { moscowToday } from '@/lib/accounts/rotation';
+import { parseIssueDetail } from '@/lib/accounts/traffic';
 import {
   CONSUMER_ROLES,
   OTHER_ROLE,
@@ -20,28 +21,25 @@ import {
  *
  * ## Почему по КОМНАТЕ, а не по имени проекта
  *
- * Класс очков выбираем **мы**, по комнате-потребителю (`TIER_PREFERENCE` в
- * `lib/services/minimax.ts`): комната `brain` — панели программирования владельца —
- * получает тысячные первыми, комната `setka` — продсервер Сарафана (фильтрация постов
- * ВК) — сначала четырёхсотковые. Имя проекта для этого НЕ годится: у владельца
- * «САРАФАН» (кириллица) и у комнаты «SARAFAN» (латиница) — разница в одном символе,
- * а ловушка, а не различие (см. комментарий в `lib/db/schema.ts`).
+ * Роль — это ПОДПИСЬ комнаты в сводке («программирование» / «продсервер
+ * Сарафана»), а не выбор очков. Класс очков по комнате мы НЕ выбираем: заказ
+ * владельца 20.11 — одна карусель без разделения на 400 и 1000, а класс приходит
+ * ФАКТОМ из ответа вендора на забор (`tierOfPoints`, `lib/accounts/pool.ts`).
+ * Имя проекта для роли НЕ годится: у владельца «САРАФАН» (кириллица) и у
+ * комнаты «SARAFAN» (латиница) — разница в одном символе, а ловушка, а не
+ * различие (см. комментарий в `lib/db/schema.ts`).
  *
  * ## Откуда данные
  *
  * Аудит выдач (`secrets_audit`, действие `minimax_account_issued`): в нём есть комната
  * (`project_id` → `secrets_project.slug`) — это структурно, без разбора текста. Класс и
- * номинал очков лежат в тексте подробности — разбираем их регуляркой (так же, как в
- * `docs/notes/minimax-17.11-issue-breakdown.md`).
+ * номинал очков лежат в тексте подробности — и разбирает их КАНОН, `parseIssueDetail`
+ * (`lib/accounts/traffic.ts`). Своей копии разбора здесь больше нет: две копии одного
+ * правила разъезжаются молча (промт КАРМАНА #1234).
  *
  * Роли и формат ответа — в чистом модуле `lib/accounts/consumer-tiers.ts` (его читает
  * клиентский компонент страницы — там не должно быть Node-модулей).
  */
-
-/** Класс аккаунта в тексте аудита («класс points_1000»). */
-const CLASS_RE = /класс (points_[0-9]+)/;
-/** Номинал очков в тексте аудита («очки 1000»). */
-const POINTS_RE = /очки ([0-9]+)/;
 
 /**
  * Собрать статистику тысячных по ролям за `days` суток (по умолчанию — 30).
@@ -68,12 +66,15 @@ export async function consumerTiers(
   const byRole = new Map<string, ConsumerTierRole>();
 
   for (const row of rows) {
-    const detail = row.detail ?? '';
     const room = row.room ?? '(без комнаты)';
     const role = CONSUMER_ROLES[room] ?? OTHER_ROLE;
     const usedOn = moscowToday(new Date(row.at));
-    const tier = CLASS_RE.exec(detail)?.[1];
-    const points = Number(POINTS_RE.exec(detail)?.[1] ?? 0);
+    // Разбор строки аудита — КАНОН (`parseIssueDetail`), а не своя копия:
+    // копия разъезжалась молча (промт КАРМАНА #1234).
+    const issue = parseIssueDetail(row.detail);
+    const tier = issue.tier;
+    // «Не знаем» — ноль очков: в сводке сумма, а не показание. Как было.
+    const points = issue.points ?? 0;
 
     const dayKey = `${usedOn}|${role}`;
     const day = byDay.get(dayKey) ?? {
