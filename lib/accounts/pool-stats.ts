@@ -31,7 +31,7 @@
  *    нет: по заказу владельца очки не копятся на неделю.
  */
 
-import { formatNumber } from '@/lib/format';
+import { formatNumber, plural } from '@/lib/format';
 import type { OperationalBonusStats } from './accounting';
 
 /**
@@ -67,20 +67,14 @@ export type PoolLine = {
 };
 
 /**
- * Русское окончание по числу: 1 клетка / 2 клетки / 5 клеток.
+ * «5 клеток» — число с правильным окончанием.
  *
- * Без этого в блоке появляется «1 клеток» — а владелец читает каждую строку
- * внимательно.
+ * Окончание — по общему правилу проекта (`plural` в `lib/format.ts`): оно было
+ * объявлено здесь своей копией, и вторая копия того же правила жила в
+ * калькуляторе досрочного погашения. Две копии разъезжаются молча — правка
+ * одной не трогает вторую. Без правила в блоке появляется «1 клеток» — а
+ * владелец читает каждую строку внимательно.
  */
-export function plural(count: number, one: string, few: string, many: string): string {
-  const mod10 = count % 10;
-  const mod100 = count % 100;
-  if (mod10 === 1 && mod100 !== 11) return one;
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return few;
-  return many;
-}
-
-/** «5 клеток» — число с правильным окончанием. */
 function counted(count: number, one: string, few: string, many: string): string {
   return `${formatNumber(count)} ${plural(count, one, few, many)}`;
 }

@@ -22,9 +22,21 @@ fail() { echo "prune_own_class.test.sh: FAIL — $*" >&2; exit 1; }
 step() { echo "prune_own_class.test.sh: $*"; }
 
 [ -f "$SCRIPT" ] || fail "не найден скрипт: $SCRIPT"
+[ -f "$HERE/make_symlink.mjs" ] || fail "не найден помощник симлинка: $HERE/make_symlink.mjs"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+
+# Симлинк создаём средствами Node, а НЕ `ln -s`: в Git Bash (Windows) `ln -s`
+# делает КОПИЮ каталога, а не симлинк (если не включён Developer Mode). Тогда
+# `test -L` ложно, `readlink -f` не разворачивает цель — и скрипт не видит
+# живой релиз: гейт «живой релиз не сносится» проверял не то (падал на
+# чистом main, в CI на ubuntu-latest был зелёным). Подробности — в
+# scripts/tests/make_symlink.mjs.
+make_link() {
+  node "$HERE/make_symlink.mjs" "$1" "$2" || fail "не создался симлинк: $2 -> $1"
+  [ -L "$2" ] || fail "ссылка не симлинк: $2"
+}
 
 BASE="$WORK/karman"
 LOGS="$WORK/logs"
@@ -38,7 +50,7 @@ touch -d '2026-06-01 00:00' "$mid"
 touch -d '2026-11-01 00:00' "$new"
 
 # Живой релиз — САМЫЙ СТАРЫЙ: худший случай для правила «свежие по mtime».
-ln -s "$old" "$BASE/current"
+make_link "$old" "$BASE/current"
 
 dd if=/dev/zero of="$LOGS/health-watch.log" bs=1024 count=300 2>/dev/null
 dd if=/dev/zero of="$LOGS/vault-backup.log" bs=1024 count=10 2>/dev/null
@@ -70,7 +82,7 @@ mkdir -p "$BASE2/releases/r1" "$BASE2/releases/r2" "$BASE2/releases/r3"
 touch -d '2026-01-01 00:00' "$BASE2/releases/r1"
 touch -d '2026-05-01 00:00' "$BASE2/releases/r2"
 touch -d '2026-11-01 00:00' "$BASE2/releases/r3"
-ln -s "$BASE2/releases/r3" "$BASE2/current"
+make_link "$BASE2/releases/r3" "$BASE2/current"
 DEPLOY_BASE="$BASE2" OWN_LOG_DIR="$LOGS" KEEP_RELEASES=1 bash "$SCRIPT" --apply >/dev/null 2>&1
 [ -d "$BASE2/releases/r3" ] || fail "--apply снёс живой релиз, когда он самый свежий"
 [ -d "$BASE2/releases/r2" ] && fail "--apply оставил лишний релиз r2 (KEEP=1)"
@@ -83,7 +95,7 @@ mkdir -p "$BASE3/releases/s1" "$BASE3/releases/s2" "$BASE3/releases/s3"
 touch -d '2026-01-01 00:00' "$BASE3/releases/s1"
 touch -d '2026-05-01 00:00' "$BASE3/releases/s2"
 touch -d '2026-11-01 00:00' "$BASE3/releases/s3"
-ln -s "$BASE3/releases/s1" "$BASE3/current"   # живой — самый старый
+make_link "$BASE3/releases/s1" "$BASE3/current"   # живой — самый старый
 DEPLOY_BASE="$BASE3" OWN_LOG_DIR="$LOGS" KEEP_RELEASES=1 bash "$SCRIPT" --apply >/dev/null 2>&1
 [ -d "$BASE3/releases/s1" ] || fail "--apply снёс живой релиз, когда он самый старый (G589)"
 step "живой самый старый — выжил (G589: живой не сносится никогда)"

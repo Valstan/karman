@@ -264,15 +264,29 @@ export function sortDailyUsage(
   });
 }
 
-/** Календарный сдвиг московской даты на целые сутки. */
-export function shiftDate(usedOn: string, days: number): string {
-  const parts = usedOn.split('-');
+/**
+ * Разбор московской даты `YYYY-MM-DD` на части — ОДНО место в модуле.
+ *
+ * Правило было написано дважды, рядом: `shiftDate` и `dayNumber` делили строку
+ * по `-` и проверяли результат одинаково — двумя копиями одного и того же
+ * разбора. Копии разъезжаются молча: правка одной (например, «дата без
+ * времени» против «дата с временем») не трогает вторую, и один счётчик
+ * принимает строку, а другой — нет.
+ */
+function parseYmd(date: string): { year: number; month: number; day: number } {
+  const parts = date.split('-');
   const year = Number(parts[0]);
   const month = Number(parts[1]);
   const day = Number(parts[2]);
   if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
-    throw new Error(`Некорректная московская дата: ${usedOn}`);
+    throw new Error(`Некорректная московская дата: ${date}`);
   }
+  return { year, month, day };
+}
+
+/** Календарный сдвиг московской даты на целые сутки. */
+export function shiftDate(usedOn: string, days: number): string {
+  const { year, month, day } = parseYmd(usedOn);
   const shifted = new Date(Date.UTC(year, month - 1, day) + days * 86_400_000);
   const yyyy = String(shifted.getUTCFullYear());
   const mm = String(shifted.getUTCMonth() + 1).padStart(2, '0');
@@ -288,13 +302,7 @@ export function shiftDate(usedOn: string, days: number): string {
  * одного и того же счёта разъезжались молча; теперь обе считают отсюда.
  */
 export function dayNumber(date: string): number {
-  const parts = date.split('-');
-  const year = Number(parts[0]);
-  const month = Number(parts[1]);
-  const day = Number(parts[2]);
-  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) {
-    throw new Error(`Некорректная московская дата: ${date}`);
-  }
+  const { year, month, day } = parseYmd(date);
   return Date.UTC(year, month - 1, day) / 86_400_000;
 }
 

@@ -37,24 +37,59 @@ export async function saveDocumentFile(
   return relPath;
 }
 
-/** Тихо удаляет файл по относительному пути (если он есть). */
+/**
+ * Удаляет файл по относительному пути. Отсутствие файла — не ошибка; ошибка
+ * удаления — ошибка, и она НЕ молчит.
+ *
+ * ## Что было сломано
+ *
+ * `rm(path, { force: true })` НЕ бросает исключение, если файла нет, — ровно
+ * для этого `force` и нужен. Значит `catch` ниже ловил не «файла может не
+ * быть», а настоящую неудачу удаления: нет прав, файл занят, каталог не тот.
+ * Она проглатывалась молча, и исход был ровно тот, от которого модуль и
+ * защищает: строка документа удалена из БД, а файл остался на диске навсегда —
+ * сирота, на которую никто не ссылается, и убрать её потом нечем (ровно это
+ * описано в `app/api/documents/[id]/files/route.ts` про откат загрузки).
+ *
+ * ## Почему не бросаем наружу
+ *
+ * Запись в БД к этому моменту уже сделана, и отменять её из-за ошибки
+ * удаления нельзя: файл всё равно осиротел бы. Поэтому операция остаётся
+ * «best-effort» (поведение прежнее) — но неудача теперь ВИДНА в журнале.
+ *
+ * В журнал идёт ОТНОСИТЕЛЬНЫЙ путь: абсолютный содержит прод-координаты
+ * (D-038), а `message` ошибки Node — тоже (в нём печатается абсолютный путь),
+ * поэтому пишется только код ошибки.
+ */
 export async function deleteFileByRelPath(relPath: string | null | undefined): Promise<void> {
   if (!relPath) return;
   try {
     await rm(absolutePathFor(relPath), { force: true });
-  } catch {
-    // файла может не быть — это не ошибка
+  } catch (error) {
+    console.warn(`[media] файл не удалён: ${relPath} (${errorCode(error)})`);
   }
 }
 
-/** Удаляет весь каталог документа (при удалении самого документа). */
+/**
+ * Удаляет весь каталог документа (при удалении самого документа).
+ *
+ * Как и `deleteFileByRelPath`: отсутствие каталога — не ошибка (`force`), а
+ * настоящая неудача удаления — не молчит.
+ */
 export async function deleteDocumentDir(userId: number, docId: number): Promise<void> {
+  const relPath = path.posix.join('documents', String(userId), String(docId));
   try {
-    const abs = absolutePathFor(path.posix.join('documents', String(userId), String(docId)));
+    const abs = absolutePathFor(relPath);
     await rm(abs, { recursive: true, force: true });
-  } catch {
-    // каталога может не быть
+  } catch (error) {
+    console.warn(`[media] каталог документа не удалён: ${relPath} (${errorCode(error)})`);
   }
+}
+
+/** Код ошибки Node (`EPERM`, `EACCES`, …) — без сообщения, там абсолютный путь. */
+function errorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : 'ошибка';
 }
 
 /** Проверяет существование файла (для отдачи 404 без чтения). */

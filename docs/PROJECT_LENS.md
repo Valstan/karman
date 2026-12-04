@@ -196,10 +196,11 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 одно правило**: одна реализация для строки и для числа, округление до копейки, мусор —
 не `NaN`), `lib/dates.ts`, `lib/csv.ts` (сборка CSV; **разбор даты — не здесь**, а у
 канона `formatIsoDate` в `lib/format.ts`), `lib/csv-parse.ts`, `lib/format.ts`
-(**разбор даты — одно правило**: `formatIsoDate`, строгий `^ГГГГ-ММ-ДД$`), `lib/constants.ts`,
-`lib/utils.ts`, `lib/moscow.ts` (московское время — единственный календарь проекта **и
-единственная печать московского времени**: `formatMoscowInstant` «ДД.ММ.ГГГГ ЧЧ:ММ» и
-`formatMoscowShortInstant` «ДД.ММ ЧЧ:ММ»).
+(**разбор даты — одно правило**: `formatIsoDate`, строгий `^ГГГГ-ММ-ДД$`; **русское
+окончание по числу — одно правило**: `plural`, «1 клетка / 2 клетки / 5 клеток»),
+`lib/constants.ts`, `lib/utils.ts`, `lib/moscow.ts` (московское время — единственный
+календарь проекта **и единственная печать московского времени**: `formatMoscowInstant`
+«ДД.ММ.ГГГГ ЧЧ:ММ» и `formatMoscowShortInstant` «ДД.ММ ЧЧ:ММ»).
 
 Интерфейс:
 
@@ -214,7 +215,9 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 
 - `scripts/` — деплой (`scripts/deploy_remote.sh`), бэкапы, миграционный гард
   (`scripts/migration_guard.mjs`), сторож здоровья, sync-гейт git, dead-code гигиена,
-  склейка пар промтов, рендер юнитов.
+  склейка пар промтов, рендер юнитов. В `scripts/tests/` — харнессы гейтов; симлинк для
+  них создаёт `scripts/tests/make_symlink.mjs` (на виндовой машине `ln -s` делает КОПИЮ,
+  а не симлинк, и гейт проверял не то).
 - `.claude/commands/start.md`, `.claude/commands/close_session.md` — исполняемые памятки:
   открыть сессию и закрыть её.
 
