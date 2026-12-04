@@ -239,6 +239,30 @@ function declarationsOf(sources: { file: string; source: string }[], name: strin
   return found;
 }
 
+/**
+ * Где объявлен ТИП: объявление типа или интерфейса.
+ *
+ * Отдельный приём от `declarationsOf`: форма факта (какие поля у «состояния
+ * суток» или у «сводки по бонусам») — это тоже правило, и копия такой формы
+ * разъезжается так же молча, как копия функции. Пере-экспорт
+ * (`export type { X } from …`) объявлением НЕ считается: он не описывает
+ * форму, а ссылается на чужую.
+ */
+function typeDeclarationsOf(sources: { file: string; source: string }[], name: string): string[] {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Объявление — это `type X =` / `type X extends` / `interface X {`.
+  // Импорт (`import { type X }`) объявлением НЕ считается: там после имени
+  // идёт запятая или закрывающая скобка, а не знак «=».
+  const typeRe = new RegExp(`(?:export\\s+)?type\\s+${escaped}\\s*(?:=|<|extends\\b)`, 'g');
+  const ifaceRe = new RegExp(`(?:export\\s+)?interface\\s+${escaped}\\s*(?:extends\\b|\\{)`, 'g');
+  const found: string[] = [];
+  for (const mod of sources) {
+    const source = withoutComments(mod.source);
+    if (typeRe.test(source) || ifaceRe.test(source)) found.push(mod.file);
+  }
+  return found;
+}
+
 describe('правило живёт в одном месте', () => {
   const sources = libSources();
 
@@ -558,5 +582,85 @@ describe('правила даты живут в одном месте', () => {
     expect(body, 'в lib/csv.ts снова появилась своя копия разбора даты').not.toContain(
       ".split('-')",
     );
+  });
+});
+
+/**
+ * ФОРМА факта описана в проекте один раз (промт КАРМАНА #1153).
+ *
+ * ## Что было сломано
+ *
+ * Два факта о «Минимаксе» были описаны в проекте дважды — и обе копии
+ * разъезжались **молча**, потому что у копии был СВОЙ тип:
+ *
+ * - **состояние суток аккаунта**: `PanelState` (`lib/accounts/panel-state.ts`)
+ *   и `DailyState` (`lib/services/minimax-daily.ts`) — те же восемь полей,
+ *   те же имена, те же комментарии. Плюс перенос `toDailyState()` — «поле в
+ *   поле», причём параметр был написан руками, а не `PanelState`, поэтому
+ *   TypeScript лишние поля не проверял: добавленное в канон поле просто
+ *   **терялось** по дороге, без ошибки компиляции;
+ * - **сводка по бонусам**: `OperationalBonusStats` (форма) и `BonusStatsView`
+ *   (`lib/accounts/pool-stats.ts`) — та же сводка, переписанная руками на 26
+ *   полей, плюс третья копия — перенос «поле в поле» на странице раздела
+ *   (`app/(app)/minimax/page.tsx`). Новое поле сводки в `BonusStatsView` не
+ *   попадало, и панель показывала бы неполные данные — снова молча.
+ *
+ * ## Почему это структурный гейт
+ *
+ * Поведением дубли не поймать: пока обе копии дают один результат, код
+ * «правильный». Ловится только сравнением исходников — тем же приёмом, что и
+ * остальные правила этого файла.
+ *
+ * Гейт смотрит и на КОПИЮ (`DailyState` не должен вернуться), и на СПОСОБ
+ * описания (`BonusStatsView` обязан быть ВЫВЕДЕН из канона, а не переписан
+ * руками), и на перенос формы «поле в поле» (страница раздела отдаёт сводку
+ * целиком).
+ */
+describe('форма факта описана в проекте один раз', () => {
+  const sources = projectSources();
+
+  it('состояние суток аккаунта объявлено ровно в одном модуле', () => {
+    expect(
+      typeDeclarationsOf(sources, 'PanelState'),
+      'PanelState: форма состояния суток объявлена в нескольких местах — правило ' +
+        'разъезжается молча. Канон — lib/accounts/panel-state.ts',
+    ).toEqual(['lib/accounts/panel-state.ts']);
+  });
+
+  it('вторая копия формы состояния суток не вернулась', () => {
+    expect(
+      typeDeclarationsOf(sources, 'DailyState'),
+      'DailyState: снова появилась вторая форма состояния суток. Форма одна — ' +
+        'PanelState (lib/accounts/panel-state.ts)',
+    ).toEqual([]);
+  });
+
+  it('форма сводки по бонусам объявлена ровно в одном модуле', () => {
+    expect(
+      typeDeclarationsOf(sources, 'OperationalBonusStats'),
+      'OperationalBonusStats: форма сводки по бонусам объявлена в нескольких ' +
+        'местах. Канон — lib/accounts/accounting.ts',
+    ).toEqual(['lib/accounts/accounting.ts']);
+  });
+
+  it('вид сводки выведен из канона, а не переписан руками', () => {
+    const mod = sources.find((m) => m.file === 'lib/accounts/pool-stats.ts');
+    expect(mod, 'lib/accounts/pool-stats.ts не найден').toBeDefined();
+    const body = withoutComments(mod!.source);
+    expect(
+      body,
+      'BonusStatsView обязан быть выведен из канона (Omit<OperationalBonusStats, …>), ' +
+        'а не переписан руками: переписанная форма разъезжается с каноном молча',
+    ).toContain('Omit<');
+  });
+
+  it('страница раздела не переписывает сводку по полям', () => {
+    const page = sources.find((m) => m.file === 'app/(app)/minimax/page.tsx');
+    expect(page, 'app/(app)/minimax/page.tsx не найден').toBeDefined();
+    expect(
+      withoutComments(page!.source),
+      'страница раздела переписывает сводку по полям — это третья копия формы. ' +
+        'Сводка отдаётся целиком (bonusStats={bonus})',
+    ).not.toContain('bonusStats={{');
   });
 });
