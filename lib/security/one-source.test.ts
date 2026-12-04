@@ -164,6 +164,21 @@ const RULES: Rule[] = [
     what: 'разбор годовой ставки в процентах (пусто/мусор → ставка неизвестна)',
     expected: 'lib/services/schedule.ts',
   },
+  {
+    name: 'activationNumberView',
+    what: 'номер клетки активации, который показывают владельцу',
+    expected: 'lib/accounts/activation-number.ts',
+  },
+  {
+    name: 'activationIndexDiffers',
+    what: 'пора ли показывать кнопку «Записать N-й номер»',
+    expected: 'lib/accounts/activation-number.ts',
+  },
+  {
+    name: 'activationNumberNote',
+    what: 'фраза о номере клетки за сегодняшний чек-ин',
+    expected: 'lib/accounts/activation-number.ts',
+  },
 ];
 
 /**
@@ -644,6 +659,69 @@ describe('владение строкой живёт в предикате за�
         flat(mod!.source),
         `${file} не берёт канон владения в записи (${rule})`,
       ).toContain(rule);
+    }
+  });
+});
+
+/**
+ * Правило «какой номер клетки активации показать» — одно место
+ * (промт КАРМАНА #1270).
+ *
+ * ## Что было дублем
+ *
+ * Правило было написано в двух компонентах пятью строками, совпадавшими байт в
+ * байт (`components/app/minimax-activate-dialog.tsx` ↔
+ * `components/app/minimax-window.tsx`), и в обеих копиях стояло неверное условие
+ * показа кнопки «Записать N-й номер»: `??` съедал случай «чек-ин есть, номера в
+ * нём нет», и кнопка не появлялась никогда.
+ *
+ * ## Почему это структурный гейт
+ *
+ * Поведением дубли не поймать: пока обе копии дают один результат, код
+ * «правильный». Ловится только сравнением исходников — тем же приёмом, что и
+ * остальные правила этого файла. Гейт смотрит на ТЕКСТ старого написания: копия
+ * может выглядеть иначе (другое имя, другой порядок), и проверка «символ
+ * объявлен один раз» её тогда не увидит.
+ *
+ * ## Что ВНЕ области
+ *
+ * Серверные правила «какой номер ждём в выдаче» (`quota.nextIndex` в
+ * `lib/accounts/pool.ts`, `lib/services/accounts.ts`, `lib/services/minimax.ts`) —
+ * это ДРУГОЕ правило (что записать в журнал на сервере), и оно живёт своим
+ * местом. Запрещено только написание UI-правила в компонентах.
+ */
+describe('правило «какой номер клетки активации показать» написано в проекте один раз', () => {
+  const sources = projectSources();
+
+  it('старое написание правила (своя копия в компонентах) больше не встречается', () => {
+    const OLD_FORM = [
+      'account.week.nextIndex ?? WEEKLY_ACTIVATION_LIMIT',
+      'account.weekTodayIndex ??',
+      'index !== (account.weekTodayIndex ?? index)',
+    ];
+    const hits: string[] = [];
+    for (const mod of sources) {
+      const body = withoutComments(mod.source);
+      for (const text of OLD_FORM) {
+        if (body.includes(text)) hits.push(`${mod.file} — ${text}`);
+      }
+    }
+    expect(
+      hits,
+      'правило «какой номер клетки показать» написано ещё где-то своей копией — ' +
+        'оно живёт в lib/accounts/activation-number.ts, и копия разъезжается молча',
+    ).toEqual([]);
+  });
+
+  it('оба экрана берут канон, а не свою копию', () => {
+    for (const file of ['components/app/minimax-window.tsx', 'components/app/minimax-activate-dialog.tsx']) {
+      const mod = sources.find((m) => m.file === file);
+      expect(mod, `${file} не найден`).toBeDefined();
+      expect(
+        withoutComments(mod!.source),
+        `${file} не берёт канон правила (activationNumberView из ` +
+          'lib/accounts/activation-number.ts)',
+      ).toContain('activationNumberView(');
     }
   });
 });
