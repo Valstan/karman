@@ -10,6 +10,14 @@
  *    insert/update (иначе NOT NULL violation — дефолта на стороне БД нет).
  *  - Денежные колонки — numeric БЕЗ mode:'number' (Drizzle возвращает строкой;
  *    сохраняем конвенцию `::text`, избегаем float-дрейфа).
+ *  - УНИКАЛЬНОСТЬ объявлена вся и здесь: на каждое уникальное ограничение,
+ *    которое держит БД, — `uniqueIndex(...)` с ТЕМ ЖЕ именем, что и в базе.
+ *    Это не украшение: на этих индексах держатся `onConflictDoUpdate` /
+ *    `onConflictDoNothing` и ловля гонок по нарушению уникальности
+ *    (`lib/db/pg-error.ts`). Код, который о них не знает, обещает БД гарантию,
+ *    которой нет: `onConflict` по такому target падает с 42P10 уже на проде.
+ *    Гейт `lib/db/schema-drift.test.ts` сверяет уникальность кода с базой в
+ *    ОБЕ стороны — и код без объявления, и объявление без индекса.
  */
 import {
   bigint,
@@ -27,7 +35,7 @@ import {
   uniqueIndex,
   varchar,
 } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import type {
   DeliveryStatus,
   ReminderActionKind,
@@ -67,29 +75,37 @@ export const schemaMigrations = pgTable('schema_migrations', {
 });
 
 // --- Пользователи (Django auth_user; id — integer identity) -----------------
-export const authUser = pgTable('auth_user', {
-  id: serial('id').primaryKey(),
-  password: varchar('password', { length: 128 }).notNull(),
-  lastLogin: timestamp('last_login', { withTimezone: true, mode: 'string' }),
-  isSuperuser: boolean('is_superuser').notNull().default(false),
-  username: varchar('username', { length: 150 }).notNull(),
-  firstName: varchar('first_name', { length: 150 }).notNull().$defaultFn(() => ''),
-  lastName: varchar('last_name', { length: 150 }).notNull().$defaultFn(() => ''),
-  email: varchar('email', { length: 254 }).notNull().$defaultFn(() => ''),
-  isStaff: boolean('is_staff').notNull().default(false),
-  isActive: boolean('is_active').notNull().default(true),
-  /**
-   * Поколение сессии (аудит #057 R2). Сессия — статeless JWT, и отозвать выданный
-   * токен было нечем: ни смена пароля, ни сброс пароля суперпользователем не трогали
-   * валидность. Значение кладётся в токен и сверяется на каждом запросе; любое изменение
-   * безопасности учётки увеличивает счётчик и убивает все ранее выданные сессии.
-   * Миграция 0019.
-   */
-  sessionEpoch: integer('session_epoch').notNull().default(0),
-  dateJoined: timestamp('date_joined', { withTimezone: true, mode: 'string' })
-    .notNull()
-    .$defaultFn(isoNow),
-});
+export const authUser = pgTable(
+  'auth_user',
+  {
+    id: serial('id').primaryKey(),
+    password: varchar('password', { length: 128 }).notNull(),
+    lastLogin: timestamp('last_login', { withTimezone: true, mode: 'string' }),
+    isSuperuser: boolean('is_superuser').notNull().default(false),
+    username: varchar('username', { length: 150 }).notNull(),
+    firstName: varchar('first_name', { length: 150 }).notNull().$defaultFn(() => ''),
+    lastName: varchar('last_name', { length: 150 }).notNull().$defaultFn(() => ''),
+    email: varchar('email', { length: 254 }).notNull().$defaultFn(() => ''),
+    isStaff: boolean('is_staff').notNull().default(false),
+    isActive: boolean('is_active').notNull().default(true),
+    /**
+     * Поколение сессии (аудит #057 R2). Сессия — статeless JWT, и отозвать выданный
+     * токен было нечем: ни смена пароля, ни сброс пароля суперпользователем не трогали
+     * валидность. Значение кладётся в токен и сверяется на каждом запросе; любое изменение
+     * безопасности учётки увеличивает счётчик и убивает все ранее выданные сессии.
+     * Миграция 0019.
+     */
+    sessionEpoch: integer('session_epoch').notNull().default(0),
+    dateJoined: timestamp('date_joined', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .$defaultFn(isoNow),
+  },
+  (table) => [
+    // Логин уникален (таблица Django, `username VARCHAR(150) NOT NULL UNIQUE`).
+    // «Логин занят» — это отказ по уникальности, а не предварительная проверка.
+    uniqueIndex('auth_user_username_key').on(table.username),
+  ],
+);
 
 // --- Банки / МФО (общий справочник, без user_id) ---------------------------
 export const creditsBank = pgTable('credits_bank', {
@@ -254,43 +270,69 @@ export type DocumentCategoryRow = typeof documentsDocumentcategory.$inferSelect;
 const tstz = (name: string) => timestamp(name, { withTimezone: true, mode: 'string' });
 
 /** Привязка Telegram-чата к пользователю (1:1). */
-export const telegramLink = pgTable('telegram_link', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  userId: integer('user_id')
-    .notNull()
-    .references(() => authUser.id),
-  chatId: bigint('chat_id', { mode: 'number' }),
-  linkCode: varchar('link_code', { length: 64 }),
-  linkCodeExpiresAt: tstz('link_code_expires_at'),
-  tgUsername: varchar('tg_username', { length: 64 }),
-  isActive: boolean('is_active').notNull().default(true),
-  markPaidEnabled: boolean('mark_paid_enabled').notNull().default(false),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
-});
+export const telegramLink = pgTable(
+  'telegram_link',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id),
+    chatId: bigint('chat_id', { mode: 'number' }),
+    linkCode: varchar('link_code', { length: 64 }),
+    linkCodeExpiresAt: tstz('link_code_expires_at'),
+    tgUsername: varchar('tg_username', { length: 64 }),
+    isActive: boolean('is_active').notNull().default(true),
+    markPaidEnabled: boolean('mark_paid_enabled').notNull().default(false),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
+  },
+  (table) => [
+    // Чат привязан к пользователю 1:1 — второй привязки быть не может.
+    uniqueIndex('telegram_link_user_id_key').on(table.userId),
+    // Чат один (Telegram-аккаунт не привязывают дважды); NULL-ы не мешают.
+    uniqueIndex('telegram_link_chat_id_uq')
+      .on(table.chatId)
+      .where(sql`${table.chatId} IS NOT NULL`),
+    // Код привязки один (по нему и приходят в чат); NULL-ы не мешают.
+    uniqueIndex('telegram_link_link_code_uq')
+      .on(table.linkCode)
+      .where(sql`${table.linkCode} IS NOT NULL`),
+  ],
+);
 
 /** Определение напоминания. */
-export const reminder = pgTable('reminder', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  userId: integer('user_id')
-    .notNull()
-    .references(() => authUser.id),
-  title: varchar('title', { length: 200 }).notNull(),
-  bodyTemplate: text('body_template').notNull().default(''),
-  sourceType: varchar('source_type', { length: 20 })
-    .$type<ReminderSourceType>()
-    .notNull()
-    .default('freeform'),
-  sourceId: bigint('source_id', { mode: 'number' }),
-  ruleId: varchar('rule_id', { length: 40 }),
-  priority: varchar('priority', { length: 10 }).$type<ReminderPriority>().notNull().default('normal'),
-  silent: boolean('silent').notNull().default(false),
-  status: varchar('status', { length: 12 }).$type<ReminderStatus>().notNull().default('active'),
-  timezone: varchar('timezone', { length: 40 }).notNull().default('Europe/Moscow'),
-  attachmentRef: varchar('attachment_ref', { length: 120 }),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
-});
+export const reminder = pgTable(
+  'reminder',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id),
+    title: varchar('title', { length: 200 }).notNull(),
+    bodyTemplate: text('body_template').notNull().default(''),
+    sourceType: varchar('source_type', { length: 20 })
+      .$type<ReminderSourceType>()
+      .notNull()
+      .default('freeform'),
+    sourceId: bigint('source_id', { mode: 'number' }),
+    ruleId: varchar('rule_id', { length: 40 }),
+    priority: varchar('priority', { length: 10 }).$type<ReminderPriority>().notNull().default('normal'),
+    silent: boolean('silent').notNull().default(false),
+    status: varchar('status', { length: 12 }).$type<ReminderStatus>().notNull().default('active'),
+    timezone: varchar('timezone', { length: 40 }).notNull().default('Europe/Moscow'),
+    attachmentRef: varchar('attachment_ref', { length: 120 }),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
+  },
+  (table) => [
+    // Ключ идемпотентного апсерта доменных авто-напоминаний: одно напоминание на
+    // (пользователь, источник, правило). Напоминания, введённые руками, под ключ
+    // не попадают — у них source_type = 'freeform'.
+    uniqueIndex('reminder_source_uq')
+      .on(table.userId, table.sourceType, table.sourceId, table.ruleId)
+      .where(sql`${table.sourceType} <> 'freeform'`),
+  ],
+);
 
 /** Расписание (1:1 с reminder); next_fire_at — нормализованный UTC-инстант. */
 export const reminderSchedule = pgTable('reminder_schedule', {
@@ -308,39 +350,55 @@ export const reminderSchedule = pgTable('reminder_schedule', {
 });
 
 /** Журнал срабатываний/отправок; UNIQUE (reminder_id, fire_slot) защищает от двойной отправки. */
-export const reminderDelivery = pgTable('reminder_delivery', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  reminderId: bigint('reminder_id', { mode: 'number' })
-    .notNull()
-    .references(() => reminder.id, { onDelete: 'cascade' }),
-  scheduleId: bigint('schedule_id', { mode: 'number' }).references(() => reminderSchedule.id, {
-    onDelete: 'set null',
-  }),
-  fireSlot: tstz('fire_slot').notNull(),
-  status: varchar('status', { length: 12 }).$type<DeliveryStatus>().notNull().default('pending'),
-  tgChatId: bigint('tg_chat_id', { mode: 'number' }),
-  tgMessageId: bigint('tg_message_id', { mode: 'number' }),
-  attempts: integer('attempts').notNull().default(0),
-  lastError: text('last_error'),
-  sentAt: tstz('sent_at'),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-});
+export const reminderDelivery = pgTable(
+  'reminder_delivery',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    reminderId: bigint('reminder_id', { mode: 'number' })
+      .notNull()
+      .references(() => reminder.id, { onDelete: 'cascade' }),
+    scheduleId: bigint('schedule_id', { mode: 'number' }).references(() => reminderSchedule.id, {
+      onDelete: 'set null',
+    }),
+    fireSlot: tstz('fire_slot').notNull(),
+    status: varchar('status', { length: 12 }).$type<DeliveryStatus>().notNull().default('pending'),
+    tgChatId: bigint('tg_chat_id', { mode: 'number' }),
+    tgMessageId: bigint('tg_message_id', { mode: 'number' }),
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    sentAt: tstz('sent_at'),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+  },
+  (table) => [
+    // Один слот — одна отправка: главная защита от двойной отправки на
+    // пересекающихся тиках диспетчера.
+    uniqueIndex('reminder_delivery_slot_uq').on(table.reminderId, table.fireSlot),
+  ],
+);
 
 /** Входящие нажатия кнопок; UNIQUE (delivery_id, action) — идемпотентность. */
-export const reminderAction = pgTable('reminder_action', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  deliveryId: bigint('delivery_id', { mode: 'number' }).references(() => reminderDelivery.id, {
-    onDelete: 'cascade',
-  }),
-  reminderId: bigint('reminder_id', { mode: 'number' })
-    .notNull()
-    .references(() => reminder.id, { onDelete: 'cascade' }),
-  userId: integer('user_id').notNull(),
-  action: varchar('action', { length: 20 }).$type<ReminderActionKind>().notNull(),
-  payload: jsonb('payload'),
-  tgCallbackId: varchar('tg_callback_id', { length: 64 }),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-});
+export const reminderAction = pgTable(
+  'reminder_action',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    deliveryId: bigint('delivery_id', { mode: 'number' }).references(() => reminderDelivery.id, {
+      onDelete: 'cascade',
+    }),
+    reminderId: bigint('reminder_id', { mode: 'number' })
+      .notNull()
+      .references(() => reminder.id, { onDelete: 'cascade' }),
+    userId: integer('user_id').notNull(),
+    action: varchar('action', { length: 20 }).$type<ReminderActionKind>().notNull(),
+    payload: jsonb('payload'),
+    tgCallbackId: varchar('tg_callback_id', { length: 64 }),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+  },
+  (table) => [
+    // Идемпотентность write-back: повторная доставка callback'а от Telegram'ом
+    // поглощается этим индексом, а не «проверкой перед записью».
+    uniqueIndex('reminder_action_dedup_uq').on(table.deliveryId, table.action),
+  ],
+);
 
 // --- Второй фактор входа (TOTP, vault Ф2) ------------------------------------
 // Секрет TOTP зашифрован мастер-ключом менеджера секретов (AAD от user_id),
@@ -391,16 +449,23 @@ export const authAudit = pgTable('auth_audit', {
 // проектов хранятся ТОЛЬКО хэшем. См. docs/secrets-manager.md, lib/secrets/.
 
 /** Проект — логическая группа секретов одного владельца. */
-export const secretsProject = pgTable('secrets_project', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  userId: integer('user_id')
-    .notNull()
-    .references(() => authUser.id),
-  name: varchar('name', { length: 200 }).notNull(),
-  slug: varchar('slug', { length: 100 }).notNull(),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
-});
+export const secretsProject = pgTable(
+  'secrets_project',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id),
+    name: varchar('name', { length: 200 }).notNull(),
+    slug: varchar('slug', { length: 100 }).notNull(),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
+  },
+  (table) => [
+    // slug уникален в пределах владельца (человекочитаемый идентификатор комнаты).
+    uniqueIndex('secrets_project_user_slug_uq').on(table.userId, table.slug),
+  ],
+);
 
 // --- Паспортный вход (ADR-0012 мозга, волна 2) -------------------------------
 // Личность берётся из криптографического claim'а удостоверения CI, а не из факта
@@ -408,182 +473,255 @@ export const secretsProject = pgTable('secrets_project', {
 // passport_identity. См. docs/passport-server.md.
 
 /** Доверенный issuer удостоверений (GitHub OIDC — первый акцептор, не архитектура). */
-export const passportIssuer = pgTable('passport_issuer', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  issuer: varchar('issuer', { length: 300 }).notNull(),
-  jwksUri: varchar('jwks_uri', { length: 500 }).notNull(),
-  audience: varchar('audience', { length: 200 }).notNull(),
-  /** Регэксп по claim `sub`: пин субъекта на основную ветку (ветки/PR/форки не минтят личность). */
-  subjectPattern: varchar('subject_pattern', { length: 300 }).notNull(),
-  /** Claim с неизменяемым числовым идентификатором личности (у GitHub — repository_id). */
-  identityClaim: varchar('identity_claim', { length: 60 }).notNull(),
-  enabled: boolean('enabled').notNull().default(true),
-  note: text('note'),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-});
+export const passportIssuer = pgTable(
+  'passport_issuer',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    issuer: varchar('issuer', { length: 300 }).notNull(),
+    jwksUri: varchar('jwks_uri', { length: 500 }).notNull(),
+    audience: varchar('audience', { length: 200 }).notNull(),
+    /** Регэксп по claim `sub`: пин субъекта на основную ветку (ветки/PR/форки не минтят личность). */
+    subjectPattern: varchar('subject_pattern', { length: 300 }).notNull(),
+    /** Claim с неизменяемым числовым идентификатором личности (у GitHub — repository_id). */
+    identityClaim: varchar('identity_claim', { length: 60 }).notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    note: text('note'),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+  },
+  (table) => [
+    // Значение claim `iss` уникально: два доверенных издателя с одним адресом
+    // были бы одним и тем же издателем с двумя настройками.
+    uniqueIndex('passport_issuer_issuer_key').on(table.issuer),
+  ],
+);
 
 /** Карта личность → комната. Заводится явно владельцем; автовывод slug'а запрещён. */
-export const passportIdentity = pgTable('passport_identity', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  issuerId: bigint('issuer_id', { mode: 'number' })
-    .notNull()
-    .references(() => passportIssuer.id, { onDelete: 'cascade' }),
-  identityValue: varchar('identity_value', { length: 200 }).notNull(),
-  /** Человекочитаемая метка (`Valstan/trener`) — только для UI и аудита, не для проверки. */
-  label: varchar('label', { length: 200 }).notNull(),
-  projectId: bigint('project_id', { mode: 'number' })
-    .notNull()
-    .references(() => secretsProject.id, { onDelete: 'cascade' }),
-  canWrite: boolean('can_write').notNull().default(false),
-  note: text('note'),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  revokedAt: tstz('revoked_at'),
-});
+export const passportIdentity = pgTable(
+  'passport_identity',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    issuerId: bigint('issuer_id', { mode: 'number' })
+      .notNull()
+      .references(() => passportIssuer.id, { onDelete: 'cascade' }),
+    identityValue: varchar('identity_value', { length: 200 }).notNull(),
+    /** Человекочитаемая метка (`Valstan/trener`) — только для UI и аудита, не для проверки. */
+    label: varchar('label', { length: 200 }).notNull(),
+    projectId: bigint('project_id', { mode: 'number' })
+      .notNull()
+      .references(() => secretsProject.id, { onDelete: 'cascade' }),
+    canWrite: boolean('can_write').notNull().default(false),
+    note: text('note'),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    revokedAt: tstz('revoked_at'),
+  },
+  (table) => [
+    // Две ЖИВЫЕ личности не могут делить один identity_value у одного issuer'а.
+    // Отозванная — не мешает завести личность заново: в этом смысл частичности.
+    uniqueIndex('passport_identity_value_uq')
+      .on(table.issuerId, table.identityValue)
+      .where(sql`${table.revokedAt} IS NULL`),
+  ],
+);
 
 /** Снимок JWKS: удалённый фетч с cooldown, при недоступности issuer'а — stale-if-error. */
-export const passportJwksCache = pgTable('passport_jwks_cache', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  jwksUri: varchar('jwks_uri', { length: 500 }).notNull(),
-  jwks: jsonb('jwks').notNull(),
-  fetchedAt: tstz('fetched_at').notNull().defaultNow(),
-  lastError: text('last_error'),
-  lastErrorAt: tstz('last_error_at'),
-});
+export const passportJwksCache = pgTable(
+  'passport_jwks_cache',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    jwksUri: varchar('jwks_uri', { length: 500 }).notNull(),
+    jwks: jsonb('jwks').notNull(),
+    fetchedAt: tstz('fetched_at').notNull().defaultNow(),
+    lastError: text('last_error'),
+    lastErrorAt: tstz('last_error_at'),
+  },
+  (table) => [
+    // Снимок JWKS на адрес — один: апсерт идёт по этому индексу.
+    uniqueIndex('passport_jwks_cache_jwks_uri_key').on(table.jwksUri),
+  ],
+);
 
 /** Использованные удостоверения (anti-replay). Пишется ТОЛЬКО при успехе — иначе ретрай CI ломается. */
-export const passportAssertion = pgTable('passport_assertion', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  issuerId: bigint('issuer_id', { mode: 'number' })
-    .notNull()
-    .references(() => passportIssuer.id, { onDelete: 'cascade' }),
-  jti: varchar('jti', { length: 200 }).notNull(),
-  subject: text('subject').notNull(),
-  expiresAt: tstz('expires_at').notNull(),
-  usedAt: tstz('used_at').notNull().defaultNow(),
-});
+export const passportAssertion = pgTable(
+  'passport_assertion',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    issuerId: bigint('issuer_id', { mode: 'number' })
+      .notNull()
+      .references(() => passportIssuer.id, { onDelete: 'cascade' }),
+    jti: varchar('jti', { length: 200 }).notNull(),
+    subject: text('subject').notNull(),
+    expiresAt: tstz('expires_at').notNull(),
+    usedAt: tstz('used_at').notNull().defaultNow(),
+  },
+  (table) => [
+    // Anti-replay: одно удостоверение (issuer, jti) — одна попытка.
+    uniqueIndex('passport_assertion_jti_uq').on(table.issuerId, table.jti),
+  ],
+);
 
 /** Секрет: значение зашифровано AES-256-GCM (ciphertext/iv/auth_tag — base64). */
-export const secretsItem = pgTable('secrets_item', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  projectId: bigint('project_id', { mode: 'number' })
-    .notNull()
-    .references(() => secretsProject.id, { onDelete: 'cascade' }),
-  key: varchar('key', { length: 200 }).notNull(),
-  ciphertext: text('ciphertext').notNull(),
-  iv: varchar('iv', { length: 32 }).notNull(),
-  authTag: varchar('auth_tag', { length: 32 }).notNull(),
-  // --- Родословная производной (D-191, миграция 0031) -----------------------
-  // У обычного секрета все шесть полей NULL — он не производная. У производной
-  // заполнены origin_project_id + origin_key (где лежит оригинал), derived_by
-  // (кто вывел) и derived_at; orphaned_at означает, что источник УМЕР, а
-  // source_unavailable_at — что источник ЖИВ, но недоступен (отозвали последний
-  // токен комнаты). Признак «это производная» — заполненный origin_key: ссылка
-  // на комнату-источник обнуляется каскадом при её удалении, и производная с
-  // умершей комнатой-источником обязана остаться производной.
-  /** Комната-источник оригинала. null — комната-источник удалена. */
-  originProjectId: bigint('origin_project_id', { mode: 'number' }).references(() => secretsProject.id, {
-    onDelete: 'set null',
-  }),
-  /** Ключ оригинала в комнате-источнике. Заполнен ⇒ строка — производная. */
-  originKey: varchar('origin_key', { length: 200 }),
-  /** Комната, которая завела копию (по построению совпадает с project_id). */
-  derivedBy: bigint('derived_by', { mode: 'number' }).references(() => secretsProject.id, {
-    onDelete: 'set null',
-  }),
-  /** Когда копию вывели. */
-  derivedAt: tstz('derived_at'),
-  /** Когда источник умер; не NULL — копия осиротела. */
-  orphanedAt: tstz('orphaned_at'),
-  /** Когда источник стал недоступен (отозвали последний токен комнаты). */
-  sourceUnavailableAt: tstz('source_unavailable_at'),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
-});
+export const secretsItem = pgTable(
+  'secrets_item',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    projectId: bigint('project_id', { mode: 'number' })
+      .notNull()
+      .references(() => secretsProject.id, { onDelete: 'cascade' }),
+    key: varchar('key', { length: 200 }).notNull(),
+    ciphertext: text('ciphertext').notNull(),
+    iv: varchar('iv', { length: 32 }).notNull(),
+    authTag: varchar('auth_tag', { length: 32 }).notNull(),
+    // --- Родословная производной (D-191, миграция 0031) -----------------------
+    // У обычного секрета все шесть полей NULL — он не производная. У производной
+    // заполнены origin_project_id + origin_key (где лежит оригинал), derived_by
+    // (кто вывел) и derived_at; orphaned_at означает, что источник УМЕР, а
+    // source_unavailable_at — что источник ЖИВ, но недоступен (отозвали последний
+    // токен комнаты). Признак «это производная» — заполненный origin_key: ссылка
+    // на комнату-источник обнуляется каскадом при её удалении, и производная с
+    // умершей комнатой-источником обязана остаться производной.
+    /** Комната-источник оригинала. null — комната-источник удалена. */
+    originProjectId: bigint('origin_project_id', { mode: 'number' }).references(() => secretsProject.id, {
+      onDelete: 'set null',
+    }),
+    /** Ключ оригинала в комнате-источнике. Заполнен ⇒ строка — производная. */
+    originKey: varchar('origin_key', { length: 200 }),
+    /** Комната, которая завела копию (по построению совпадает с project_id). */
+    derivedBy: bigint('derived_by', { mode: 'number' }).references(() => secretsProject.id, {
+      onDelete: 'set null',
+    }),
+    /** Когда копию вывели. */
+    derivedAt: tstz('derived_at'),
+    /** Когда источник умер; не NULL — копия осиротела. */
+    orphanedAt: tstz('orphaned_at'),
+    /** Когда источник стал недоступен (отозвали последний токен комнаты). */
+    sourceUnavailableAt: tstz('source_unavailable_at'),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
+  },
+  (table) => [
+    // Ключ уникален в комнате: запись идёт апсертом по этому индексу.
+    uniqueIndex('secrets_item_project_key_uq').on(table.projectId, table.key),
+  ],
+);
 
 /** Токен доступа проекта (машинный). Хранится ТОЛЬКО SHA-256-хэш. */
-export const secretsToken = pgTable('secrets_token', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  projectId: bigint('project_id', { mode: 'number' })
-    .notNull()
-    .references(() => secretsProject.id, { onDelete: 'cascade' }),
-  name: varchar('name', { length: 200 }).notNull(),
-  tokenPrefix: varchar('token_prefix', { length: 20 }).notNull(),
-  tokenHash: varchar('token_hash', { length: 64 }).notNull(),
-  // Разрешена ли запись секретов этим токеном (POST /api/secrets). По умолчанию
-  // read-only; read-write выдаётся явно (проект сам сохраняет свои ключи).
-  canWrite: boolean('can_write').notNull().default(false),
-  lastUsedAt: tstz('last_used_at'),
-  revokedAt: tstz('revoked_at'),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  // Паспортная сессия (ADR-0012): срок жизни и личность, которой токен выдан.
-  // У токенов владельца обе колонки NULL — бессрочный, ничей.
-  expiresAt: tstz('expires_at'),
-  identityId: bigint('identity_id', { mode: 'number' }).references(() => passportIdentity.id, {
-    onDelete: 'cascade',
-  }),
-});
+export const secretsToken = pgTable(
+  'secrets_token',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    projectId: bigint('project_id', { mode: 'number' })
+      .notNull()
+      .references(() => secretsProject.id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 200 }).notNull(),
+    tokenPrefix: varchar('token_prefix', { length: 20 }).notNull(),
+    tokenHash: varchar('token_hash', { length: 64 }).notNull(),
+    // Разрешена ли запись секретов этим токеном (POST /api/secrets). По умолчанию
+    // read-only; read-write выдаётся явно (проект сам сохраняет свои ключи).
+    canWrite: boolean('can_write').notNull().default(false),
+    lastUsedAt: tstz('last_used_at'),
+    revokedAt: tstz('revoked_at'),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    // Паспортная сессия (ADR-0012): срок жизни и личность, которой токен выдан.
+    // У токенов владельца обе колонки NULL — бессрочный, ничей.
+    expiresAt: tstz('expires_at'),
+    identityId: bigint('identity_id', { mode: 'number' }).references(() => passportIdentity.id, {
+      onDelete: 'cascade',
+    }),
+  },
+  (table) => [
+    // Поиск по хэшу при проверке токена — уникальный (хэш SHA-256 полного токена).
+    uniqueIndex('secrets_token_hash_uq').on(table.tokenHash),
+  ],
+);
 
 /**
  * Карточка секрета (vault Ф1) — человекочитаемый слой поверх env-пар: наименование
  * (зашифровано, AAD привязан к id карточки), программное обозначение env_key
  * (plaintext — связка с secrets_item и уникальность в комнате; NULL у личных карточек).
  */
-export const secretsCard = pgTable('secrets_card', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  projectId: bigint('project_id', { mode: 'number' })
-    .notNull()
-    .references(() => secretsProject.id, { onDelete: 'cascade' }),
-  envKey: varchar('env_key', { length: 200 }),
-  titleCt: text('title_ct').notNull(),
-  titleIv: varchar('title_iv', { length: 32 }).notNull(),
-  titleTag: varchar('title_tag', { length: 32 }).notNull(),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
-});
+export const secretsCard = pgTable(
+  'secrets_card',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    projectId: bigint('project_id', { mode: 'number' })
+      .notNull()
+      .references(() => secretsProject.id, { onDelete: 'cascade' }),
+    envKey: varchar('env_key', { length: 200 }),
+    titleCt: text('title_ct').notNull(),
+    titleIv: varchar('title_iv', { length: 32 }).notNull(),
+    titleTag: varchar('title_tag', { length: 32 }).notNull(),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
+  },
+  (table) => [
+    // Программное обозначение (env_key) уникально в комнате. У ЛИЧНЫХ карточек
+    // env_key пуст — пустые значения не мешают друг другу (частичность).
+    uniqueIndex('secrets_card_project_env_uq')
+      .on(table.projectId, table.envKey)
+      .where(sql`${table.envKey} IS NOT NULL`),
+  ],
+);
 
 /**
  * Произвольное поле карточки. Значения ВСЕХ kind (text/secret/url — подсказка
  * отображения) шифруются AES-256-GCM; text-колонка — длинные значения целиком.
  */
-export const secretsCardField = pgTable('secrets_card_field', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  cardId: bigint('card_id', { mode: 'number' })
-    .notNull()
-    .references(() => secretsCard.id, { onDelete: 'cascade' }),
-  name: varchar('name', { length: 200 }).notNull(),
-  kind: varchar('kind', { length: 10 }).notNull().default('text'),
-  ciphertext: text('ciphertext').notNull(),
-  iv: varchar('iv', { length: 32 }).notNull(),
-  authTag: varchar('auth_tag', { length: 32 }).notNull(),
-  position: integer('position').notNull().default(0),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
-});
+export const secretsCardField = pgTable(
+  'secrets_card_field',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    cardId: bigint('card_id', { mode: 'number' })
+      .notNull()
+      .references(() => secretsCard.id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 200 }).notNull(),
+    kind: varchar('kind', { length: 10 }).notNull().default('text'),
+    ciphertext: text('ciphertext').notNull(),
+    iv: varchar('iv', { length: 32 }).notNull(),
+    authTag: varchar('auth_tag', { length: 32 }).notNull(),
+    position: integer('position').notNull().default(0),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
+  },
+  (table) => [
+    // Имя поля уникально в карточке: запись поля идёт апсертом по этому индексу.
+    uniqueIndex('secrets_card_field_card_name_uq').on(table.cardId, table.name),
+  ],
+);
 
 /**
  * Выдача доступа к ключу между комнатами (мандат brain 2026-07-26, класс #091).
  * Значение НЕ копируется: получатель читает запись источника своим токеном под
  * именем alias_key. Источник указан по имени ключа — grant можно выдать заранее.
  */
-export const secretsGrant = pgTable('secrets_grant', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  sourceProjectId: bigint('source_project_id', { mode: 'number' })
-    .notNull()
-    .references(() => secretsProject.id, { onDelete: 'cascade' }),
-  sourceKey: varchar('source_key', { length: 200 }).notNull(),
-  targetProjectId: bigint('target_project_id', { mode: 'number' })
-    .notNull()
-    .references(() => secretsProject.id, { onDelete: 'cascade' }),
-  aliasKey: varchar('alias_key', { length: 200 }).notNull(),
-  // Кто инициатор выдачи (владелец от себя / по мандату brain) — уходит в аудит обеих сторон.
-  note: text('note'),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  // Согласие получателя (миграция 0014, двусторонний grant): NULL — предложение
-  // источника, в выдачу не входит и имя у получателя не занимает. Владелец из
-  // GUI принимает сразу; машинный путь — accept токеном получателя.
-  acceptedAt: tstz('accepted_at'),
-  revokedAt: tstz('revoked_at'),
-});
+export const secretsGrant = pgTable(
+  'secrets_grant',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    sourceProjectId: bigint('source_project_id', { mode: 'number' })
+      .notNull()
+      .references(() => secretsProject.id, { onDelete: 'cascade' }),
+    sourceKey: varchar('source_key', { length: 200 }).notNull(),
+    targetProjectId: bigint('target_project_id', { mode: 'number' })
+      .notNull()
+      .references(() => secretsProject.id, { onDelete: 'cascade' }),
+    aliasKey: varchar('alias_key', { length: 200 }).notNull(),
+    // Кто инициатор выдачи (владелец от себя / по мандату brain) — уходит в аудит обеих сторон.
+    note: text('note'),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    // Согласие получателя (миграция 0014, двусторонний grant): NULL — предложение
+    // источника, в выдачу не входит и имя у получателя не занимает. Владелец из
+    // GUI принимает сразу; машинный путь — accept токеном получателя.
+    acceptedAt: tstz('accepted_at'),
+    revokedAt: tstz('revoked_at'),
+  },
+  (table) => [
+    // Два ПРИНЯТЫХ grant'а не могут занять одно имя у получателя (иначе значение
+    // зависит от порядка выборки). Отозванные и ещё не принятые — не мешают.
+    uniqueIndex('secrets_grant_target_alias_uq')
+      .on(table.targetProjectId, table.aliasKey)
+      .where(sql`${table.revokedAt} IS NULL AND ${table.acceptedAt} IS NOT NULL`),
+  ],
+);
 
 /**
  * Политика приёма выдачи (S2 дорожной карты доступов, D-119):
@@ -595,44 +733,60 @@ export const secretsGrant = pgTable('secrets_grant', {
  * Одна живая политика на (target, source, key) — частичный
  * уникальный индекс в миграции 0023.
  */
-export const secretsGrantPolicy = pgTable('secrets_grant_policy', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  targetProjectId: bigint('target_project_id', { mode: 'number' })
-    .notNull()
-    .references(() => secretsProject.id, { onDelete: 'cascade' }),
-  sourceProjectId: bigint('source_project_id', { mode: 'number' })
-    .notNull()
-    .references(() => secretsProject.id, { onDelete: 'cascade' }),
-  sourceKey: varchar('source_key', { length: 200 }).notNull(),
-  aliasKey: varchar('alias_key', { length: 200 }).notNull(),
-  note: text('note'),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  revokedAt: tstz('revoked_at'),
-});
+export const secretsGrantPolicy = pgTable(
+  'secrets_grant_policy',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    targetProjectId: bigint('target_project_id', { mode: 'number' })
+      .notNull()
+      .references(() => secretsProject.id, { onDelete: 'cascade' }),
+    sourceProjectId: bigint('source_project_id', { mode: 'number' })
+      .notNull()
+      .references(() => secretsProject.id, { onDelete: 'cascade' }),
+    sourceKey: varchar('source_key', { length: 200 }).notNull(),
+    aliasKey: varchar('alias_key', { length: 200 }).notNull(),
+    note: text('note'),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    revokedAt: tstz('revoked_at'),
+  },
+  (table) => [
+    // Одна живая политика на тройку (комната-получатель, комната-источник, ключ).
+    uniqueIndex('secrets_grant_policy_live_uq')
+      .on(table.targetProjectId, table.sourceProjectId, table.sourceKey)
+      .where(sql`${table.revokedAt} IS NULL`),
+  ],
+);
 
 /**
  * Одноразовый bootstrap-код комнаты («времянка»): владелец выпускает, проект
  * меняет на токен своей комнаты, код гаснет. В БД — только хэш, как у токенов.
  */
-export const secretsBootstrap = pgTable('secrets_bootstrap', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  projectId: bigint('project_id', { mode: 'number' })
-    .notNull()
-    .references(() => secretsProject.id, { onDelete: 'cascade' }),
-  codeHash: varchar('code_hash', { length: 64 }).notNull(),
-  codePrefix: varchar('code_prefix', { length: 20 }).notNull(),
-  /** Право будущего токена, зафиксированное в момент выпуска (получатель его не выбирает). */
-  canWrite: boolean('can_write').notNull().default(false),
-  expiresAt: tstz('expires_at').notNull(),
-  usedAt: tstz('used_at'),
-  usedIp: varchar('used_ip', { length: 64 }),
-  issuedTokenId: bigint('issued_token_id', { mode: 'number' }).references(() => secretsToken.id, {
-    onDelete: 'set null',
-  }),
-  note: text('note'),
-  revokedAt: tstz('revoked_at'),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-});
+export const secretsBootstrap = pgTable(
+  'secrets_bootstrap',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    projectId: bigint('project_id', { mode: 'number' })
+      .notNull()
+      .references(() => secretsProject.id, { onDelete: 'cascade' }),
+    codeHash: varchar('code_hash', { length: 64 }).notNull(),
+    codePrefix: varchar('code_prefix', { length: 20 }).notNull(),
+    /** Право будущего токена, зафиксированное в момент выпуска (получатель его не выбирает). */
+    canWrite: boolean('can_write').notNull().default(false),
+    expiresAt: tstz('expires_at').notNull(),
+    usedAt: tstz('used_at'),
+    usedIp: varchar('used_ip', { length: 64 }),
+    issuedTokenId: bigint('issued_token_id', { mode: 'number' }).references(() => secretsToken.id, {
+      onDelete: 'set null',
+    }),
+    note: text('note'),
+    revokedAt: tstz('revoked_at'),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+  },
+  (table) => [
+    // Хэш bootstrap-кода уникален: один код — одна выдача токена.
+    uniqueIndex('secrets_bootstrap_hash_uq').on(table.codeHash),
+  ],
+);
 
 /** Аудит обращений к секретам (pull по токену, выдача/отказ). */
 export const secretsAudit = pgTable('secrets_audit', {
@@ -663,29 +817,45 @@ export type ReminderActionRow = typeof reminderAction.$inferSelect;
  * почте: почта у человека меняется, и связь по ней означала бы смену владельца
  * аккаунта вместе со сменой почты.
  */
-export const authOidcIdentity = pgTable('auth_oidc_identity', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  issuer: varchar('issuer', { length: 255 }).notNull(),
-  subject: varchar('subject', { length: 255 }).notNull(),
-  userId: integer('user_id')
-    .notNull()
-    .references(() => authUser.id, { onDelete: 'cascade' }),
-  email: varchar('email', { length: 254 }),
-  // Значение по умолчанию 'provisioned' — рудимент: с 2026-09-03 ЕСА новых
-  // пользователей не заводит, единственный записываемый origin — 'linked_by_email',
-  // и он всегда передаётся явно. Умолчание в БД оставлено как есть (менять его
-  // ради косметики = миграция на живой схеме), но опираться на него нельзя.
-  origin: varchar('origin', { length: 32 }).notNull().default('provisioned'),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  lastLoginAt: tstz('last_login_at'),
-  /**
-   * Отвязка — пометка, а не удаление строки (миграция 0016). Уникальность
-   * держится ЧАСТИЧНЫМИ индексами `WHERE revoked_at IS NULL`, поэтому КАЖДОЕ
-   * чтение этой таблицы, кроме журнала отвязок, обязано нести
-   * `isNull(revokedAt)` — иначе отозванная связь снова начнёт пускать.
-   */
-  revokedAt: tstz('revoked_at'),
-});
+export const authOidcIdentity = pgTable(
+  'auth_oidc_identity',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    issuer: varchar('issuer', { length: 255 }).notNull(),
+    subject: varchar('subject', { length: 255 }).notNull(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    email: varchar('email', { length: 254 }),
+    // Значение по умолчанию 'provisioned' — рудимент: с 2026-09-03 ЕСА новых
+    // пользователей не заводит, единственный записываемый origin — 'linked_by_email',
+    // и он всегда передаётся явно. Умолчание в БД оставлено как есть (менять его
+    // ради косметики = миграция на живой схеме), но опираться на него нельзя.
+    origin: varchar('origin', { length: 32 }).notNull().default('provisioned'),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    lastLoginAt: tstz('last_login_at'),
+    /**
+     * Отвязка — пометка, а не удаление строки (миграция 0016). Уникальность
+     * держится ЧАСТИЧНЫМИ индексами `WHERE revoked_at IS NULL`, поэтому КАЖДОЕ
+     * чтение этой таблицы, кроме журнала отвязок, обязано нести
+     * `isNull(revokedAt)` — иначе отозванная связь снова начнёт пускать.
+     */
+    revokedAt: tstz('revoked_at'),
+  },
+  (table) => [
+    // Одна ЖИВАЯ личность на пару (issuer, subject): отозванная не мешает завести
+    // связь заново. Гонка двух одновременных привязок ловится нарушением этого
+    // индекса, а не предварительной выборкой.
+    uniqueIndex('auth_oidc_identity_issuer_subject_live_uq')
+      .on(table.issuer, table.subject)
+      .where(sql`${table.revokedAt} IS NULL`),
+    // Одна ЖИВАЯ личность на пользователя на одного издателя: без отвязки лишние
+    // связи было бы нечем убрать, а какая из них «та» — непонятно.
+    uniqueIndex('auth_oidc_identity_issuer_user_live_uq')
+      .on(table.issuer, table.userId)
+      .where(sql`${table.revokedAt} IS NULL`),
+  ],
+);
 
 /**
  * Карточка человека — то, что «постоянно спрашивают»: ФИО, дата рождения,
@@ -699,31 +869,38 @@ export const authOidcIdentity = pgTable('auth_oidc_identity', {
  * Номера документов — строки, а не числа: СНИЛС «123-456-789 00» хранится как
  * введён. Это реквизит документа, и его форма — часть значения.
  */
-export const personProfile = pgTable('person_profile', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  userId: integer('user_id')
-    .notNull()
-    .references(() => authUser.id, { onDelete: 'cascade' }),
-  lastName: varchar('last_name', { length: 150 }).notNull().default(''),
-  firstName: varchar('first_name', { length: 150 }).notNull().default(''),
-  middleName: varchar('middle_name', { length: 150 }).notNull().default(''),
-  birthDate: date('birth_date', { mode: 'string' }),
-  birthPlace: text('birth_place').notNull().default(''),
-  // РУДИМЕНТ с миграции 0015: восемь колонок ниже (СНИЛС, ИНН, адреса, работа,
-  // контакты) перенесены в документы. Код их не читает и не пишет; `drop
-  // column` на живой схеме необратим, поэтому остаются.
-  snils: varchar('snils', { length: 20 }).notNull().default(''),
-  inn: varchar('inn', { length: 20 }).notNull().default(''),
-  registrationAddress: text('registration_address').notNull().default(''),
-  actualAddress: text('actual_address').notNull().default(''),
-  employer: text('employer').notNull().default(''),
-  jobTitle: text('job_title').notNull().default(''),
-  phone: varchar('phone', { length: 30 }).notNull().default(''),
-  email: varchar('email', { length: 254 }).notNull().default(''),
-  notes: text('notes').notNull().default(''),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  updatedAt: tstz('updated_at').notNull().defaultNow(),
-});
+export const personProfile = pgTable(
+  'person_profile',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    lastName: varchar('last_name', { length: 150 }).notNull().default(''),
+    firstName: varchar('first_name', { length: 150 }).notNull().default(''),
+    middleName: varchar('middle_name', { length: 150 }).notNull().default(''),
+    birthDate: date('birth_date', { mode: 'string' }),
+    birthPlace: text('birth_place').notNull().default(''),
+    // РУДИМЕНТ с миграции 0015: восемь колонок ниже (СНИЛС, ИНН, адреса, работа,
+    // контакты) перенесены в документы. Код их не читает и не пишет; `drop
+    // column` на живой схеме необратим, поэтому остаются.
+    snils: varchar('snils', { length: 20 }).notNull().default(''),
+    inn: varchar('inn', { length: 20 }).notNull().default(''),
+    registrationAddress: text('registration_address').notNull().default(''),
+    actualAddress: text('actual_address').notNull().default(''),
+    employer: text('employer').notNull().default(''),
+    jobTitle: text('job_title').notNull().default(''),
+    phone: varchar('phone', { length: 30 }).notNull().default(''),
+    email: varchar('email', { length: 254 }).notNull().default(''),
+    notes: text('notes').notNull().default(''),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    updatedAt: tstz('updated_at').notNull().defaultNow(),
+  },
+  (table) => [
+    // Один профиль на пользователя: запись карточки идёт апсертом по этому индексу.
+    uniqueIndex('person_profile_user_id_key').on(table.userId),
+  ],
+);
 
 export type PersonProfileRow = typeof personProfile.$inferSelect;
 
@@ -790,26 +967,33 @@ export const circle = pgTable('circle', {
  * Отказ (`declinedAt`) и выход (`leftAt`) хранятся отдельно от «ещё не ответил»:
  * иначе отклонённое приглашение выглядит как новое и всплывает снова.
  */
-export const circleMember = pgTable('circle_member', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  circleId: bigint('circle_id', { mode: 'number' })
-    .notNull()
-    .references(() => circle.id, { onDelete: 'cascade' }),
-  userId: integer('user_id')
-    .notNull()
-    .references(() => authUser.id, { onDelete: 'cascade' }),
-  invitedAt: tstz('invited_at').notNull().defaultNow(),
-  consentedAt: tstz('consented_at'),
-  declinedAt: tstz('declined_at'),
-  leftAt: tstz('left_at'),
-  /**
-   * Исключён владельцем. Отдельно от `leftAt` намеренно: «ушёл сам» и «меня
-   * убрали» — разные события, и из второго человек не возвращается по своей
-   * воле, только по новому приглашению. Пока это была одна метка, исключённый
-   * возвращал себе доступ кнопкой «Вернуться» (разбор 2026-09-04).
-   */
-  removedAt: tstz('removed_at'),
-});
+export const circleMember = pgTable(
+  'circle_member',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    circleId: bigint('circle_id', { mode: 'number' })
+      .notNull()
+      .references(() => circle.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    invitedAt: tstz('invited_at').notNull().defaultNow(),
+    consentedAt: tstz('consented_at'),
+    declinedAt: tstz('declined_at'),
+    leftAt: tstz('left_at'),
+    /**
+     * Исключён владельцем. Отдельно от `leftAt` намеренно: «ушёл сам» и «меня
+     * убрали» — разные события, и из второго человек не возвращается по своей
+     * воле, только по новому приглашению. Пока это была одна метка, исключённый
+     * возвращал себе доступ кнопкой «Вернуться» (разбор 2026-09-04).
+     */
+    removedAt: tstz('removed_at'),
+  },
+  (table) => [
+    // В круге один участник на человека: повторное приглашение не заводит вторую строку.
+    uniqueIndex('circle_member_unique').on(table.circleId, table.userId),
+  ],
+);
 
 export type CircleRow = typeof circle.$inferSelect;
 export type CircleMemberRow = typeof circleMember.$inferSelect;
@@ -855,23 +1039,30 @@ export const familyPerson = pgTable('family_person', {
   updatedAt: tstz('updated_at').notNull().defaultNow(),
 });
 
-export const familyRelation = pgTable('family_relation', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  userId: integer('user_id')
-    .notNull()
-    .references(() => authUser.id, { onDelete: 'cascade' }),
-  /** 'parent': from — родитель, to — ребёнок. 'spouse': пара. */
-  kind: varchar('kind', { length: 10 }).notNull().$type<'parent' | 'spouse'>(),
-  fromId: bigint('from_id', { mode: 'number' })
-    .notNull()
-    .references(() => familyPerson.id, { onDelete: 'cascade' }),
-  toId: bigint('to_id', { mode: 'number' })
-    .notNull()
-    .references(() => familyPerson.id, { onDelete: 'cascade' }),
-  /** «брак 1985», «в разводе», «приёмный». */
-  note: varchar('note', { length: 200 }).notNull().default(''),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-});
+export const familyRelation = pgTable(
+  'family_relation',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    /** 'parent': from — родитель, to — ребёнок. 'spouse': пара. */
+    kind: varchar('kind', { length: 10 }).notNull().$type<'parent' | 'spouse'>(),
+    fromId: bigint('from_id', { mode: 'number' })
+      .notNull()
+      .references(() => familyPerson.id, { onDelete: 'cascade' }),
+    toId: bigint('to_id', { mode: 'number' })
+      .notNull()
+      .references(() => familyPerson.id, { onDelete: 'cascade' }),
+    /** «брак 1985», «в разводе», «приёмный». */
+    note: varchar('note', { length: 200 }).notNull().default(''),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+  },
+  (table) => [
+    // Одна связь одного вида между двумя людьми: «родитель → ребёнок» не двоится.
+    uniqueIndex('family_relation_uniq').on(table.kind, table.fromId, table.toId),
+  ],
+);
 
 export type FamilyPersonRow = typeof familyPerson.$inferSelect;
 export type FamilyRelationRow = typeof familyRelation.$inferSelect;
@@ -924,37 +1115,53 @@ export type HotlinePresenceRow = typeof hotlinePresence.$inferSelect;
 // См. docs/minimax.md, миграция 0024.
 
 /** Проект, на который тратятся токены («Матрица РМЗ», «Сабантуй», …). */
-export const accountsProject = pgTable('accounts_project', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  userId: integer('user_id')
-    .notNull()
-    .references(() => authUser.id, { onDelete: 'cascade' }),
-  name: varchar('name', { length: 200 }).notNull(),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-});
+export const accountsProject = pgTable(
+  'accounts_project',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 200 }).notNull(),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+  },
+  (table) => [
+    // Имя проекта уникально у владельца: журнальный проект потребителя заводится
+    // по имени, и два одноимённых делили бы очки.
+    uniqueIndex('accounts_project_user_name_uq').on(table.userId, table.name),
+  ],
+);
 
 /** Аккаунт внешнего сервиса. */
-export const accountsAccount = pgTable('accounts_account', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  userId: integer('user_id')
-    .notNull()
-    .references(() => authUser.id, { onDelete: 'cascade' }),
-  title: varchar('title', { length: 200 }).notNull().$defaultFn(() => ''),
-  email: varchar('email', { length: 320 }).notNull(),
-  passwordCt: text('password_ct').notNull(),
-  passwordIv: text('password_iv').notNull(),
-  passwordTag: text('password_tag').notNull(),
-  /** Москва-дата последней активации ('YYYY-MM-DD') или null. */
-  usedOn: date('used_on', { mode: 'string' }),
-  usedAt: tstz('used_at'),
-  usedProjectId: bigint('used_project_id', { mode: 'number' }).references(() => accountsProject.id, {
-    onDelete: 'set null',
-  }),
-  /** Токены за последнюю активацию (вводятся владельцем). */
-  lastTokens: bigint('last_tokens', { mode: 'number' }).notNull().default(0),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
-});
+export const accountsAccount = pgTable(
+  'accounts_account',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    title: varchar('title', { length: 200 }).notNull().$defaultFn(() => ''),
+    email: varchar('email', { length: 320 }).notNull(),
+    passwordCt: text('password_ct').notNull(),
+    passwordIv: text('password_iv').notNull(),
+    passwordTag: text('password_tag').notNull(),
+    /** Москва-дата последней активации ('YYYY-MM-DD') или null. */
+    usedOn: date('used_on', { mode: 'string' }),
+    usedAt: tstz('used_at'),
+    usedProjectId: bigint('used_project_id', { mode: 'number' }).references(() => accountsProject.id, {
+      onDelete: 'set null',
+    }),
+    /** Токены за последнюю активацию (вводятся владельцем). */
+    lastTokens: bigint('last_tokens', { mode: 'number' }).notNull().default(0),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
+  },
+  (table) => [
+    // Один аккаунт на почту: почта — идентификатор входа, второй аккаунт с той же
+    // почтой был бы тем же входом.
+    uniqueIndex('accounts_account_user_email_uq').on(table.userId, table.email),
+  ],
+);
 
 /** Журнал активаций: на какой проект ушли токены. Основа статистики. */
 export const accountsUsage = pgTable('accounts_usage', {
@@ -1010,55 +1217,73 @@ export type AccountsUsageRow = typeof accountsUsage.$inferSelect;
 //
 // Схема — миграция 0032_account_tokens.sql.
 
-export const accountTokenFlow = pgTable('account_token_flow', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  userId: integer('user_id')
-    .notNull()
-    .references(() => authUser.id, { onDelete: 'cascade' }),
-  accountId: bigint('account_id', { mode: 'number' })
-    .notNull()
-    .references(() => accountsAccount.id, { onDelete: 'cascade' }),
-  /** device_code (шифротекст): им обмениваются на пару токенов. */
-  deviceCode: text('device_code').notNull(),
-  deviceCodeIv: text('device_code_iv').notNull(),
-  deviceCodeTag: text('device_code_tag').notNull(),
-  /** code_verifier PKCE (шифротекст): доказывает, что обмен наш. */
-  codeVerifier: text('code_verifier').notNull(),
-  codeVerifierIv: text('code_verifier_iv').notNull(),
-  codeVerifierTag: text('code_verifier_tag').notNull(),
-  /** user_code — не секрет: его владелец вводит на странице MiniMax. */
-  userCode: text('user_code').notNull(),
-  /** Страница подтверждения (verification_uri из ответа MiniMax). */
-  verificationUri: text('verification_uri').notNull(),
-  /** Готовая ссылка с кодом внутри (если вендер её отдал) — открывать её. */
-  verificationUriComplete: text('verification_uri_complete'),
-  /** Когда код перестанет работать (живёт около 5 минут — вендер отдаёт expires_in). */
-  expiresAt: tstz('expires_at').notNull(),
-  /** 'pending' — ждём владельца; 'done' — пара получена; 'expired'; 'failed'. */
-  state: varchar('state', { length: 16 }).notNull().default('pending'),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
-});
+export const accountTokenFlow = pgTable(
+  'account_token_flow',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    accountId: bigint('account_id', { mode: 'number' })
+      .notNull()
+      .references(() => accountsAccount.id, { onDelete: 'cascade' }),
+    /** device_code (шифротекст): им обмениваются на пару токенов. */
+    deviceCode: text('device_code').notNull(),
+    deviceCodeIv: text('device_code_iv').notNull(),
+    deviceCodeTag: text('device_code_tag').notNull(),
+    /** code_verifier PKCE (шифротекст): доказывает, что обмен наш. */
+    codeVerifier: text('code_verifier').notNull(),
+    codeVerifierIv: text('code_verifier_iv').notNull(),
+    codeVerifierTag: text('code_verifier_tag').notNull(),
+    /** user_code — не секрет: его владелец вводит на странице MiniMax. */
+    userCode: text('user_code').notNull(),
+    /** Страница подтверждения (verification_uri из ответа MiniMax). */
+    verificationUri: text('verification_uri').notNull(),
+    /** Готовая ссылка с кодом внутри (если вендер её отдал) — открывать её. */
+    verificationUriComplete: text('verification_uri_complete'),
+    /** Когда код перестанет работать (живёт около 5 минут — вендер отдаёт expires_in). */
+    expiresAt: tstz('expires_at').notNull(),
+    /** 'pending' — ждём владельца; 'done' — пара получена; 'expired'; 'failed'. */
+    state: varchar('state', { length: 16 }).notNull().default('pending'),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
+  },
+  (table) => [
+    // На аккаунт — один НЕЗАВЕРШЁННЫЙ device-flow: начатый заново не должен
+    // оставить вторую «живую» попытку. Завершённые (done/expired/failed) не мешают.
+    uniqueIndex('account_token_flow_open_uq')
+      .on(table.accountId)
+      .where(sql`${table.state} = 'pending'`),
+  ],
+);
 
-export const accountToken = pgTable('account_token', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  userId: integer('user_id')
-    .notNull()
-    .references(() => authUser.id, { onDelete: 'cascade' }),
-  accountId: bigint('account_id', { mode: 'number' })
-    .notNull()
-    .references(() => accountsAccount.id, { onDelete: 'cascade' }),
-  /** Пара {access, refresh} одним JSON-блоком под шифротекстом (AAD — id аккаунта). */
-  ciphertext: text('ciphertext').notNull(),
-  iv: text('iv').notNull(),
-  authTag: text('auth_tag').notNull(),
-  /** Срок жизни access-токена (~3600 с у MiniMax). */
-  expiresAt: tstz('expires_at').notNull(),
-  /** Пара отдана проекту: с этого момента свой refresh мы не крутим никогда. */
-  handedOverAt: tstz('handed_over_at'),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-  updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
-});
+export const accountToken = pgTable(
+  'account_token',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    accountId: bigint('account_id', { mode: 'number' })
+      .notNull()
+      .references(() => accountsAccount.id, { onDelete: 'cascade' }),
+    /** Пара {access, refresh} одним JSON-блоком под шифротекстом (AAD — id аккаунта). */
+    ciphertext: text('ciphertext').notNull(),
+    iv: text('iv').notNull(),
+    authTag: text('auth_tag').notNull(),
+    /** Срок жизни access-токена (~3600 с у MiniMax). */
+    expiresAt: tstz('expires_at').notNull(),
+    /** Пара отдана проекту: с этого момента свой refresh мы не крутим никогда. */
+    handedOverAt: tstz('handed_over_at'),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
+  },
+  (table) => [
+    // На аккаунт — одна добытая пара: повторный device-flow по этому аккаунту
+    // перезаписывает пару, а не заводит вторую.
+    uniqueIndex('account_token_account_uq').on(table.accountId),
+  ],
+);
 
 export type AccountTokenFlowRow = typeof accountTokenFlow.$inferSelect;
 export type AccountTokenRow = typeof accountToken.$inferSelect;
@@ -1227,16 +1452,24 @@ export type PromptRow = typeof prompt.$inferSelect;
 // промтов: пустой раздел должен существовать, чтобы все разделы экосистемы
 // можно было завести заранее (заказ владельца 2026-11-06).
 
-export const promptProject = pgTable('prompt_project', {
-  id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
-  /** Владелец раздела: у каждого аккаунта своя раскладка, как и промты. */
-  userId: integer('user_id')
-    .notNull()
-    .references(() => authUser.id, { onDelete: 'cascade' }),
-  /** Каноническое имя раздела (латиница, как в реестре проектов Мозга). */
-  name: varchar('name', { length: 64 }).notNull(),
-  createdAt: tstz('created_at').notNull().defaultNow(),
-});
+export const promptProject = pgTable(
+  'prompt_project',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    /** Владелец раздела: у каждого аккаунта своя раскладка, как и промты. */
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    /** Каноническое имя раздела (латиница, как в реестре проектов Мозга). */
+    name: varchar('name', { length: 64 }).notNull(),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+  },
+  (table) => [
+    // Имя раздела уникально у владельца: заведение раздела идёт апсертом, и
+    // два одноимённых раздела делили бы промты.
+    uniqueIndex('prompt_project_user_name_key').on(table.userId, table.name),
+  ],
+);
 
 export type PromptProjectRow = typeof promptProject.$inferSelect;
 
