@@ -152,6 +152,10 @@ knip) перечислены как кандидаты — решение по �
   (у полосы оно есть) — и `--delete-branch` при squash-мерже сносит это дерево. Ветки
   сносим руками: `git branch -D` + `git push origin --delete`, **без** `--delete-branch`.
 - **`&&` в этой оболочке не работает** (PowerShell 5.1) — команды через `;`.
+- **`bash` из PATH — это WSL-launcher, и падение скрипта в нём — не «красный гейт»:** WSL на
+  машине нет, скрипт вылетает с текстом про `wsl.exe --install` и exit 1. Рабочий путь —
+  `& "C:\Program Files\Git\bin\bash.exe" scripts/git_sync_check.sh --gate` → exit 0 («дерево
+  чистое, всё запушено на origin»). Проверено 04.12.
 - **Красный прогон на старом коде:** подмена файла — `git checkout origin/main -- <файл>`,
   возврат — `git checkout HEAD -- <файл>`; проверка «сегодня по МСК» на старом коде
   зелёная, нужен `$env:TZ='UTC'`.
