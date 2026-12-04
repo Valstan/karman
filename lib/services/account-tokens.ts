@@ -721,6 +721,9 @@ export async function ensureLiveAccessToken(
  * панель можно тем же токеном, который уже у потребителя. Refresh при этом не
  * тратится зря: цепочку обновляем только когда access протух (тогда refresh и
  * был бы использован один раз — и даёт новую пару).
+ *
+ * Продление цепочки — не здесь, а в `refreshTokenChain`: одно место на весь
+ * модуль (раньше здесь стояла его копия).
  */
 export async function liveAccessToken(
   accountId: number,
@@ -749,33 +752,17 @@ export async function liveAccessToken(
   if (new Date(row.expiresAt).getTime() > now.getTime()) return payload.access;
 
   // Access протух — продлеваем цепочку (refresh одноразовый, но выдаёт новую пару).
-  const refreshed = await refreshAccessToken(payload.refresh);
-  if (!refreshed.ok) {
-    if (refreshed.error === 'invalid_grant') {
-      await db.delete(accountToken).where(eq(accountToken.id, row.id));
-    }
-    return null;
-  }
-
-  const newExpiresAt = new Date(now.getTime() + refreshed.data.expiresInSeconds * 1000);
-  const enc = encryptSecret(
-    JSON.stringify({ access: refreshed.data.accessToken, refresh: refreshed.data.refreshToken }),
-    accountTokenAad(accountId),
-  );
-  const updated = await db
-    .update(accountToken)
-    .set({
-      ciphertext: enc.ciphertext,
-      iv: enc.iv,
-      authTag: enc.authTag,
-      expiresAt: newExpiresAt.toISOString(),
-      handedOverAt: null,
-      updatedAt: now.toISOString(),
-    })
-    .where(and(eq(accountToken.id, row.id), eq(accountToken.ciphertext, row.ciphertext)))
-    .returning({ id: accountToken.id });
-  if (updated.length === 0) return null;
-  return refreshed.data.accessToken;
+  //
+  // Продление — ОДНО место (`refreshTokenChain`). Раньше здесь стояла его копия:
+  // тот же вызов вендора, та же запись новой пары с оптимистичной блокировкой по
+  // `ciphertext`, то же удаление пары на оборванной цепочке. Две копии одного
+  // правила — это ровно тот класс, из-за которого правка одной не трогает вторую:
+  // например, починили блокировку в одной — вторая продолжала затирать чужую пару.
+  // Поведение здесь НЕ меняется: `refreshTokenChain` делает ровно то же, что делала
+  // копия (тот же AAD — `accountTokenAad(row.accountId)`, а строка выбрана по
+  // `accountId`, значит значения совпадают).
+  const renewed = await refreshTokenChain(row, payload.refresh, now, null);
+  return renewed?.access_token ?? null;
 }
 
 /**

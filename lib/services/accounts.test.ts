@@ -453,6 +453,108 @@ describe('мультиаккаунт: клетка бонуса — по опе�
   });
 });
 
+/**
+ * Одна строка аккаунта — одно правило (промт КАРМАНА #1219).
+ *
+ * ## Что было сломано
+ *
+ * Строка аккаунта строится в двух местах: список (`listAccounts`) и один аккаунт
+ * по id (`listAccount` — всплывающее окно). Правило «клетка бонуса живёт по
+ * операционным суткам (05:00 → 05:00 МСК)» было написано в них ДВАЖДЫ, и копии
+ * разошлись: список брал день по операционным суткам, а окно — по КАЛЕНДАРНОЙ
+ * дате.
+ *
+ * Между 00:00 и 05:00 МСК календарная дата уже новая, а наши сутки — ещё
+ * вчерашние, и свежая клетка лежит в леджере за вчера. Окно читало пустую
+ * строку: `bonusOurs` был null, и `isSpent` уходил в ветку «панель сказала
+ * „забрано“» — то есть окно помечало аккаунт СОЖЖЁННЫМ, а панель в тот же
+ * момент отдавала его свободным.
+ *
+ * ## Почему гейт такой
+ *
+ * Не «клетка видна в ночном окне» (это уже проверяет гейт выше — но только для
+ * СПИСКА), а СРАВНЕНИЕ двух строк: строка окна обязана быть ровно той же, что
+ * строка панели. Проверка ловит любое будущее расхождение правил между двумя
+ * копиями строки — а не только сегодняшний случай с датой.
+ */
+describe('мультиаккаунт: строка аккаунта по id — та же строка, что и в списке', () => {
+  /** 03:30 МСК 18.11 — наши сутки ещё вчерашние (смена в 05:00). */
+  const NIGHT = new Date('2026-11-18T00:30:00Z');
+  /** Дата суток, которые сейчас идут: 17.11 → 18.11. */
+  const OPERATIONAL_DATE = '2026-11-17';
+  /** Полдень 18.11 МСК — наши сутки уже сегодняшние. */
+  const DAY = new Date('2026-11-18T09:00:00Z');
+
+  /** Забор вчерашнего утра: клетка 4 (1000 очков), забрали мы. */
+  async function seedCell(accountId: number): Promise<void> {
+    await refs.current!.insert(accountsDailyBonus).values({
+      userId: owner.id,
+      accountId,
+      usedOn: OPERATIONAL_DATE,
+      dayNo: 4,
+      points: 1000,
+      remaining: 1000,
+      status: 3,
+      claimResult: 1,
+      claimId: 'claim-one-row',
+      claimedAt: '2026-11-17T02:00:00.000Z',
+      checkedAt: '2026-11-17T02:00:00.000Z',
+    });
+  }
+
+  it('в ночном окне окно видит ту же клетку бонуса, что и панель', async () => {
+    const id = await createAccount(owner, { title: 'A', email: 'a@example.test', password: 'p' });
+    await seedCell(id);
+
+    const one = await listAccount(owner, id, NIGHT);
+
+    // Клетку забрали МЫ → очки свежие и наши.
+    expect(one!.bonusOurs).toBe(true);
+    expect(one!.bonusPoints).toBe(1000);
+    expect(one!.bonusDayNo).toBe(4);
+    // И аккаунт НЕ сожжён: сессия не открыта, свежего ответа панели нет.
+    expect(one!.spent).toBe(false);
+  });
+
+  it('строка окна совпадает со строкой панели — и днём, и ночью', async () => {
+    const id = await createAccount(owner, { title: 'A', email: 'a@example.test', password: 'p' });
+    await seedCell(id);
+
+    for (const moment of [DAY, NIGHT]) {
+      const [panel] = await listAccounts(owner, moment);
+      const one = await listAccount(owner, id, moment);
+
+      expect(one, `момент ${moment.toISOString()}`).toEqual(panel);
+    }
+  });
+
+  it('в ночном окне окно не помечает аккаунт сожжённым, когда панель говорит «забрано»', async () => {
+    const id = await createAccount(owner, { title: 'A', email: 'a@example.test', password: 'p' });
+    await seedCell(id);
+    // Свежий ответ панели: клетка забрана (статус 3) — так выглядит аккаунт после
+    // нашего утреннего обхода.
+    await writePanelState(owner.id, id, OWNER_TIMEZONE, {
+      cell_no: 4,
+      status: 3,
+      points: 1000,
+      can_claim: false,
+      checked_at: NIGHT.toISOString(),
+    });
+
+    const [panel] = await listAccounts(owner, NIGHT);
+    const one = await listAccount(owner, id, NIGHT);
+
+    // Клетку забрали МЫ → очки свежие и наши → аккаунт в обороте.
+    expect(panel!.spent).toBe(false);
+    // Окно читало пустую строку леджера, и `isSpent` уходил в ветку «панель сказала
+    // „забрано“» — то есть помечало аккаунт СОЖЖЁННЫМ, пока панель отдавала его
+    // свободным.
+    expect(one!.spent).toBe(false);
+    // И очки следующей активации — по клетке из леджера, а не ноль.
+    expect(one!.weekPointsNext).toBe(1000);
+  });
+});
+
 describe('мультиаккаунт: массовый импорт', () => {
   it('импортирует список, название по умолчанию — имя ящика', async () => {
     const result = await importAccounts(owner, [
