@@ -86,33 +86,7 @@ export default async function MinimaxPage() {
         tiers={tiers}
         tokenProgress={tokens}
         traffic={traffic}
-        bonusStats={{
-          label: bonus.label,
-          firstDay: bonus.firstDay,
-          collected: bonus.collected,
-          collectedPoints: bonus.collectedPoints,
-          consumerTaken: bonus.consumerTaken,
-          consumerTakenPoints: bonus.consumerTakenPoints,
-          claimedAccounts: bonus.claimedAccounts,
-          handed: bonus.handed,
-          handedPoints: bonus.handedPoints,
-          stockPoints: bonus.stockPoints,
-          stockAccounts: bonus.stockAccounts,
-          thousands: bonus.thousands,
-          freshPoints: bonus.freshPoints,
-          freshCells: bonus.freshCells,
-          freshAccounts: bonus.freshAccounts,
-          freshThousands: bonus.freshThousands,
-          freshThousandsPoints: bonus.freshThousandsPoints,
-          olderPoints: bonus.olderPoints,
-          olderCells: bonus.olderCells,
-          cells: bonus.cells,
-          seriesBroken: bonus.seriesBroken,
-          pointsPerDay: bonus.pointsPerDay,
-          sliceDays: bonus.sliceDays,
-          sliceFrom: bonus.sliceFrom,
-          sliceTo: bonus.sliceTo,
-        }}
+        bonusStats={bonus}
         serverNow={now.toISOString()}
       />
     </div>

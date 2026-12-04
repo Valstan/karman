@@ -3,6 +3,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { accountsAccount, accountsDailyBonus } from '@/lib/db/schema';
 import { moscowToday, operationalDayStart } from '@/lib/accounts/rotation';
+import type { OperationalBonusStats } from '@/lib/accounts/accounting';
 import { OWNER_TIMEZONE } from '@/lib/minimax/panel';
 import {
   CLAIM_RESULT_ALREADY,
@@ -668,74 +669,21 @@ export async function dailyBonusStats(
  * забранные СЕГОДНЯ (свежие очки, их ещё можно отдать потребителю), и клетки
  * прошлых суток, которые никто не забрал. Владелец читал это как «осталось
  * сегодня» — и получал число больше дневного забора. Теперь строки две.
+ *
+ * ## Форма — одна, в `lib/accounts/accounting.ts`
+ *
+ * Сама форма сводки объявлена там (`OperationalBonusStats`), рядом с
+ * `AccountingReport`, `AccountingDay` и `AccountingBalance` — там уже живут
+ * формы фактов учёта. Раньше она была объявлена здесь, и это была вторая
+ * копия: в `lib/accounts/pool-stats.ts` она повторялась ещё раз
+ * (`BonusStatsView`, 26 полей), а страница раздела переносила её в третий
+ * раз — «поле в поле». Копия правила разъезжается молча: `BonusStatsView`
+ * была объявлена отдельно, поэтому новое поле сводки в неё не попадало, и
+ * панель показывала бы неполные данные — без ошибки компиляции. Здесь форма
+ * только используется (и переэкспортируется — прежний публичный контракт
+ * модуля сохранён).
  */
-export type OperationalBonusStats = {
-  /** Начало окна (ISO) — 05:00 МСК. */
-  from: string;
-  /** Конец окна (ISO) — 05:00 МСК следующих суток. */
-  to: string;
-  /** Московская дата начала суток ('YYYY-MM-DD'). */
-  date: string;
-  /**
-   * Первый день, за который данные ЕСТЬ (null — данных нет вовсе).
-   *
-   * Дни ДО него — не «ноль», а «нет данных»: лежера ещё не было. Графики и
-   * таблицы не рисуют их нулём (см. `fillDailySeries`).
-   */
-  firstDay: string | null;
-  /** Подпись окна: '20.11 → 21.11'. */
-  label: string;
-  /** Сколько клеток забрали МЫ за сутки. */
-  collected: number;
-  /** Сколько очков забрали мы за сутки. */
-  collectedPoints: number;
-  /** Сколько клеток забрал потребитель (мимо нас — очки ушли ему). */
-  consumerTaken: number;
-  /** Сколько очков забрал потребитель. */
-  consumerTakenPoints: number;
-  /** Сколько РАЗНЫХ аккаунтов клетку забрали за сутки (наши и чужие). */
-  claimedAccounts: number;
-  /** Сколько аккаунтов отдали за сутки. */
-  handed: number;
-  /** Сколько очков отдали за сутки. */
-  handedPoints: number;
-  /** Остаток на аккаунтах: наши клетки, которые ещё не отдали (очки). */
-  stockPoints: number;
-  /** Сколько РАЗНЫХ аккаунтов держат эти клетки. */
-  stockAccounts: number;
-  /** Сколько клеток (строк леджера) лежит на аккаунтах. */
-  stockCells: number;
-  /** Сколько тысячных клеток забрали за сутки. */
-  thousands: number;
-  /** Остаток ТЕКУЩИХ суток: наши клетки, забранные в окне и ещё не отданные. */
-  freshPoints: number;
-  /** Сколько таких клеток. */
-  freshCells: number;
-  /** Сколько разных аккаунтов их держат. */
-  freshAccounts: number;
-  /** Сколько тысячных из них ждут в пуле (их надо отдавать первыми). */
-  freshThousands: number;
-  /** Сколько очков в этих тысячных. */
-  freshThousandsPoints: number;
-  /** Остаток ПРОШЛЫХ суток: наши клетки, забранные до окна и не отданные. */
-  olderPoints: number;
-  /** Сколько таких клеток. */
-  olderCells: number;
-  /** Текущая клетка вендора по аккаунтам: клетка → сколько аккаунтов. */
-  cells: { cell: number; points: number; accounts: number }[];
-  /** Сколько серий сгорело: клетка не выросла на 1 за сутки (0 — нить цела). */
-  seriesBroken: number;
-  /** Темп: очков в сутки по срезу последних полных операционных суток. */
-  pointsPerDay: number | null;
-  /** Сколько полных суток попало в срез темпа. */
-  sliceDays: number;
-  /** Начало среза темпа (московская дата начала суток) — первый день с данными. */
-  sliceFrom: string;
-  /** Конец среза темпа (московская дата начала суток) — последний полный день с данными. */
-  sliceTo: string;
-  /** Комната-потребитель → очки за сутки. */
-  byProject: { project: string; accounts: number; points: number }[];
-};
+export type { OperationalBonusStats };
 
 const DAY_MS = 24 * 3_600_000;
 

@@ -7,6 +7,7 @@ import {
   isFreshPanelState,
   readPanelStates,
   writePanelState,
+  type PanelState,
 } from '@/lib/accounts/panel-state';
 
 /**
@@ -56,21 +57,29 @@ import {
 /** Пояс владельца: панель программирования — это комп владельца. */
 export { OWNER_TIMEZONE, DEFAULT_TIMEZONE, timezoneForRoom } from '@/lib/minimax/panel';
 
-/** Состояние суток аккаунта, прочитанное с панели MiniMax. */
-export type DailyState = {
-  account_id: number;
-  timezone_id: string;
-  /** Номер клетки в недельном круге (1..7). */
-  cell_no: number;
-  /** 1 — не начался, 2 — можно забрать, 3 — забрано, 4 — недоступен. */
-  status: number;
-  /** Сколько очков даст сегодняшняя клетка. */
-  points: number;
-  /** Можно ли забрать очки прямо сейчас. */
-  can_claim: boolean;
-  /** Когда прочитали (ISO). */
-  checked_at: string;
-};
+/*
+ * Состояние суток аккаунта — форма ОДНА, в `lib/accounts/panel-state.ts`
+ * (`PanelState`).
+ *
+ * ## Что было
+ *
+ * Здесь стояла вторая копия той же формы — `DailyState`: те же восемь полей,
+ * те же имена, те же комментарии. Плюс `toDailyState()` — перенос из формы в
+ * форму «поле в поле».
+ *
+ * ## Чем это грозит
+ *
+ * Копия правила разъезжается **молча**. `toDailyState` принимал параметр с
+ * типом, написанным **вручную** (не `PanelState`), поэтому TypeScript не
+ * проверял лишние поля: у переменной нет «проверки лишних свойств», и
+ * добавленное в `PanelState` поле просто **терялось** по дороге — без ошибки
+ * компиляции и без единого сообщения в логе.
+ *
+ * ## Что стало
+ *
+ * Форма одна — `PanelState`, и объявлена она в модуле, который её читает и
+ * пишет (`lib/accounts/panel-state.ts`). Здесь она только используется.
+ */
 
 /** Сколько живёт прочитанное состояние, прежде чем считать его устаревшим. */
 export const DAILY_STATE_TTL_MS = PANEL_STATE_TTL_MS;
@@ -92,11 +101,11 @@ export async function dailyStateFor(
   timezoneId: string,
   now: Date = new Date(),
   options: { force?: boolean; userId: number },
-): Promise<DailyState | null> {
+): Promise<PanelState | null> {
   if (!options.force) {
     const stored = await readPanelStates(options.userId, timezoneId, [accountId]);
     const state = stored.get(accountId) ?? null;
-    if (isFreshPanelState(state, now)) return toDailyState(state!);
+    if (isFreshPanelState(state, now)) return state!;
   }
 
   const access = await liveAccessToken(accountId, now);
@@ -106,7 +115,7 @@ export async function dailyStateFor(
   if (!status.ok) return null;
 
   const today = status.data.today;
-  const state: DailyState = {
+  const state: PanelState = {
     account_id: accountId,
     timezone_id: timezoneId,
     cell_no: today?.day_no ?? 0,
@@ -137,29 +146,6 @@ export async function dailyStateFor(
 export async function dailyStates(
   userId: number,
   timezoneId: string = OWNER_TIMEZONE,
-): Promise<Map<number, DailyState>> {
-  const stored = await readPanelStates(userId, timezoneId);
-  const out = new Map<number, DailyState>();
-  for (const [accountId, state] of stored) out.set(accountId, toDailyState(state));
-  return out;
-}
-
-function toDailyState(state: {
-  account_id: number;
-  timezone_id: string;
-  cell_no: number;
-  status: number;
-  points: number;
-  can_claim: boolean;
-  checked_at: string;
-}): DailyState {
-  return {
-    account_id: state.account_id,
-    timezone_id: state.timezone_id,
-    cell_no: state.cell_no,
-    status: state.status,
-    points: state.points,
-    can_claim: state.can_claim,
-    checked_at: state.checked_at,
-  };
+): Promise<Map<number, PanelState>> {
+  return readPanelStates(userId, timezoneId);
 }
