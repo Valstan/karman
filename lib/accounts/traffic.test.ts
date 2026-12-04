@@ -59,6 +59,55 @@ describe('разбор строки аудита выдачи', () => {
     expect(detail.title).toBe('проект Матрица');
     expect(detail.project).toBe('KARMAN');
   });
+
+  /**
+   * Название аккаунта — свободный текст владельца, и в строке аудита оно стоит
+   * ПЕРЕД полями. Значит поиск полей по всей строке читал название вместо поля,
+   * и числа в «Текучке» и в статистике тысячных были неверными — молча.
+   *
+   * Тот же класс, что и с «проект» выше: приём «читать поле там, где оно стоит»
+   * теперь применён ко всем полям, а не только к «область»/«проект».
+   */
+  it('слово «очки» из названия аккаунта не путается с номиналом', () => {
+    const detail = parseIssueDetail(
+      'выдан аккаунт #9 «Зарплата очки 500»: класс points_400, клетка 4, очки 400, ' +
+        'access отдан, область programming, проект KARMAN, жизнь access 60 мин',
+    );
+    expect(detail.title).toBe('Зарплата очки 500');
+    expect(detail.points).toBe(400);
+  });
+
+  it('слово «клетка» из названия аккаунта не путается с клеткой вендора', () => {
+    const detail = parseIssueDetail(
+      'выдан аккаунт #9 «Дубль клетка 9»: класс points_400, клетка 4, очки 400, ' +
+        'access отдан, область programming, проект KARMAN, жизнь access 60 мин',
+    );
+    expect(detail.title).toBe('Дубль клетка 9');
+    expect(detail.cell).toBe(4);
+  });
+
+  it('слово «класс» из названия аккаунта не путается с классом очков', () => {
+    // Самое дорогое: «класс points_1000» из названия клало строку в счётчик
+    // «тысячных» вместо «четырёхсотковых».
+    const detail = parseIssueDetail(
+      'выдан аккаунт #9 «Старый класс points_1000»: класс points_400, клетка 4, ' +
+        'очки 400, access отдан, область programming, проект KARMAN, жизнь access 60 мин',
+    );
+    expect(detail.title).toBe('Старый класс points_1000');
+    expect(detail.tier).toBe('points_400');
+    expect(detail.points).toBe(400);
+  });
+
+  it('«область» и «проект» из названия аккаунта не путаются с областью и проектом потребителя', () => {
+    const detail = parseIssueDetail(
+      'выдан аккаунт #9 «проект KARMAN, область programming»: класс points_400, ' +
+        'клетка 4, очки 400, access отдан, область setka, проект MatricaRMZ, ' +
+        'жизнь access 60 мин',
+    );
+    expect(detail.title).toBe('проект KARMAN, область programming');
+    expect(detail.area).toBe('setka');
+    expect(detail.project).toBe('MatricaRMZ');
+  });
 });
 
 describe('сколько аккаунтов можно выдать', () => {

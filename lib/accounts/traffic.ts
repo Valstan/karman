@@ -134,6 +134,34 @@ const AREA_RE = /, область ([^,]+)/;
 const PROJECT_RE = /, проект ([^,]+)/;
 
 /**
+ * Граница между названием аккаунта и полями строки.
+ *
+ * Название аккаунта — СВОБОДНЫЙ текст владельца (до 200 символов), и в строке
+ * аудита оно стоит ПЕРЕД полями:
+ * `выдан аккаунт #153 «Зарплата очки 500»: класс points_400, клетка 4, очки 400, …`.
+ *
+ * Значит поиск полей по ВСЕЙ строке читал название вместо поля: «очки 500» из
+ * названия перебивало настоящий номинал, «клетка 9» — настоящую клетку вендора,
+ * а «класс points_1000» — настоящий класс (и строка попадала в счётчик
+ * «тысячных» вместо «четырёхсотковых»). Числа в «Текучке» и в статистике
+ * тысячных были от этого неверными — молча.
+ *
+ * Тот же приём уже был применён к «область»/«проект» (якорь `, область ` /
+ * `, проект ` — см. AREA_RE/PROJECT_RE): поля берутся только там, где они
+ * действительно стоят. Теперь он применён и к остальным полям — они читаются
+ * из части строки ПОСЛЕ названия.
+ */
+const FIELDS_MARKER = '»: класс ';
+
+/** Часть строки, где живут поля выдачи (после названия аккаунта). */
+function fieldsTail(text: string): string {
+  const at = text.indexOf(FIELDS_MARKER);
+  // Строки без названия (старые форматы) разбираем как есть — поля ищутся
+  // по всей строке, как раньше.
+  return at >= 0 ? text.slice(at) : text;
+}
+
+/**
  * Разобрать строку аудита выдачи.
  *
  * Формат строки (пишет `lib/services/minimax.ts`):
@@ -145,27 +173,32 @@ const PROJECT_RE = /, проект ([^,]+)/;
  * Разбор регуляркой, а не новой колонкой: строки аудита — источник правды о
  * выдачах для СЛЕДСТВИЯ (поиск «кто и когда брал»), а не счётчик: числа блока
  * считаются по леджеру. Пропущенное поле — не ошибка, а «не знаем» (`null`).
+ *
+ * Поля читаются из части строки ПОСЛЕ названия аккаунта (см. `FIELDS_MARKER`):
+ * название — свободный текст владельца, и поиск по всей строке путал его с
+ * полями («Зарплата очки 500» → номинал 500 вместо 400).
  */
 export function parseIssueDetail(detail: string | null): IssueDetail {
   const text = detail ?? '';
-  const num = (re: RegExp): number | null => {
-    const match = re.exec(text);
+  const fields = fieldsTail(text);
+  const num = (re: RegExp, source: string): number | null => {
+    const match = re.exec(source);
     if (!match || match[1] === undefined) return null;
     return Number(match[1]);
   };
-  const str = (re: RegExp): string | null => {
-    const match = re.exec(text);
+  const str = (re: RegExp, source: string): string | null => {
+    const match = re.exec(source);
     if (!match || match[1] === undefined) return null;
     return match[1].trim();
   };
   return {
-    accountId: num(ACCOUNT_RE),
-    title: str(TITLE_RE),
-    points: num(POINTS_RE),
-    cell: num(CELL_RE),
-    tier: str(TIER_RE),
-    area: str(AREA_RE),
-    project: str(PROJECT_RE),
+    accountId: num(ACCOUNT_RE, text),
+    title: str(TITLE_RE, text),
+    points: num(POINTS_RE, fields),
+    cell: num(CELL_RE, fields),
+    tier: str(TIER_RE, fields),
+    area: str(AREA_RE, fields),
+    project: str(PROJECT_RE, fields),
   };
 }
 

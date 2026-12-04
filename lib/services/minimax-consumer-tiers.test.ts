@@ -42,7 +42,13 @@ afterEach(async () => {
 });
 
 /** Строка аудита выдачи: комната, класс очков и сколько очков ушло. */
-async function issue(roomSlug: string, tier: string, points: number, at: Date) {
+async function issue(
+  roomSlug: string,
+  tier: string,
+  points: number,
+  at: Date,
+  title = 'тест',
+) {
   await refs.current!
     .insert(secretsProject)
     .values({ userId: OWNER_ID, name: roomSlug, slug: roomSlug })
@@ -56,7 +62,7 @@ async function issue(roomSlug: string, tier: string, points: number, at: Date) {
     .values({
       projectId: room!.id,
       action: 'minimax_account_issued',
-      detail: `выдан аккаунт #1 «тест»: класс ${tier}, клетка 4, очки ${points}, access отдан`,
+      detail: `выдан аккаунт #1 «${title}»: класс ${tier}, клетка 4, очки ${points}, access отдан`,
       at: at.toISOString(),
     });
 }
@@ -119,5 +125,29 @@ describe('статистика тысячных по ролям', () => {
     const tiers = await consumerTiers(30, NOW);
     expect(tiers.byRole).toEqual([]);
     expect(tiers.byDay).toEqual([]);
+  });
+
+  /**
+   * Название аккаунта — свободный текст владельца, и в строке аудита оно стоит
+   * ПЕРЕД полями. Своя копия разбора в этом модуле читала название вместо поля:
+   * «очки 500» из названия становилось номиналом, а «класс points_1000» — классом,
+   * и строка падала в счётчик «тысячных» вместо «четырёхсотковых».
+   *
+   * Теперь разбор — канон (`parseIssueDetail`), и название полями не подменяется.
+   */
+  it('название аккаунта не подменяет поля выдачи', async () => {
+    await issue(
+      'brain',
+      'points_400',
+      400,
+      new Date('2026-11-19T07:00:00Z'),
+      'Зарплата очки 500, класс points_1000',
+    );
+
+    const tiers = await consumerTiers(30, NOW);
+    const programming = tiers.byRole.find((row) => row.role === CONSUMER_ROLES.brain)!;
+    expect(programming.points).toBe(400);
+    expect(programming.thousands).toBe(0);
+    expect(programming.fours).toBe(1);
   });
 });

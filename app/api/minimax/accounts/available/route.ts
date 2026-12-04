@@ -62,8 +62,9 @@ export async function GET(req: Request) {
   const result = await issueAccount(token, ip, {
     excludeIds: parseIdList(params.get('exclude')),
     emails: parseList(params.get('emails')),
-    // Разметка потребителя — в аудит (кто и под что брал). Класс очков потребитель не
-    // задаёт: мы решаем сами, кому что предлагать (см. TIER_PREFERENCE в сервисе).
+    // Разметка потребителя — в аудит (кто и под что брал). Класс очков потребитель
+    // не задаёт: он приходит ФАКТОМ из забора (см. выше) — выбора «кому тысячные,
+    // кому четырёхсотковые» больше нет (заказ владельца 20.11, одна карусель).
     area: headerValue(req, 'x-minimax-area'),
     project: headerValue(req, 'x-minimax-project'),
   });
