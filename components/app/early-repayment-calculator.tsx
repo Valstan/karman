@@ -5,7 +5,7 @@ import { TrendingDown } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { formatDate, formatMoney } from '@/lib/format';
+import { formatDate, formatMoney, plural } from '@/lib/format';
 import { simulateEarlyRepayment } from '@/lib/services/early-repayment';
 
 /** «12 мес.» → «1 год 0 мес.» */
@@ -15,8 +15,10 @@ function formatMonths(total: number): string {
   const months = total % 12;
   const parts: string[] = [];
   if (years > 0) {
-    const yLabel = years % 10 === 1 && years % 100 !== 11 ? 'год' : years % 10 >= 2 && years % 10 <= 4 && (years % 100 < 10 || years % 100 >= 20) ? 'года' : 'лет';
-    parts.push(`${years} ${yLabel}`);
+    // Окончание — по общему правилу проекта (`plural` в `lib/format.ts`).
+    // Раньше оно было написано здесь своей строкой: правило русского счёта
+    // жило в двух местах, и правка одной копии не трогала вторую.
+    parts.push(`${years} ${plural(years, 'год', 'года', 'лет')}`);
   }
   parts.push(`${months} мес.`);
   return parts.join(' ');

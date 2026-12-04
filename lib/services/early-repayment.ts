@@ -1,5 +1,6 @@
 import { addMonths } from '@/lib/dates';
 import { fromKopecks, toKopecks } from '@/lib/money';
+import { parseAnnualRatePercent } from '@/lib/services/schedule';
 
 /**
  * Калькулятор досрочного погашения («что если»).
@@ -103,7 +104,18 @@ export function simulateEarlyRepayment(input: EarlyRepaymentInput): EarlyRepayme
     return null;
   }
 
-  const i = Number(String(input.annualRatePercent).replace(',', '.')) / 100 / 12;
+  const ratePercent = parseAnnualRatePercent(input.annualRatePercent);
+  if (ratePercent === null) {
+    // Ставка неизвестна (пусто или мусор) — модель построить нельзя.
+    //
+    // Раньше защиты здесь не было: стояло голое `Number(...)/100/12`, и пустая
+    // или испорченная ставка давала NaN, а `NaN > 0` — ложь. Проценты
+    // считались НУЛЕВЫМИ, и калькулятор показывал уверенный прогноз «процентов
+    // нет» по кредиту, где проценты есть. То же правило теперь живёт в одном
+    // месте — `parseAnnualRatePercent` в `lib/services/schedule.ts`.
+    return null;
+  }
+  const i = ratePercent / 100 / 12;
   const extra = input.extraMonthly ? Math.max(0, toKopecks(input.extraMonthly)) : 0;
   const lump = input.lumpSum ? Math.max(0, toKopecks(input.lumpSum)) : 0;
 

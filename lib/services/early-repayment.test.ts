@@ -92,4 +92,17 @@ describe('simulateEarlyRepayment — крайние случаи', () => {
     })!;
     expect(r.feasible).toBe(false);
   });
+
+  /**
+   * Ставка неизвестна — модель не строится (промт КАРМАНА #1166).
+   *
+   * Раньше защиты здесь не было: `Number('abc')` давал NaN, а `NaN > 0` —
+   * ложь, то есть проценты считались НУЛЕВЫМИ. Калькулятор показывал
+   * уверенный прогноз «процентов нет» по кредиту, где проценты есть.
+   */
+  it('мусорная или пустая ставка → null, а не прогноз без процентов', () => {
+    expect(simulateEarlyRepayment({ ...base, annualRatePercent: 'abc' })).toBeNull();
+    expect(simulateEarlyRepayment({ ...base, annualRatePercent: '' })).toBeNull();
+    expect(simulateEarlyRepayment({ ...base, annualRatePercent: '18,5' })).not.toBeNull();
+  });
 });

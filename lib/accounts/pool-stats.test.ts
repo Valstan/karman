@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { poolBonusLines, plural, type BonusStatsView } from '@/lib/accounts/pool-stats';
+import { poolBonusLines, type BonusStatsView } from '@/lib/accounts/pool-stats';
+import { plural } from '@/lib/format';
 
 /**
  * Гейт текста блока «Пул и бонусы» (заказ владельца 21.11).

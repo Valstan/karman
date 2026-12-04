@@ -20,6 +20,39 @@ export type GenerateScheduleParams = {
 };
 
 /**
+ * Годовая ставка в процентах — число, либо null (ставка неизвестна).
+ *
+ * ## Что было дублем
+ *
+ * Правило жило здесь, а его копия — без защиты — в калькуляторе досрочного
+ * погашения (`lib/services/early-repayment.ts`): там стояло голое
+ * `Number(...)/100/12`, и пустая или испорченная ставка давала `NaN`, а
+ * `NaN > 0` — ложь. То есть проценты считались НУЛЕВЫМИ, и калькулятор
+ * показывал уверенный прогноз «процентов нет, срок такой-то» по кредиту, где
+ * проценты есть. Две копии одного правила — и разные ответы на одну и ту же
+ * ставку.
+ *
+ * ## Правило
+ *
+ * - десятичная запятая приводится к точке;
+ * - пустая строка — ставка НЕИЗВЕСТНА (не «ноль процентов»);
+ * - мусор и отрицательная ставка — ставка НЕИЗВЕСТНА;
+ * - известная ставка — число процентов годовых.
+ *
+ * Ставка приходит из `credits_credit.interest_rate` (`numeric(5,2) NOT NULL`),
+ * то есть в бою всегда число: защита здесь — про то, чтобы мусор не выдавал
+ * себя за уверенный расчёт.
+ */
+export function parseAnnualRatePercent(annualRatePercent: string): number | null {
+  const rateText = String(annualRatePercent).trim().replace(',', '.');
+  const ratePercent = rateText === '' ? Number.NaN : Number(rateText);
+  if (!Number.isFinite(ratePercent) || ratePercent < 0) {
+    return null;
+  }
+  return ratePercent;
+}
+
+/**
  * Чистая функция генерации графика платежей.
  * Вся арифметика — в копейках (целые), последний платёж добирает округление,
  * так что Σprincipal == amount ровно.
@@ -39,9 +72,8 @@ export function generateSchedule(params: GenerateScheduleParams): ScheduleRow[] 
   // Ставка — число. Без этой проверки график собирался из NaN: проценты
   // «−NaN», платежи «NaN.NaN» — и такая строка молча уезжала в
   // `credits_payment` (в базе нет ограничения «сумма ≥ 0»).
-  const rateText = String(annualRatePercent).trim().replace(',', '.');
-  const ratePercent = rateText === '' ? Number.NaN : Number(rateText);
-  if (!Number.isFinite(ratePercent) || ratePercent < 0) {
+  const ratePercent = parseAnnualRatePercent(annualRatePercent);
+  if (ratePercent === null) {
     return [];
   }
 

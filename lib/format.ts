@@ -117,3 +117,27 @@ export function formatPercent(value: string | number | null | undefined): string
   const n = Number(value);
   return Number.isFinite(n) ? `${numberFormatter.format(n)}%` : '—';
 }
+
+/**
+ * Русское окончание по числу: 1 клетка / 2 клетки / 5 клеток.
+ *
+ * Правило было написано дважды: своей копией в `lib/accounts/pool-stats.ts` и
+ * встроенной строкой в калькуляторе досрочного погашения
+ * (`components/app/early-repayment-calculator.tsx`) — там было «1 год / 2 года /
+ * 5 лет» своей строкой. Две копии разъезжаются молча: правка одной не трогает
+ * вторую, и в одном месте число читается «2 клетки», а в другом «2 клетки» до
+ * первого изменения — а потом «2 клетки» и «2 клеткы».
+ *
+ * Теперь правило одно — здесь, рядом с `formatNumber`, который печатает само
+ * число. Гейт на «правило живёт в одном месте» — `lib/security/one-source.test.ts`.
+ *
+ * Правило русского счёта: 1, 21, 31 → одна форма; 2–4, 22–24 → вторая;
+ * всё остальное (0, 5–20, 25–30, …) → третья.
+ */
+export function plural(count: number, one: string, few: string, many: string): string {
+  const mod10 = count % 10;
+  const mod100 = count % 100;
+  if (mod10 === 1 && mod100 !== 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return few;
+  return many;
+}

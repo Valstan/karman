@@ -48,8 +48,7 @@
 import { isSpent } from './rotation';
 import { availableIds } from './pool';
 import type { PoolLine } from './pool-stats';
-import { plural } from './pool-stats';
-import { formatNumber } from '@/lib/format';
+import { formatNumber, plural } from '@/lib/format';
 
 /** Одна выдача в списке «последние 10». */
 export type TrafficIssue = {
