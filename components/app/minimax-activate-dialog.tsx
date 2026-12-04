@@ -22,10 +22,8 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { createProjectAction } from '@/lib/actions/accounts';
-import {
-  WEEKLY_ACTIVATION_LIMIT,
-  pointsForIndex,
-} from '@/lib/accounts/weekly';
+import { WEEKLY_ACTIVATION_LIMIT } from '@/lib/accounts/weekly';
+import { activationNumberNote, activationNumberView } from '@/lib/accounts/activation-number';
 import { MinimaxActivationPoints } from './minimax-activation-points';
 import { activateAccountOnly, publishMinimaxActivated } from './minimax-activation';
 import type { AccountListItem, ProjectListItem } from '@/lib/services/accounts';
@@ -96,13 +94,12 @@ function ActivateForm({
   // Номер активации в неделе (клетка 1..7 панели MiniMax). Программа считает
   // его по календарю недели аккаунта; владелец может назвать настоящий номер
   // сам (заказ 08.11) — тогда дальше программа считает от его номера.
-  const checkedInToday = account.weekCheckedInToday;
-  const suggestedIndex = account.week.nextIndex ?? WEEKLY_ACTIVATION_LIMIT;
-  const currentIndex = checkedInToday
-    ? (account.weekTodayIndex ?? suggestedIndex)
-    : suggestedIndex;
+  //
+  // Правило «какой номер показать» — ОДНО место на оба экрана (диалог и
+  // плавающее окно): `lib/accounts/activation-number.ts`.
+  const view = activationNumberView(account);
 
-  const [index, setIndex] = useState<number>(currentIndex);
+  const [index, setIndex] = useState<number>(view.current);
   const [busy, setBusy] = useState(false);
 
   async function onSubmit() {
@@ -159,8 +156,8 @@ function ActivateForm({
             Очки — производная от номера: 4-я и 7-я клетки дают 1000. */}
         <MinimaxActivationPoints value={index} onChange={setIndex} disabled={busy} />
         <p className="text-xs text-muted-foreground">
-          {checkedInToday
-            ? `Сегодня чек-ин уже был — записан ${account.weekTodayIndex ?? index}-й номер (${pointsForIndex(account.weekTodayIndex ?? index)} очков). Нажми другую кнопку, если программа ошиблась.`
+          {view.checkedInToday
+            ? `Сегодня чек-ин уже был — ${activationNumberNote(view, index)}. Нажми другую кнопку, если программа ошиблась.`
             : `Неделя аккаунта своя: 7 дней от первой активации. Сделано ${account.week.used} из ${WEEKLY_ACTIVATION_LIMIT}, осталось ${account.week.remaining}. Программа считает номер по календарю недели — если в MiniMax показано иначе, нажми нужную кнопку.`}
         </p>
       </div>

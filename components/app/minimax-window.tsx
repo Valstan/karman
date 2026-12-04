@@ -26,6 +26,11 @@ import { MinimaxActivationPoints } from './minimax-activation-points';
 
 import { WEEKLY_ACTIVATION_LIMIT, pointsForIndex } from '@/lib/accounts/weekly';
 import {
+  activationIndexDiffers,
+  activationNumberNote,
+  activationNumberView,
+} from '@/lib/accounts/activation-number';
+import {
   activateAccountOnly,
   copyAccountSecret,
   correctActivationIndex,
@@ -105,14 +110,13 @@ export function MinimaxWindow({
   //
   // Если чек-ин за сегодня уже есть, показываем ЗАПИСАННЫЙ номер (его и надо
   // поправить, если он неверен), а не предложение «на сегодня».
-  const checkedInToday = account.weekCheckedInToday;
-  const suggestedIndex = account.week.nextIndex ?? WEEKLY_ACTIVATION_LIMIT;
-  const currentIndex = checkedInToday
-    ? (account.weekTodayIndex ?? suggestedIndex)
-    : suggestedIndex;
+  //
+  // Правило «какой номер показать» — ОДНО место на оба экрана (диалог и
+  // плавающее окно): `lib/accounts/activation-number.ts`.
+  const view = activationNumberView(account);
 
   // Очки — производная от номера: 4-я и 7-я клетки дают 1000, остальные 400.
-  const [index, setIndex] = useState<number>(currentIndex);
+  const [index, setIndex] = useState<number>(view.current);
   /** Почта/пароль уже копировались — кнопка сереет (но остаётся нажимаемой). */
   const [copiedEmail, setCopiedEmail] = useState(emailCopied);
   const [copiedPassword, setCopiedPassword] = useState(false);
@@ -294,8 +298,8 @@ export function MinimaxWindow({
           disabled={busy}
         />
         <p className="w-full text-xs text-muted-foreground">
-          {checkedInToday
-            ? `Сегодня чек-ин уже был — записан ${account.weekTodayIndex ?? index}-й номер (${pointsForIndex(account.weekTodayIndex ?? index)} очков). Нажми другую кнопку, если программа ошиблась: номер и очки пересчитаются.`
+          {view.checkedInToday
+            ? `Сегодня чек-ин уже был — ${activationNumberNote(view, index)}. Нажми другую кнопку, если программа ошиблась: номер и очки пересчитаются.`
             : `${index}-я активация в неделе аккаунта (сделано ${account.week.used} из ${WEEKLY_ACTIVATION_LIMIT}) — ${pointsForIndex(index)} очков. Программа считает номер по календарю недели; если в MiniMax показано иначе — нажми нужную кнопку.`}
         </p>
 
@@ -311,8 +315,10 @@ export function MinimaxWindow({
           {/* Правка номера уже ЗАПИСАННОЙ активации (заказ владельца 08.11:
               «мало ли, если я забыл, неправильно ее поставил, или забыл вообще
               ее поменять»). Кнопка появляется, когда владелец выбрал номер,
-              отличный от записанного. */}
-          {checkedInToday && index !== (account.weekTodayIndex ?? index) ? (
+              отличный от записанного, — а записанного номера нет вовсе, то
+              есть записать его надо. Правило — `activationIndexDiffers`
+              (одно место на оба экрана). */}
+          {activationIndexDiffers(view, index) ? (
             <Button
               variant="default"
               className={GREEN_BUTTON}
