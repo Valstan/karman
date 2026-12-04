@@ -176,7 +176,7 @@ export async function exchangeDeviceCode(
   const payload = await readJson(response);
   if (!response.ok) {
     const code = stringField(payload, 'error') ?? '';
-    const error = mapError(code);
+    const error = mapVendorError(code, 'device');
     return { ok: false, error, message: errorMessage(payload) ?? code ?? `HTTP ${response.status}` };
   }
 
@@ -235,7 +235,7 @@ export async function refreshAccessToken(
     const code = stringField(payload, 'error') ?? '';
     return {
       ok: false,
-      error: code === 'invalid_grant' ? 'invalid_grant' : 'unknown',
+      error: mapVendorError(code, 'chain'),
       message: errorMessage(payload) ?? code ?? `HTTP ${response.status}`,
     };
   }
@@ -325,7 +325,7 @@ export async function signinStatus(
     const code = stringField(payload, 'error') ?? '';
     return {
       ok: false,
-      error: code === 'invalid_grant' ? 'invalid_grant' : 'unknown',
+      error: mapVendorError(code, 'chain'),
       message: errorMessage(payload) ?? code ?? `HTTP ${response.status}`,
     };
   }
@@ -361,20 +361,45 @@ export async function signinStatus(
 
 
 /** Ошибки вендера → наши коды. Неизвестное — 'unknown' с текстом вендера. */
-function mapError(code: string): DeviceFlowError {
-  switch (code) {
-    case 'authorization_pending':
-      return 'authorization_pending';
-    case 'slow_down':
-      return 'slow_down';
-    case 'expired_token':
-      return 'expired_token';
-    case 'access_denied':
-      return 'access_denied';
-    default:
-      return 'unknown';
-  }
+/**
+ * ОДНО место: у вендора два словаря кодов, и их нельзя смешивать:
+ *
+ * - **обмен device-кода** (`grant_type=…device_code`): `authorization_pending`
+ *   (владелец ещё не подтвердил), `slow_down` (опрашивать реже), `expired_token`
+ *   (код выдохся), `access_denied` (владелец отказал);
+ * - **цепочка токенов** (refresh и панель): `invalid_grant` — цепочка оборвана
+ *   вендором (refresh одноразовый, повторное использование вендор считает
+ *   злоупотреблением и отзывает цепочку).
+ *
+ * Словарь выбирается GRANT'ом запроса, а не эндпоинтом: `/oauth2/token` отвечает
+ * обоими (с кодом ответа — какой именно grant был в форме).
+ *
+ * Правило было написано ТРЕМЯ способами в трёх местах этого файла: `mapError`
+ * знала только device-словарь, а `refreshAccessToken` и `signinStatus` повторяли
+ * одну и ту же строку `code === 'invalid_grant' ? 'invalid_grant' : 'unknown'`.
+ * Две одинаковые строки — две копии одного решения: правка одной не трогает
+ * вторую, а разъезжаются они молча.
+ *
+ * Поведение прежнее: каждый словарь отдаёт ровно то, что отдавал раньше —
+ * неизвестный код вендора остаётся `'unknown'`.
+ */
+function mapVendorError(code: string, vocabulary: 'device' | 'chain'): DeviceFlowError {
+  const table = vocabulary === 'device' ? DEVICE_ERROR_CODES : CHAIN_ERROR_CODES;
+  return table[code] ?? 'unknown';
 }
+
+/** Словарь обмена device-кода. */
+const DEVICE_ERROR_CODES: Record<string, DeviceFlowError> = {
+  authorization_pending: 'authorization_pending',
+  slow_down: 'slow_down',
+  expired_token: 'expired_token',
+  access_denied: 'access_denied',
+};
+
+/** Словарь цепочки токенов (refresh и панель). */
+const CHAIN_ERROR_CODES: Record<string, DeviceFlowError> = {
+  invalid_grant: 'invalid_grant',
+};
 
 async function readJson(response: Response): Promise<Record<string, unknown>> {
   try {
