@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import {
   accountsAccount,
@@ -124,19 +124,57 @@ function ownerSession(owner: {
  * каноническое имя проекта из реестра Мозга («SARAFAN», «GONBA»). Сопоставляем по
  * имени без учёта регистра; если такого проекта ещё нет — заводим: иначе очки Сарафана
  * лягут «в никуда» и владелец не увидит, куда ушла активация.
+ *
+ * ## Что было сломано (промт КАРМАНА #1197)
+ *
+ * «Найти → завести» было двумя запросами без блокировки, а уникального
+ * ограничения на `accounts_project (user_id, name)` в базе нет (в схеме — только
+ * внешний ключ на владельца). Два параллельных запроса (потребитель обычно шлёт
+ * «дай аккаунт» и «запиши активацию» разом) оба видели «проекта нет» и заводили
+ * ПО ДВА проекта с одинаковым именем:
+ *
+ * - очки потребителя делились между двумя строками — в статистике владельца
+ *   каждый проект показывал половину;
+ * - выбор проекта при чтении шёл через `limit(1)` без порядка, то есть при двух
+ *   одноимённых строках он был ПРОИЗВОЛЬНЫМ: очки могли уехать в любую из них;
+ * - а «проект почему-то не завелся» превращался в фиктивный `id: 0` — очки
+ *   писались в проект, которого нет, и владелец их не видел нигде.
+ *
+ * Теперь: строка владельца блокируется на время поиска и заведения
+ * (`FOR UPDATE`), существующий проект выбирается ДЕТЕРМИНИРОВАННО (по id), а
+ * «завести не удалось» — ошибка, а не выдуманный id.
  */
 async function ensureJournalProject(ownerId: number, name: string): Promise<{ id: number; name: string }> {
-  const [existing] = await db
-    .select({ id: accountsProject.id, name: accountsProject.name })
-    .from(accountsProject)
-    .where(and(eq(accountsProject.userId, ownerId), sql`lower(${accountsProject.name}) = lower(${name})`))
-    .limit(1);
-  if (existing) return existing;
-  const [created] = await db
-    .insert(accountsProject)
-    .values({ userId: ownerId, name })
-    .returning({ id: accountsProject.id, name: accountsProject.name });
-  return created ?? { id: 0, name };
+  return db.transaction(async (tx) => {
+    // Замок на строке владельца: два параллельных запроса одного владельца
+    // выстраиваются в очередь, и второй увидит проект, заведённый первым.
+    // Замок именно на владельца, а не на «проект по имени»: строки проекта
+    // ещё нет, и замочить её нечем — а пустая строка не блокирует ничего.
+    await tx
+      .select({ id: authUser.id })
+      .from(authUser)
+      .where(eq(authUser.id, ownerId))
+      .for('update');
+    const [existing] = await tx
+      .select({ id: accountsProject.id, name: accountsProject.name })
+      .from(accountsProject)
+      .where(and(eq(accountsProject.userId, ownerId), sql`lower(${accountsProject.name}) = lower(${name})`))
+      // Порядок обязателен: при одноимённых строках (их могли завести и руками,
+      // и гонкой) выбор без порядка ПРОИЗВОЛЕН — и очки уезжали то в один
+      // проект, то в другой.
+      .orderBy(asc(accountsProject.id))
+      .limit(1);
+    if (existing) return existing;
+    const [created] = await tx
+      .insert(accountsProject)
+      .values({ userId: ownerId, name })
+      .returning({ id: accountsProject.id, name: accountsProject.name });
+    if (!created) {
+      // Фиктивный `id: 0` раньше уводил очки в несуществующий проект молча.
+      throw new Error(`Журнальный проект «${name}» не заведён`);
+    }
+    return created;
+  });
 }
 
 /** Разбор токена комнаты: кто зовёт, чей пул, кому в журнал. */
@@ -239,7 +277,13 @@ export async function recordObservation(
   }
 
   // Аккаунт по id ИЛИ по почте: проект не обязан знать наши внутренние id.
-  const [byId] = input.accountId
+  //
+  // Что было сломано (промт КАРМАНА #1197): «id не нашёлся → берём по почте»
+  // означало, что запрос про ОДИН аккаунт мог обслужить ДРУГОЙ: факт вендора
+  // (очки и клетка) писался в строку журнала чужого аккаунта, а `lastTokens`
+  // чужого аккаунта затирался. Идентификатор, если прислан, — истина: не
+  // нашёлся → 404, а не подмена на «похожий по почте».
+  const [account] = input.accountId
     ? await db
         .select({ id: accountsAccount.id })
         .from(accountsAccount)
@@ -250,20 +294,18 @@ export async function recordObservation(
           ),
         )
         .limit(1)
-    : [];
-  const [byEmail] = input.email
-    ? await db
-        .select({ id: accountsAccount.id })
-        .from(accountsAccount)
-        .where(
-          and(
-            sql`lower(${accountsAccount.email}) = lower(${input.email})`,
-            eq(accountsAccount.userId, caller.owner.id),
-          ),
-        )
-        .limit(1)
-    : [];
-  const account = byId ?? byEmail;
+    : input.email
+      ? await db
+          .select({ id: accountsAccount.id })
+          .from(accountsAccount)
+          .where(
+            and(
+              sql`lower(${accountsAccount.email}) = lower(${input.email})`,
+              eq(accountsAccount.userId, caller.owner.id),
+            ),
+          )
+          .limit(1)
+      : [];
   if (!account) {
     await logAudit(
       caller.roomId,
