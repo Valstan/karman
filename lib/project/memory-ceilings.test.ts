@@ -76,12 +76,25 @@ function sizeOf(relPath: string): number {
   return statSync(join(ROOT, relPath)).size;
 }
 
-/** Живая часть handoff'а: между метками. `null` — меток нет. */
+/**
+ * Живая часть handoff'а: между метками.
+ *
+ * Метки ищутся **строкой целиком**, а не поиском подстроки. Иначе гейт принимает
+ * УПОМИНАНИЕ метки в прозе за саму метку — и проверка проходит вхолостую: так и вышло
+ * после мержа PR #465, где в тексте было «с разметкой `<!-- sticker:start -->` /
+ * `<!-- sticker:end -->`», и конец стикера «находился» внутри этой фразы. Гейт, зелёный
+ * по причине, которой никто не писал, — это не гейт (тот же класс, что в нитке #1140:
+ * «найти bash» в трёх копиях).
+ *
+ * `null` — меток нет либо порядок нарушен.
+ */
 function stickerOf(source: string): string | null {
-  const start = source.indexOf(STICKER_START);
-  const end = source.indexOf(STICKER_END);
-  if (start === -1 || end === -1 || end < start) return null;
-  return source.slice(start + STICKER_START.length, end);
+  const lines = source.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trim() === STICKER_START);
+  if (start === -1) return null;
+  const end = lines.findIndex((line, index) => index > start && line.trim() === STICKER_END);
+  if (end === -1) return null;
+  return lines.slice(start + 1, end).join('\n');
 }
 
 describe('потолки служебных файлов памяти (мандат brain 30.11, D-265)', () => {
@@ -117,6 +130,12 @@ describe('потолки служебных файлов памяти (манд�
       `Живая часть handoff'а — ${size} байт, потолок ${STICKER_BYTES} байт. ` +
         'Всё, что не влезает, — в свой дом (PENDING, notes, failed-approaches, handoff-archive).',
     ).toBeLessThanOrEqual(STICKER_BYTES);
+    // Стикер — не пустота: живая часть обязана содержать строку статуса. Иначе файл с
+    // двумя соседними метками проходил бы гейт «стикер ≤16 КБ» вхолостую.
+    expect(
+      sticker ?? '',
+      "Живая часть handoff'а пуста — стикер без содержимого.",
+    ).toContain('**Status:**');
   });
 
   it('индексы грабль и журнал выполненного — в своих потолках (если появились)', () => {

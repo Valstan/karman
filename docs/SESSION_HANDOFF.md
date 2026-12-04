@@ -41,7 +41,7 @@
   автоматически, если такие файлы появятся (сейчас их в проекте нет);
 - bash-шаг `PENDING_FOLLOWUPS.md size` из `.github/workflows/ci.yml` убран: число
   осталось бы второй копией правила. Гейт живёт в `npm run test` → job `gates`;
-- handoff — **стикер** с разметкой `<!-- sticker:start -->` / `<!-- sticker:end -->`:
+- handoff — **стикер** с разметкой `sticker:start` / `sticker:end`:
   гейт меряет именно её, а весь файл — отдельно (потолок 64 КБ);
 - закрытые нитки — `docs/handoff-archive/2026-12-04-closed-threads.md` (снимок
   handoff'а на 04.12 **дословно**: нити #1153, #1140, #1123, #1102, #964, #917, #931,
@@ -158,3 +158,5 @@
 - `docs/handoff-archive/` — закрытые нитки (снимок handoff'а на 04.12);
 - `docs/gates.md` — реестр гейтов; `docs/PROJECT_LENS.md` — карта модулей;
   `docs/EXPERT_COUNCIL.md` — реестр экспертов; `docs/ARCHITECTURE.md` — решения и потоки.
+
+<!-- sticker:end -->
