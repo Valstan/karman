@@ -236,11 +236,33 @@ function withoutComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
 }
 
-/** Где объявлено правило: объявление константы или функции. */
+/**
+ * Где объявлено правило: объявление константы или функции.
+ *
+ * ## Почему регулярки БЕЗ флага `g`
+ *
+ * У глобальной регулярки `test` помнит `lastIndex` между вызовами: после
+ * удачного совпадения следующий `test` начинает искать **с места прошлого
+ * совпадения**, а не с начала. Регулярки здесь переиспользуются по всем
+ * файлам обхода — значит объявление в СЛЕДУЮЩЕМ файле, стоящее ВЫШЕ
+ * оставшегося смещения, не находилось вовсе: `test` возвращал `false`, и
+ * дубль правила проходил гейт молча.
+ *
+ * Ловушка в проекте известна и в двух других гейтах снята сразу:
+ * `lib/security/harness-one-place.test.ts` и `lib/reminders/spec-build.test.ts`
+ * — там флаг `g` убран и стоит примечание. Здесь он был забыт, а гейт — самый
+ * большой из трёх (21 + 4 + 4 правила, обход `lib/`, `components/`, `app/`).
+ *
+ * Поведение для нынешнего кода то же: правил-дублей в проекте нет, значит и
+ * набор найденных файлов не меняется. Проверка — в блоке «гейт не теряет
+ * дубль» ниже.
+ */
 function declarationsOf(sources: { file: string; source: string }[], name: string): string[] {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const constRe = new RegExp(`(?:export\\s+)?const\\s+${escaped}\\b`, 'g');
-  const fnRe = new RegExp(`(?:export\\s+)?(?:async\\s+)?function\\s+${escaped}\\b`, 'g');
+  // Без флага `g`: иначе `test` помнит lastIndex между вызовами, и объявление
+  // в следующем файле «теряется» (см. шапку функции).
+  const constRe = new RegExp(`(?:export\\s+)?const\\s+${escaped}\\b`);
+  const fnRe = new RegExp(`(?:export\\s+)?(?:async\\s+)?function\\s+${escaped}\\b`);
   const found: string[] = [];
   for (const mod of sources) {
     const source = withoutComments(mod.source);
@@ -263,8 +285,9 @@ function typeDeclarationsOf(sources: { file: string; source: string }[], name: s
   // Объявление — это `type X =` / `type X extends` / `interface X {`.
   // Импорт (`import { type X }`) объявлением НЕ считается: там после имени
   // идёт запятая или закрывающая скобка, а не знак «=».
-  const typeRe = new RegExp(`(?:export\\s+)?type\\s+${escaped}\\s*(?:=|<|extends\\b)`, 'g');
-  const ifaceRe = new RegExp(`(?:export\\s+)?interface\\s+${escaped}\\s*(?:extends\\b|\\{)`, 'g');
+  // Без флага `g` — та же причина, что в `declarationsOf` (lastIndex).
+  const typeRe = new RegExp(`(?:export\\s+)?type\\s+${escaped}\\s*(?:=|<|extends\\b)`);
+  const ifaceRe = new RegExp(`(?:export\\s+)?interface\\s+${escaped}\\s*(?:extends\\b|\\{)`);
   const found: string[] = [];
   for (const mod of sources) {
     const source = withoutComments(mod.source);
@@ -713,5 +736,77 @@ describe('форма факта описана в проекте один раз
       'страница раздела переписывает сводку по полям — это третья копия формы. ' +
         'Сводка отдаётся целиком (bonusStats={bonus})',
     ).not.toContain('bonusStats={{');
+  });
+});
+
+/**
+ * САМ гейт не должен терять дубль (промт КАРМАНА #1177).
+ *
+ * ## Что было сломано
+ *
+ * `declarationsOf` и `typeDeclarationsOf` собирали регулярки С ФЛАГОМ `g` и
+ * переиспользовали их по всем файлам обхода. У глобальной регулярки `test`
+ * помнит `lastIndex` между вызовами: после удачного совпадения следующий
+ * `test` начинает искать **с места прошлого совпадения**, а не с начала.
+ *
+ * Значит объявление в СЛЕДУЮЩЕМ по обходу файле, стоящее ВЫШЕ оставшегося
+ * смещения, просто не находилось: `test` возвращал `false`, файл не попадал
+ * в список — и дубль правила проходил гейт МОЛЧА.
+ *
+ * Ловушка в проекте известна и в двух других гейтах снята сразу:
+ * `lib/security/harness-one-place.test.ts` и `lib/reminders/spec-build.test.ts`
+ * — там флаг `g` убран и стоит примечание. Здесь он был забыт, а гейт — самый
+ * большой из трёх (21 + 4 + 4 правила, обход `lib/`, `components/`, `app/`).
+ *
+ * ## Почему это тот же класс, что «гейт проходит вхолостую»
+ *
+ * Гейт существует затем, чтобы ловить дубль правила. Если он сам дубль не
+ * видит, он выдаёт не «я не заметил проблему», а **ложную санкцию**
+ * «проблемы нет» (см. `docs/gates.md`).
+ *
+ * ## Кейс синтетический и детерминированный
+ *
+ * Канон объявлен ПОЗДНО в первом файле, дубль — РАННО во втором. На старой
+ * реализации (с флагом `g`) второй файл не виден вовсе; размеры отступов
+ * заданы так, чтобы остаток смещения заведомо перекрывал позицию дубля.
+ */
+describe('гейт «правило живёт в одном месте» не теряет дубль', () => {
+  /** Исходник-кандидат: объявление правила в начале или в конце файла. */
+  function fileWith(
+    name: string,
+    declaration: string,
+    at: 'start' | 'end',
+  ): { file: string; source: string } {
+    const padding = 'x'.repeat(300);
+    const source = at === 'end' ? `${padding}\n${declaration}\n` : `${declaration}\n${padding}\n`;
+    return { file: `${name}.ts`, source };
+  }
+
+  it('дубль объявления константы в следующем файле виден', () => {
+    const canonical = fileWith('lib/a', 'export const myRule = 1;', 'end');
+    const duplicate = fileWith('lib/b', 'export const myRule = 1;', 'start');
+    expect(
+      declarationsOf([canonical, duplicate], 'myRule'),
+      'гейт потерял дубль объявления: регулярка с флагом `g` помнит lastIndex между ' +
+        'вызовами и в следующем файле ищет уже после прошлого совпадения',
+    ).toEqual(['lib/a.ts', 'lib/b.ts']);
+  });
+
+  it('дубль объявления функции в следующем файле виден', () => {
+    const canonical = fileWith('lib/a', 'export function myRule() {}', 'end');
+    const duplicate = fileWith('lib/b', 'export function myRule() {}', 'start');
+    expect(
+      declarationsOf([canonical, duplicate], 'myRule'),
+      'гейт потерял дубль объявления функции — та же причина (lastIndex у глобальной регулярки)',
+    ).toEqual(['lib/a.ts', 'lib/b.ts']);
+  });
+
+  it('дубль объявления типа в следующем файле виден', () => {
+    const canonical = fileWith('lib/a', 'export type MyRule = string;', 'end');
+    const duplicate = fileWith('lib/b', 'export type MyRule = string;', 'start');
+    expect(
+      typeDeclarationsOf([canonical, duplicate], 'MyRule'),
+      'гейт потерял дубль объявления типа — та же причина (lastIndex у глобальной регулярки)',
+    ).toEqual(['lib/a.ts', 'lib/b.ts']);
   });
 });

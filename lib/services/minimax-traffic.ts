@@ -5,6 +5,7 @@ import { accountsAccount, accountsDailyBonus } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import { formatShortDate } from '@/lib/format';
 import { operationalDayKey, type AccountingReport } from '@/lib/accounts/accounting';
+import { shiftDate } from '@/lib/accounts/stats';
 import { accountingView } from '@/lib/services/accounting';
 import type { TrafficIssue, TrafficStats } from '@/lib/accounts/traffic';
 
@@ -96,15 +97,18 @@ export async function trafficStats(
     owner: row.projectId === null,
   }));
 
+  // День отчёта ищем ОДИН раз: четыре одинаковых `find` по `report.days` — это
+  // четыре копии одного и того же вопроса («какая строка — сегодняшняя?»).
+  const today = report.days.find((day) => day.day === report.today);
+
   return {
     label: reportLabel(report),
     total: totalRows[0]?.n ?? 0,
-    spent: report.days.find((day) => day.day === report.today)?.spentAccounts ?? 0,
-    spentPoints: report.days.find((day) => day.day === report.today)?.spentPoints ?? 0,
-    handed: report.days.find((day) => day.day === report.today)?.handed ?? 0,
-    handedPoints: report.days.find((day) => day.day === report.today)?.handedPoints ?? 0,
-    consumerTaken:
-      report.days.find((day) => day.day === report.today)?.consumerClaimed ?? 0,
+    spent: today?.spentAccounts ?? 0,
+    spentPoints: today?.spentPoints ?? 0,
+    handed: today?.handed ?? 0,
+    handedPoints: today?.handedPoints ?? 0,
+    consumerTaken: today?.consumerClaimed ?? 0,
     manual: manualCount(cells, report),
     inWork: report.balance.inWorkCells,
     balancePoints: report.balance.points,
@@ -117,17 +121,13 @@ export async function trafficStats(
 /** Подпись окна суток: '21.11 → 22.11'. */
 function reportLabel(report: AccountingReport): string {
   const today = report.today;
-  const to = nextDay(today);
+  // Календарный сдвиг на сутки — ОДНО место: `shiftDate` в
+  // `lib/accounts/stats.ts` (его же берёт `lib/accounts/rotation.ts`). Своя
+  // копия расчёта здесь означала второе место правды: правка сдвига в одном
+  // модуле не трогала бы другой, и подпись окна разошлась бы с границей
+  // суток, которую считает леджер.
+  const to = shiftDate(today, 1);
   return `${formatShortDate(today)} → ${formatShortDate(to)}`;
-}
-
-/** Следующие сутки (календарный сдвиг на сутки). */
-function nextDay(day: string): string {
-  const parts = day.split('-');
-  const shifted = new Date(
-    Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])) + 86_400_000,
-  );
-  return shifted.toISOString().slice(0, 10);
 }
 
 /**
