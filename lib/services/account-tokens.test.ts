@@ -45,6 +45,7 @@ vi.mock('@/lib/db/client', () => ({
 import {
   claimToken,
   ensureLiveAccessToken,
+  liveAccessToken,
   markAccessHandedOver,
   startNextTokenFlow,
   tokenBackedAccountIds,
@@ -340,6 +341,77 @@ describe('добыча токенов: протухший access — не «ну
     expect(started.ok).toBe(true);
     if (!started.ok) return;
     expect(started.flow.account_id).toBe(accountId);
+  });
+});
+
+/**
+ * Чтение состояния суток (`liveAccessToken`) — тот же доступ, что у потребителя,
+ * и та же цепочка, что у выдачи.
+ *
+ * ## Почему этот гейт
+ *
+ * Продление цепочки было написано в модуле ДВАЖДЫ: `refreshTokenChain` и его
+ * копия внутри `liveAccessToken` (тот же вызов вендора, та же запись новой пары
+ * с оптимистичной блокировкой по `ciphertext`, то же удаление пары на оборванной
+ * цепочке). Две копии одного правила разъезжаются молча: починили блокировку в
+ * одной — вторая продолжает затирать чужую пару.
+ *
+ * Теперь продление живёт в одном месте (`refreshTokenChain`), а этот гейт держит
+ * его поведение: живой access отдаётся как есть и refresh не тратится; протухший
+ * — продлевается, и в базе лежит новая пара.
+ */
+describe('чтение состояния суток: живой access', () => {
+  /** Пара в базе: шифротекстом, с указанным сроком жизни access. */
+  async function storePair(accountId: number, access: string, refresh: string, expired: boolean) {
+    const enc = encryptSecret(
+      JSON.stringify({ access, refresh }),
+      `accounts:account:${accountId}:token`,
+    );
+    await refs.current!.insert(accountToken).values({
+      userId: owner.id,
+      accountId,
+      ciphertext: enc.ciphertext,
+      iv: enc.iv,
+      authTag: enc.authTag,
+      expiresAt: new Date(Date.now() + (expired ? -3_600_000 : 43_200_000)).toISOString(),
+    });
+  }
+
+  it('живой access отдаётся как есть, а refresh не тратится', async () => {
+    const accountId = await makeAccount('Живой', 'live@example.test');
+    await storePair(accountId, 'ACCESS-OLD', 'REFRESH-1', false);
+
+    expect(await liveAccessToken(accountId)).toBe('ACCESS-OLD');
+    // Одноразовый refresh напрасно жечь нельзя.
+    expect(oauth.refreshAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('протухший access — цепочка продлевается, в базе новая пара', async () => {
+    const accountId = await makeAccount('Протухший', 'stale@example.test');
+    await storePair(accountId, 'ACCESS-OLD', 'REFRESH-1', true);
+
+    expect(await liveAccessToken(accountId)).toBe('ACCESS-2');
+
+    const [row] = await refs.current!
+      .select()
+      .from(accountToken)
+      .where(eq(accountToken.accountId, accountId));
+    expect(row!.ciphertext).not.toContain('ACCESS-OLD');
+    expect(row!.ciphertext).not.toContain('REFRESH-1');
+  });
+
+  it('оборванная цепочка — пара удаляется, доступа нет', async () => {
+    const accountId = await makeAccount('Оборванный', 'cut@example.test');
+    await storePair(accountId, 'ACCESS-OLD', 'REFRESH-1', true);
+    oauth.refreshAccessToken.mockResolvedValue({ ok: false, error: 'invalid_grant' });
+
+    expect(await liveAccessToken(accountId)).toBeNull();
+
+    const rows = await refs.current!
+      .select()
+      .from(accountToken)
+      .where(eq(accountToken.accountId, accountId));
+    expect(rows.length).toBe(0);
   });
 });
 

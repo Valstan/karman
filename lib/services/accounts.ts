@@ -19,10 +19,10 @@ import {
   freeBefore,
   isSpent,
   moscowToday,
-  operationalDayStart,
   sortAccounts,
   type AccountRotationRow,
 } from '@/lib/accounts/rotation';
+import { operationalDayKey } from '@/lib/accounts/accounting';
 import {
   type GroupDayUsage,
   type GroupSummary,
@@ -320,12 +320,45 @@ function lastOwnerActivation(checkIns: WeeklyCheckIn[]): string | null {
 }
 
 /**
+ * День леджера бонусов — операционные сутки (05:00 → 05:00 МСК).
+ *
+ * ## Что было сломано
+ *
+ * Правило «клетка бонуса живёт по операционным суткам» было написано в модуле
+ * ДВАЖДЫ: список аккаунтов (`listAccounts`) брал день как
+ * `moscowToday(operationalDayStart(now))`, а один аккаунт по id (`listAccount` —
+ * всплывающее окно) — как `moscowToday(now)`, то есть по КАЛЕНДАРНОЙ дате.
+ *
+ * Между 00:00 и 05:00 МСК календарная дата уже новая, а наши сутки — ещё
+ * вчерашние, и единственная свежая клетка лежит в леджере за вчера (забор в
+ * 05:00 МСК). В ночном окне всплывающее окно читало пустую строку:
+ *
+ * - `bonusOurs` — null вместо true («клетку забрали мы»);
+ * - `isSpent` — уходил в ветку «панель сказала „забрано“» и помечал аккаунт
+ *   СОЖЖЁННЫМ, тогда как список в тот же момент отдавал его свободным.
+ *
+ * Панель и всплывающее окно показывали РАЗНОЕ про один и тот же аккаунт —
+ * ровно тот класс расхождения, который в проекте запрещён.
+ *
+ * ## Где живёт правило
+ *
+ * Само правило суток объявлено ОДИН раз — `operationalDayKey()`
+ * (`lib/accounts/accounting.ts`). Здесь живёт ВЫБОР, какой день читать в леджере
+ * бонусов: он одинаков для обеих строк аккаунта, и обе берут его отсюда.
+ */
+function bonusCellDay(now: Date): string {
+  return operationalDayKey(now);
+}
+
+/**
  * Остаток очков по нашему леджеру бонусов за московские сутки (заказ владельца
  * 18.11): сколько очков лежало на аккаунте при последней нашей проверке.
  *
  * Нужен строке списка, чтобы отличить «очки забрал наш утренний обход — ждут
  * потребителя» от «очки забрал потребитель — по аккаунту работают»: у забранной
  * клетки панель отдаёт остаток, а не номинал, и без леджера эти случаи неразличимы.
+ *
+ * `today` — день леджера, см. `bonusCellDay`.
  */
 async function dailyBonusStates(
   userId: number,
@@ -400,7 +433,11 @@ export async function listAccounts(
   // единственный, где лежит свежий забор. Смотрим по операционным суткам — иначе
   // ночью (00:00–05:00) список теряет клетку вендора: приоритет тысячных и
   // «кто забрал клетку» молча выключались бы на пять часов.
-  const bonusDay = moscowToday(operationalDayStart(now));
+  //
+  // День берётся из `bonusCellDay` — тем же, что и в `listAccount`: одна строка
+  // аккаунта не может читаться двумя разными правилами (было: список — по
+  // операционным суткам, окно — по календарной дате).
+  const bonusDay = bonusCellDay(now);
   const timezoneId = options.timezoneId ?? OWNER_TIMEZONE;
   const [rows, stats, checkIns, panelStates, bonusStates] = await Promise.all([
     db
@@ -466,6 +503,12 @@ export async function listAccounts(
 /**
  * Один аккаунт по id — та же строка списка, что и в разделе (для всплывающего
  * окна). Чужой аккаунт или несуществующий — null.
+ *
+ * «Та же строка» — это контракт, а не пожелание: все правила строки (в том числе
+ * день леджера бонусов, `bonusCellDay`) берутся теми же, что и в `listAccounts`.
+ * Раньше копия правила разъехалась: список читал клетку бонуса по операционным
+ * суткам, а это окно — по календарной дате, и между 00:00 и 05:00 МСК окно и
+ * панель показывали разное про один и тот же аккаунт.
  */
 export async function listAccount(
   user: SessionUser,
@@ -486,7 +529,7 @@ export async function listAccount(
     accountUsageStats(user, accountId),
     accountCheckIns(user),
     readPanelStates(user.id, timezoneId, [accountId]),
-    dailyBonusStates(user.id, today),
+    dailyBonusStates(user.id, bonusCellDay(now)),
   ]);
   const state = weekStates(checkIns, today).get(accountId);
   const panel = panelStates.get(accountId);
