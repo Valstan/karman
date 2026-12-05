@@ -3,6 +3,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { documentsDocument, familyPerson, familyRelation } from '@/lib/db/schema';
 import type { TreePerson, TreeRelation } from '@/lib/family/kinship';
+import { pickPersonFields } from '@/lib/family/person-fields';
 import type {
   FamilyPersonCreateInput,
   FamilyPersonInput,
@@ -26,25 +27,14 @@ export type FamilyTreeData = {
 };
 
 function toPerson(row: typeof familyPerson.$inferSelect): TreePerson {
+  // Поля человека — по именам, из `lib/family/person-fields.ts`: раньше этот
+  // список был написан здесь руками (девятая копия одного правила).
+  const values = pickPersonFields(row);
   return {
     id: row.id,
-    lastName: row.lastName,
-    firstName: row.firstName,
-    middleName: row.middleName,
-    maidenName: row.maidenName,
-    nickname: row.nickname,
+    ...values,
+    // Пол из БД — строка; в дереве он либо 'm'/'f', либо пусто.
     sex: row.sex === 'm' || row.sex === 'f' ? row.sex : '',
-    born: row.born,
-    birthPlace: row.birthPlace,
-    died: row.died,
-    deathPlace: row.deathPlace,
-    residence: row.residence,
-    occupation: row.occupation,
-    nationality: row.nationality,
-    surnameMeaning: row.surnameMeaning,
-    notes: row.notes,
-    holder: row.holder,
-    isSelf: row.isSelf,
     sortOrder: row.sortOrder,
   };
 }
@@ -87,27 +77,13 @@ async function ownsAll(user: SessionUser, ids: number[]): Promise<boolean> {
  * Drizzle такую колонку НЕ трогает (`mapUpdateSet` отбрасывает undefined) —
  * то есть «не передали» и «стёрли» различаются и на записи, а не только на
  * разборе.
+ *
+ * Список полей — из `lib/family/person-fields.ts`: раньше он был написан здесь
+ * руками, и поле, добавленное в схему, в запись не попадало — значение
+ * принималось и молча терялось.
  */
 function personValues(p: FamilyPersonInput | FamilyPersonPatchInput) {
-  return {
-    lastName: p.lastName,
-    firstName: p.firstName,
-    middleName: p.middleName,
-    maidenName: p.maidenName,
-    nickname: p.nickname,
-    sex: p.sex,
-    born: p.born,
-    birthPlace: p.birthPlace,
-    died: p.died,
-    deathPlace: p.deathPlace,
-    residence: p.residence,
-    occupation: p.occupation,
-    nationality: p.nationality,
-    surnameMeaning: p.surnameMeaning,
-    notes: p.notes,
-    holder: p.holder,
-    isSelf: p.isSelf,
-  };
+  return pickPersonFields(p);
 }
 
 /** Точка отсчёта одна: новый «я» снимает флаг с прежнего. */

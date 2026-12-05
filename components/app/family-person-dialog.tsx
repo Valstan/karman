@@ -19,6 +19,11 @@ import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { createFamilyPersonAction, updateFamilyPersonAction } from '@/lib/actions/family';
 import type { TreePerson } from '@/lib/family/kinship';
+import {
+  emptyPersonValues,
+  pickPersonFields,
+  type FamilyPersonValues,
+} from '@/lib/family/person-fields';
 
 /**
  * Карточка человека древа. Одна форма на создание и правку: поля те же,
@@ -27,68 +32,22 @@ import type { TreePerson } from '@/lib/family/kinship';
  * тем же действием — человек появляется в древе сразу на своём месте.
  */
 
-export type PersonFormValues = {
-  lastName: string;
-  firstName: string;
-  middleName: string;
-  maidenName: string;
-  nickname: string;
-  sex: 'm' | 'f' | '';
-  born: string;
-  birthPlace: string;
-  died: string;
-  deathPlace: string;
-  residence: string;
-  occupation: string;
-  nationality: string;
-  surnameMeaning: string;
-  notes: string;
-  holder: string;
-  isSelf: boolean;
-};
+/**
+ * Поля формы человека древа — из `lib/family/person-fields.ts`.
+ *
+ * Набор полей объявлен там ОДИН раз; раньше он был написан здесь тремя
+ * копиями (тип формы, пустая форма, разбор формы) — и разъезжался молча:
+ * поле, добавленное в одну копию, в другие не попадало (девять копий по
+ * проекту, см. `docs/notes/1371-safe-maintenance.md`).
+ */
+export type PersonFormValues = FamilyPersonValues;
 
 export type PersonLink = { anchorId: number; as: 'parent' | 'child' | 'spouse' };
 
-const EMPTY: PersonFormValues = {
-  lastName: '',
-  firstName: '',
-  middleName: '',
-  maidenName: '',
-  nickname: '',
-  sex: '',
-  born: '',
-  birthPlace: '',
-  died: '',
-  deathPlace: '',
-  residence: '',
-  occupation: '',
-  nationality: '',
-  surnameMeaning: '',
-  notes: '',
-  holder: '',
-  isSelf: false,
-};
+const EMPTY: PersonFormValues = emptyPersonValues();
 
 function fromPerson(p: TreePerson): PersonFormValues {
-  return {
-    lastName: p.lastName,
-    firstName: p.firstName,
-    middleName: p.middleName,
-    maidenName: p.maidenName,
-    nickname: p.nickname,
-    sex: p.sex,
-    born: p.born,
-    birthPlace: p.birthPlace,
-    died: p.died,
-    deathPlace: p.deathPlace,
-    residence: p.residence,
-    occupation: p.occupation,
-    nationality: p.nationality,
-    surnameMeaning: p.surnameMeaning,
-    notes: p.notes,
-    holder: p.holder,
-    isSelf: p.isSelf,
-  };
+  return pickPersonFields(p);
 }
 
 const LINK_TITLE: Record<PersonLink['as'], string> = {
