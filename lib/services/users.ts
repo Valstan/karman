@@ -5,6 +5,7 @@ import { db } from '@/lib/db/client';
 import { authUser } from '@/lib/db/schema';
 import { hashDjangoPassword, verifyDjangoPassword } from '@/lib/auth/password';
 import { logAuthAudit } from '@/lib/services/twofactor';
+import { isUniqueViolation } from '@/lib/db/pg-error';
 import type { SessionUser } from '@/lib/auth/rbac';
 
 /**
@@ -113,19 +114,30 @@ export async function createAccount(
   }
 
   const tempPassword = generateTempPassword();
-  const [created] = await db
-    .insert(authUser)
-    .values({
-      username: input.username,
-      email: input.email,
-      firstName: input.firstName,
-      lastName: input.lastName,
-      password: hashDjangoPassword(tempPassword),
-      isActive: true,
-      isSuperuser: false,
-      isStaff: false,
-    })
-    .returning({ id: authUser.id, username: authUser.username });
+  let created: { id: number; username: string } | undefined;
+  try {
+    [created] = await db
+      .insert(authUser)
+      .values({
+        username: input.username,
+        email: input.email,
+        firstName: input.firstName,
+        lastName: input.lastName,
+        password: hashDjangoPassword(tempPassword),
+        isActive: true,
+        isSuperuser: false,
+        isStaff: false,
+      })
+      .returning({ id: authUser.id, username: authUser.username });
+  } catch (e) {
+    // Гонка двух приглашений: предпроверки выше успели увидеть «логин свободен»,
+    // а параллельный запрос занял его раньше нас. Отказ индекса
+    // `auth_user_username_key` — тот же ответ, что дала бы предпроверка. Без
+    // ловли отказ ушёл бы наружу 500-кой, и приглашение выглядело бы как
+    // «ошибка сервера», а не «логин уже занят».
+    if (!isUniqueViolation(e)) throw e;
+    return { ok: false, error: `Логин «${input.username}» уже занят` };
+  }
   if (!created) return { ok: false, error: 'Не удалось создать аккаунт' };
 
   // Две записи, как у сброса пароля: у auth_audit нет колонки detail, и «кого

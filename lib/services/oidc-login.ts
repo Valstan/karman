@@ -2,6 +2,7 @@ import 'server-only';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { authOidcIdentity, authUser } from '@/lib/db/schema';
+import { isUniqueViolation } from '@/lib/db/pg-error';
 import type { OidcClaims } from '@/lib/auth/oidc';
 
 /**
@@ -50,13 +51,20 @@ export type ResolveFailure = {
 };
 export type ResolveResult = { ok: true; login: ResolvedLogin } | ResolveFailure;
 
-export async function resolveOidcLogin(
+/**
+ * Живая привязка личности — общий шаг для обоих путей входа.
+ *
+ * null — личности нет (её надо завести). Иначе — готовый результат входа.
+ *
+ * Шаг вынесен из `resolveOidcLogin`, потому что он нужен в ДВУХ местах: при
+ * обычном входе и при гонке двух входов (когда личность завёл параллельный
+ * запрос, а наш INSERT отказал по частичному уникальному индексу).
+ */
+async function boundIdentity(
   issuer: string,
   claims: OidcClaims,
-  // ISO-строка, а не Date: колонки времени в схеме объявлены с mode:'string'.
-  now: string = new Date().toISOString(),
-): Promise<ResolveResult> {
-  // --- 1. Уже привязанная личность -------------------------------------------
+  now: string,
+): Promise<{ result: ResolveResult } | null> {
   const [existing] = await db
     .select({
       identityId: authOidcIdentity.id,
@@ -78,22 +86,35 @@ export async function resolveOidcLogin(
     )
     .limit(1);
 
-  if (existing) {
-    // Деактивированный пользователь не пускается, даже если личность привязана:
-    // отключение учётки обязано гасить ВСЕ пути входа, иначе оно декоративное.
-    if (!existing.isActive) return { ok: false, reason: 'user_inactive' };
-    await db
-      .update(authOidcIdentity)
-      // `?? undefined` — не затираем последнюю известную почту, когда ЕСА её
-      // не отдал: иначе один деградировавший вход стирал бы подпись личности
-      // в панели привязки и половину диагностики `esa_userinfo:*`.
-      .set({ lastLoginAt: now, email: claims.email ?? undefined })
-      .where(eq(authOidcIdentity.id, existing.identityId));
-    return {
+  if (!existing) return null;
+
+  // Деактивированный пользователь не пускается, даже если личность привязана:
+  // отключение учётки обязано гасить ВСЕ пути входа, иначе оно декоративное.
+  if (!existing.isActive) return { result: { ok: false, reason: 'user_inactive' } };
+  await db
+    .update(authOidcIdentity)
+    // `?? undefined` — не затираем последнюю известную почту, когда ЕСА её
+    // не отдал: иначе один деградировавший вход стирал бы подпись личности
+    // в панели привязки и половину диагностики `esa_userinfo:*`.
+    .set({ lastLoginAt: now, email: claims.email ?? undefined })
+    .where(eq(authOidcIdentity.id, existing.identityId));
+  return {
+    result: {
       ok: true,
       login: { userId: existing.userId, username: existing.username, outcome: 'existing_identity' },
-    };
-  }
+    },
+  };
+}
+
+export async function resolveOidcLogin(
+  issuer: string,
+  claims: OidcClaims,
+  // ISO-строка, а не Date: колонки времени в схеме объявлены с mode:'string'.
+  now: string = new Date().toISOString(),
+): Promise<ResolveResult> {
+  // --- 1. Уже привязанная личность -------------------------------------------
+  const bound = await boundIdentity(issuer, claims, now);
+  if (bound) return bound.result;
 
   // --- 2. Подтверждённая почта существующего пользователя ---------------------
   if (claims.emailVerified && claims.email) {
@@ -134,14 +155,27 @@ export async function resolveOidcLogin(
     }
     const user = matches[0];
     if (user) {
-      await db.insert(authOidcIdentity).values({
-        issuer,
-        subject: claims.subject,
-        userId: user.id,
-        email: claims.email,
-        origin: 'linked_by_email',
-        lastLoginAt: now,
-      });
+      try {
+        await db.insert(authOidcIdentity).values({
+          issuer,
+          subject: claims.subject,
+          userId: user.id,
+          email: claims.email,
+          origin: 'linked_by_email',
+          lastLoginAt: now,
+        });
+      } catch (e) {
+        // Гонка двух входов по одному удостоверению: предпроверка выше успела
+        // увидеть «личности нет», а параллельный запрос завёл её раньше нас.
+        // Отказ частичного индекса (`issuer, subject` / `issuer, user_id`) — это
+        // НЕ «сервер сломался»: личность уже есть, значит вход тот же. Без этой
+        // ловли отказ ушёл бы наружу 500-кой — то есть человек не смог бы войти
+        // из-за двойного клика по «войти».
+        if (!isUniqueViolation(e)) throw e;
+        const afterRace = await boundIdentity(issuer, claims, now);
+        if (afterRace) return afterRace.result;
+        return { ok: false, reason: 'not_invited' };
+      }
       return {
         ok: true,
         login: { userId: user.id, username: user.username, outcome: 'linked_by_email' },

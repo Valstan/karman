@@ -10,6 +10,7 @@ import type {
   FamilyRelationInput,
 } from '@/lib/validation/family';
 import type { SessionUser } from '@/lib/auth/rbac';
+import { isUniqueViolation } from '@/lib/db/pg-error';
 
 /**
  * Древо семьи — данные владельца и только его. Каждая мутация проверяет, что
@@ -200,7 +201,16 @@ export async function addFamilyRelation(user: SessionUser, r: FamilyRelationInpu
     )
     .limit(1);
   if (dup.length > 0) return 'exists';
-  await db.insert(familyRelation).values({ userId: user.id, kind: r.kind, fromId: r.fromId, toId: r.toId, note: r.note });
+  try {
+    await db.insert(familyRelation).values({ userId: user.id, kind: r.kind, fromId: r.fromId, toId: r.toId, note: r.note });
+  } catch (e) {
+    // Гонка двух добавлений одной связи: предпроверка успела увидеть «связи нет»,
+    // а параллельный запрос вставил её раньше нас. Отказ индекса
+    // `family_relation_uniq` — тот же ответ, что дала бы предпроверка: связь уже
+    // есть. Без ловли отказ ушёл бы наружу 500-кой.
+    if (!isUniqueViolation(e)) throw e;
+    return 'exists';
+  }
   return 'ok';
 }
 
