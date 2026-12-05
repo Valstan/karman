@@ -179,6 +179,21 @@ const RULES: Rule[] = [
     what: 'фраза о номере клетки за сегодняшний чек-ин',
     expected: 'lib/accounts/activation-number.ts',
   },
+  {
+    name: 'makeRoom',
+    what: 'вытеснение одной записи при переполнении карты счётчиков',
+    expected: 'lib/limits/counter-map.ts',
+  },
+  {
+    name: 'sweepExpired',
+    what: 'уборка просроченных записей карты счётчиков',
+    expected: 'lib/limits/counter-map.ts',
+  },
+  {
+    name: 'COUNTER_SWEEP_INTERVAL_MS',
+    what: 'как часто вычищается карта счётчиков (не чаще раза в секунду)',
+    expected: 'lib/limits/counter-map.ts',
+  },
 ];
 
 /**
