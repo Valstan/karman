@@ -9,7 +9,7 @@
  * Ключи строятся из IP и из первых символов Bearer, поэтому анонимный трафик создавал
  * запись на каждый запрос, а удалялась запись только при попадании в тот же ключ. На
  * `MemoryMax=512M` это путь к рестарт-лупу. Теперь окно истёкшие ключи вычищаются, а при
- * переполнении карта сбрасывается целиком.
+ * переполнении место освобождается вытеснением одного старого окна.
  *
  * ## Что было сломано (промт КАРМАНА #1308)
  *
@@ -43,7 +43,15 @@
  * идёт не чаще раза в секунду: на поведение это не влияет (окно, истёкшее по времени, и
  * так считается новым — `resetAt` проверяет сам `rateLimit`), а обход карты происходит
  * в 1/60 случаев.
+ *
+ * ## Где живёт правило «предел + вытеснение» (промт КАРМАНА #1358)
+ *
+ * Само правило — в `lib/limits/counter-map.ts`: одна реализация на весь проект. Здесь
+ * живёт только ПОЛИТИКА этого модуля — какое окно вытесняется первым. Такая же политика
+ * и у счётчика неудачных попыток входа (`lib/auth/login-guard.ts`); раньше правило было
+ * написано в двух местах — починили одно, а второе осталось со старым поведением.
  */
+import { makeRoom, sweepExpired } from '@/lib/limits/counter-map';
 
 /** Счётчик запросов одного ключа в текущем окне. */
 type Bucket = { count: number; resetAt: number };
@@ -63,50 +71,31 @@ export const RATE_LIMIT_MAX_PER_WINDOW = 60;
  */
 export const RATE_LIMIT_MAX_BUCKETS = 20_000;
 
-/** Как часто вычищаем истёкшие окна: не чаще раза в секунду. */
-export const RATE_LIMIT_SWEEP_INTERVAL_MS = 1_000;
-
 const buckets = new Map<string, Bucket>();
 
-/** Когда последний раз вычищали карту (момент последней уборки). */
-let lastSweepAt = 0;
-
-/** Вычистить окна, истёкшие по времени. Живые счётчики не трогает. */
-function sweepExpired(now: number): void {
-  for (const [key, bucket] of buckets) {
-    if (now >= bucket.resetAt) buckets.delete(key);
-  }
-}
-
 /**
- * Освободить место под новый ключ — ВЫТЕСНЕНИЕМ одного окна, а не обнулением всех.
+ * Политика вытеснения для карты лимита: вытесняется окно, истекающее раньше всех.
  *
- * Вытесняется окно, истекающее раньше всех: его счётчик и так почти истёк, и потерять
- * его — наименьшая потеря защиты. Остальные счётчики остаются как были, поэтому
- * исчерпанный лимит остаётся исчерпанным.
+ * Его счётчик и так почти истёк, и потерять его — наименьшая потеря защиты. Остальные
+ * счётчики остаются как были, поэтому исчерпанный лимит остаётся исчерпанным.
+ *
+ * Правило «предел + вытеснение + уборка» живёт в ОДНОМ месте на весь проект —
+ * `lib/limits/counter-map.ts` (там же живёт счётчик неудачных попыток входа,
+ * `lib/auth/login-guard.ts`).
  */
-function makeRoom(): void {
-  if (buckets.size < RATE_LIMIT_MAX_BUCKETS) return;
-  let oldestKey: string | undefined;
-  let oldestResetAt = Number.POSITIVE_INFINITY;
-  for (const [key, bucket] of buckets) {
-    if (bucket.resetAt < oldestResetAt) {
-      oldestResetAt = bucket.resetAt;
-      oldestKey = key;
-    }
-  }
-  if (oldestKey !== undefined) buckets.delete(oldestKey);
-}
+const ROOM_POLICY = {
+  limit: RATE_LIMIT_MAX_BUCKETS,
+  holds: (bucket: Bucket) => bucket.resetAt,
+};
 
 /** true — запрос разрешён; false — лимит исчерпан в текущем окне. */
 export function rateLimit(key: string, now: number = Date.now()): boolean {
-  if (now - lastSweepAt >= RATE_LIMIT_SWEEP_INTERVAL_MS) {
-    lastSweepAt = now;
-    sweepExpired(now);
-  }
+  // Уборка просроченного — не чаще раза в секунду (обход карты на каждом запросе
+  // платил бы честным клиентом за чужой мусор).
+  sweepExpired(buckets, (bucket, at) => at >= bucket.resetAt, now);
   const b = buckets.get(key);
   if (!b || now >= b.resetAt) {
-    makeRoom();
+    makeRoom(buckets, ROOM_POLICY);
     buckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
     return true;
   }

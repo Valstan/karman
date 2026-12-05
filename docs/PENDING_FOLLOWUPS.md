@@ -352,6 +352,62 @@
   **Признак:** `Object.keys(<create>.shape)` против `Object.keys(<update>.shape)`
   по каждому домену.
   `added: 2026-12-05` `last-touch: 2026-12-05` `night: ok`
+- **Имя раздела промтов сверяется по ДВУМ правилам (05.12, промт КАРМАНА #1358).**
+  `lib/prompts/section-auth.ts` → `resolveSectionByToken` сверяет токен по
+  КАНОНИЧЕСКОМУ имени раздела (`sectionSecretName`: верхний регистр, не-буквы → `_`),
+  а данные читает по СЫРОМУ имени из запроса (`listSectionPrompts` /
+  `setPromptArchivedInSection` → `eq(prompt.project, section)` — сверка точная).
+  Расходятся два места, где имя должно быть ОДНО: запрос `?project=karMAN` с
+  ВЕРНЫМ токеном проходит проверку (имя канонизируется в `PROMPTS_TOKEN_KARMAN`),
+  а данные читаются по `karMAN` → 200 с ПУСТЫМ списком, а архивирование —
+  404 «промт не найден в разделе». Плюс хуже: два разных имени раздела
+  (`Matrica RMZ` и `matrica-rmz`) дают ОДИН токен — то есть один токен открывает
+  два раздела. **Не тронуто:** правило меняет ВИДИМОЕ владельцу поведение живого
+  канала (`/api/prompts/section` — им читает Мозг), а какое имя считать
+  каноническим — решение владельца. **Что сделать:** свести имя к одному
+  правилу — резолвить раздел по реестру владельца (`prompt_project.name`) и
+  сверять токен уже с каноническим именем; неоднозначность (два раздела с одним
+  токеном) — отказ, а не выбор. **Признак:** `resolveSectionByToken` возвращает
+  сырое имя, а `sectionSecretName` — каноническое.
+  `added: 2026-12-05` `last-touch: 2026-12-05` `night: no (владелец)`
+- **«Канал не настроен» (503) написано в шести местах роутов (05.12, промт
+  КАРМАНА #1358).** `app/api/hotline/route.ts`, `app/api/hotline/presence/route.ts`,
+  `app/api/prompts/route.ts`, `app/api/prompts/projects/route.ts` — в каждом своя
+  проверка «секрет задан? → 503», а у канала промтов ещё и своя функция
+  `denied()`. Плюс `hotlineConfigured` и `promptsConfigured` — две копии
+  «секрет задан?». То же правило, что и в #1358 (одна копия правила — и починили
+  одну): правка одной копии не трогает остальные. **Что сделать:** свести в одно
+  место (например `lib/api/machine-channel.ts`) и завести правило в
+  `lib/security/one-source.test.ts`. **Признак:** шесть разных проверок
+  `configured()`/`denied()` в роутах машинных каналов.
+  `added: 2026-12-05` `last-touch: 2026-12-05` `night: ok`
+- **Набор полей человека древа семьи написан дважды — в сервисе и в клиенте
+  (05.12, промт КАРМАНА #1358).** `lib/services/family.ts` → `personValues`
+  (сервер: какие поля идут в БД) и `components/app/family-person-dialog.tsx` →
+  `fromPerson` (клиент: какие поля формы) — тела совпадают байт в байт, по 17 полей.
+  Поле, добавленное в одну копию, в другую не попадёт — и правка человека его не
+  поставит (или форма его не покажет). Соседняя слепая зона того же класса:
+  гейт `lib/validation/update-schema.test.ts` сверяет поля создания и правки
+  только для древа семьи. **Что сделать:** одно место (список полей) + сверка в
+  гейте. **Признак:** `personValues` и `fromPerson` — одинаковые тела.
+  `added: 2026-12-05` `last-touch: 2026-12-05` `night: ok`
+- **Точные дубли тел функций, найденные сканером (05.12, промт КАРМАНА #1358).**
+  Сканер тел (нормализованные идентификаторы) нашёл в `lib/`, `components/`,
+  `app/`, `scripts/` группы совпадающих тел: `deleteAccount` / `deletePayment` /
+  `deleteReminder` (`lib/services/*`), `createCreditAction` / `createDocumentAction`
+  (`lib/actions/*`), `updateCreditAction` / `updateDocumentAction` /
+  `updatePaymentAction`, `accountExists` / `creditExists` / `paymentExists`,
+  `myAccount` / `myCredit` / `myReminder`, `hashToken` / `hashBootstrapCode`,
+  `looksLikeToken` / `looksLikeBootstrapCode`, `getDocumentOwnerId` /
+  `ownedProjectId`, а также обработчики `DELETE` в
+  `app/api/secrets/grants/route.ts` и `app/api/secrets/policies/route.ts` (498
+  символов совпадения). Часть из них — разные домены с общей формой (сводить
+  можно, но не факт, что нужно), часть — копии одного правила. **Что сделать:**
+  разбирать по одному (один PR — одна тема); первым кандидатом — пара
+  `hashToken`/`hashBootstrapCode` и `looksLikeToken`/`looksLikeBootstrapCode`
+  (одно место для хэша токена). **Признак:** тела совпадают — сравнить по
+  исходникам (сканер — `tmp/`-черновик сессии, в git не лежит).
+  `added: 2026-12-05` `last-touch: 2026-12-05` `night: ok`
 
 - **Открыто по итогам аудита #057 (03.10), срок 24.10 истёк.** Отчёт —
   `docs/notes/security-audit-057-2026-10-03.md`; кодовая часть закрыта 02.11 (PR #235 +
