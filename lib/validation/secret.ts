@@ -11,8 +11,23 @@ export const secretProjectCreateSchema = z.object({
     .regex(/^[a-z0-9][a-z0-9-]{0,98}[a-z0-9]$|^[a-z0-9]$/, 'Слаг: латиница в нижнем регистре, цифры, дефис'),
 });
 
-export const secretProjectUpdateSchema = secretProjectCreateSchema.extend({
+/**
+ * Правка комнаты — схема написана ПОИМЕННО, а не через
+ * `secretProjectCreateSchema.extend(...)`.
+ *
+ * В Zod v4 `.extend()` умолчаний НЕ снимает: отсутствующий ключ приходит
+ * готовым значением. Сегодня у схемы создания умолчаний нет, поэтому поведение
+ * прежнее, но одна строка `.default('')` — и правка начала бы затирать поля,
+ * которых в запросе не было (как в кредитах, промт КАРМАНА #964). Требования
+ * прежние: и название, и слаг в правке обязательны.
+ */
+export const secretProjectUpdateSchema = z.object({
   id: idValue(),
+  name: z.string().trim().min(1, 'Введите название').max(200),
+  slug: z
+    .string()
+    .trim()
+    .regex(/^[a-z0-9][a-z0-9-]{0,98}[a-z0-9]$|^[a-z0-9]$/, 'Слаг: латиница в нижнем регистре, цифры, дефис'),
 });
 
 // Имя ключа в стиле env-переменной (переиспользуется в UI-upsert и в push-по-токену).
@@ -75,9 +90,20 @@ export const secretCardCreateSchema = z.object({
   envKey: secretKeyName.optional().or(z.literal('').transform(() => undefined)),
 });
 
-export const secretCardUpdateSchema = secretCardCreateSchema
-  .omit({ projectId: true })
-  .extend({ id: idValue() });
+/**
+ * Правка карточки — схема написана ПОИМЕННО, а не через
+ * `secretCardCreateSchema.omit({ projectId }).extend(...)`.
+ *
+ * Причина та же (Zod v4 не снимает умолчания при наследовании схемы — см.
+ * `secretProjectUpdateSchema`). Требования прежние: наименование карточки в
+ * правке обязательно, `envKey` — необязателен.
+ */
+export const secretCardUpdateSchema = z.object({
+  id: idValue(),
+  title: z.string().trim().min(1, 'Введите наименование').max(500),
+  // Программное обозначение (как в env прода); пусто — личная карточка без env-связки.
+  envKey: secretKeyName.optional().or(z.literal('').transform(() => undefined)),
+});
 
 export const secretCardFieldUpsertSchema = z.object({
   cardId: idValue(),
