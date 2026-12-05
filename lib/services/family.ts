@@ -3,7 +3,12 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { documentsDocument, familyPerson, familyRelation } from '@/lib/db/schema';
 import type { TreePerson, TreeRelation } from '@/lib/family/kinship';
-import type { FamilyPersonCreateInput, FamilyPersonInput, FamilyRelationInput } from '@/lib/validation/family';
+import type {
+  FamilyPersonCreateInput,
+  FamilyPersonInput,
+  FamilyPersonPatchInput,
+  FamilyRelationInput,
+} from '@/lib/validation/family';
 import type { SessionUser } from '@/lib/auth/rbac';
 
 /**
@@ -73,9 +78,17 @@ async function ownsAll(user: SessionUser, ids: number[]): Promise<boolean> {
   return rows.length === unique.length;
 }
 
-function personValues(user: SessionUser, p: FamilyPersonInput) {
+/**
+ * Поля человека для записи.
+ *
+ * Одна функция на оба пути: в СОЗДАНИИ все поля заданы умолчаниями схемы, в
+ * ПРАВКЕ — только те, что прислали. `undefined` означает «не передали», и
+ * Drizzle такую колонку НЕ трогает (`mapUpdateSet` отбрасывает undefined) —
+ * то есть «не передали» и «стёрли» различаются и на записи, а не только на
+ * разборе.
+ */
+function personValues(p: FamilyPersonInput | FamilyPersonPatchInput) {
   return {
-    userId: user.id,
     lastName: p.lastName,
     firstName: p.firstName,
     middleName: p.middleName,
@@ -118,7 +131,7 @@ export async function createFamilyPerson(user: SessionUser, input: FamilyPersonC
       .where(eq(familyPerson.userId, user.id));
     const [row] = await tx
       .insert(familyPerson)
-      .values({ ...personValues(user, input.person), sortOrder: (maxRows[0]?.max ?? 0) + 1 })
+      .values({ userId: user.id, ...personValues(input.person), sortOrder: (maxRows[0]?.max ?? 0) + 1 })
       .returning({ id: familyPerson.id });
     const id = row!.id;
     if (input.link) {
@@ -135,12 +148,26 @@ export async function createFamilyPerson(user: SessionUser, input: FamilyPersonC
   });
 }
 
-export async function updateFamilyPerson(user: SessionUser, id: number, p: FamilyPersonInput): Promise<boolean> {
+/**
+ * Правка человека — ПАТЧ: «не передали» ≠ «стёрли».
+ *
+ * Поля, которых в запросе нет, не пишутся (см. `personValues`), поэтому правка
+ * с неполным телом не стирает остальное: имя, даты, занятие, заметки и флаг
+ * «это я». Раньше схема правки переиспользовала схему создания с её
+ * умолчаниями, отсутствующий ключ приходил готовым (`''` / `false`), а запись
+ * шла безусловно — то есть правка с неполным телом затирала человека целиком
+ * (промт КАРМАНА #1290).
+ */
+export async function updateFamilyPerson(
+  user: SessionUser,
+  id: number,
+  p: FamilyPersonPatchInput,
+): Promise<boolean> {
   return db.transaction(async (tx) => {
     if (p.isSelf) await clearSelf(tx as unknown as typeof db, user.id, id);
     const rows = await tx
       .update(familyPerson)
-      .set({ ...personValues(user, p), updatedAt: new Date().toISOString() })
+      .set({ ...personValues(p), updatedAt: new Date().toISOString() })
       .where(and(eq(familyPerson.id, id), eq(familyPerson.userId, user.id)))
       .returning({ id: familyPerson.id });
     return rows.length > 0;

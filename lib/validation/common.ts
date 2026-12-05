@@ -67,6 +67,21 @@ export const optionalMoney = z
 export const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Неверная дата');
 
 /**
+ * Слова «да» — ОДНО место на весь проект.
+ *
+ * Таблица истинности флага из формы: `true`, `'true'`, `'on'`, `'1'`, `'yes'` (в
+ * любом регистре, с пробелами вокруг) — истина; всё остальное — ложь.
+ */
+const TRUE_WORDS = ['true', 'on', '1', 'yes'];
+
+/** Разбор значения флага из формы — по таблице выше. */
+function formBooleanValue(value: boolean | string | undefined): boolean {
+  return typeof value === 'string'
+    ? TRUE_WORDS.includes(value.trim().toLowerCase())
+    : Boolean(value);
+}
+
+/**
  * Флаг из формы — ЕДИН разбор на весь проект (промт КАРМАНА #539).
  *
  * **НЕ `z.coerce.boolean()`:** под ним обычный `Boolean(v)`, а он непустую строку
@@ -88,13 +103,41 @@ export const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Неверн�
  *
  * `.optional()` обязателен: union, включающий `undefined`, не делает КЛЮЧ
  * необязательным — Zod продолжает требовать его наличия в объекте.
+ *
+ * Для схем ПРАВКИ есть вторая форма — `optionalFormBoolean`: та же таблица
+ * истинности, но «не передали» остаётся «не передали».
  */
 export const formBoolean = z
   .union([z.boolean(), z.string()])
   .optional()
-  .transform((v) =>
-    typeof v === 'string' ? ['true', 'on', '1', 'yes'].includes(v.trim().toLowerCase()) : Boolean(v),
-  );
+  .transform(formBooleanValue);
+
+/**
+ * Тот же флаг из формы, но «не передали» ОСТАЁТСЯ «не передали».
+ *
+ * ## Зачем вторая форма
+ *
+ * `formBoolean` намеренно отдаёт `false` на отсутствующем ключе: в схеме
+ * СОЗДАНИЯ «не прислал» значит «не выбрано», и флаг должен иметь значение.
+ * Для схемы ПРАВКИ это не годится: там «не передали» значит «не трогай», а
+ * присылка `false` значит «СНЯТЬ флаг».
+ *
+ * ## Почему не `.optional()` поверх `formBoolean`
+ *
+ * В Zod v4 `ZodOptional` НЕ снимает умолчание внутреннего типа: и
+ * `z.string().default('D').optional()`, и `.partial()` на объекте с
+ * `.default()` отдают отсутствующий ключ ГОТОВЫМ значением (замерено на zod
+ * 4.6.7). Поэтому `.optional()` стоит ПОСЛЕ разбора: тогда отсутствующий ключ
+ * остаётся отсутствующим, а пришедшее значение разбирается той же таблицей
+ * истинности.
+ *
+ * Одна таблица истинности на оба варианта — различается только форма, а не
+ * правило.
+ */
+export const optionalFormBoolean = z
+  .union([z.boolean(), z.string()])
+  .transform(formBooleanValue)
+  .optional();
 
 // См. примечание у `optionalMoney`: `.optional()` делает ключ опускаемым (Zod v4),
 // финальный `.transform(v ?? null)` держит контракт absent/пусто → null.

@@ -33,8 +33,23 @@ export const bankCreateSchema = z.object({
   website: httpUrl,
 });
 
-export const bankUpdateSchema = bankCreateSchema.partial().extend({
+/**
+ * Правка банка — схема написана ПОИМЕННО, а не через `bankCreateSchema.partial()`.
+ *
+ * В Zod v4 `.partial()` умолчаний НЕ снимает: отсутствующий ключ приходит
+ * готовым значением. Сегодня у схемы создания умолчаний нет, поэтому поведение
+ * прежнее, но одна строка `.default('')` — и правка начала бы затирать поля,
+ * которых в запросе не было (как в кредитах, промт КАРМАНА #964). Набор полей
+ * и требования — как прежде: `name` в правке необязателен (его снимал
+ * `.partial()`), остальные — как в создании.
+ */
+export const bankUpdateSchema = z.object({
   id: idValue(),
+  name: z.string().trim().min(1, 'Введите название').max(200).optional(),
+  address: z.string().trim().max(2000).optional().nullable(),
+  phone: z.string().trim().max(20).optional().nullable(),
+  email: z.string().trim().max(254).optional().nullable(),
+  website: httpUrl,
 });
 
 export type BankCreateInput = z.infer<typeof bankCreateSchema>;
