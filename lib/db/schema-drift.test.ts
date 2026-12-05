@@ -59,10 +59,20 @@ import * as schema from '@/lib/db/schema';
  *    (`WHERE` есть/нет) и набор колонок. Текст предиката Postgres приводит к
  *    своему виду (`(state = 'pending'::text)`), поэтому сравнивать его посимвольно
  *    — ловушка; текст написан в `schema.ts` рядом с тем правилом, которое он
- *    держит;
- *  - **первичные ключи** — они объявлены в коде иначе (`.primaryKey()`), и
- *    сверка ПК — отдельная тема (в базе PK на `auth_totp.user_id` и
- *    `hotline_presence.label`, а не на `id`).
+ *    держит.
+ *
+ * **Первичные ключи — сверяются (промт КАРМАНА #1335).**
+ *
+ * Раньше гейт их не смотрел: «первичные ключи объявлены в коде иначе
+ * (`.primaryKey()`)» — и это была ГРАНИЦА гейта, а не свойство схемы. Слепое
+ * место закрыто: ПК сверяется в обе стороны — какие колонки в коде и какие в
+ * базе.
+ *
+ * Почему это важно: ПК — единственное ограничение, которое нельзя «добавить
+ * потом». Код, объявивший ПК на `id`, а база — на `user_id`, расходится молча:
+ * `onConflictDoUpdate` по колонке без ПК не сработает так, как ожидает код,
+ * а `db:generate` соберёт миграцию из кода — то есть расхождение уедет на
+ * прод, а не останется в репозитории.
  *
  * Источник истины — `lib/db/schema.ts`: он серен с боевой БД через
  * `pg_dump --schema-only` (2026-06-04, коммит 78de2c3). `scripts/bootstrap.sql`
@@ -373,3 +383,133 @@ describe('уникальность кода и уникальность базы
     expect(wrong.mismatched).toHaveLength(1);
   });
 });
+
+/**
+ * Первичные ключи — как их видит код и как их видит база (промт КАРМАНА #1335).
+ *
+ * ПК объявлены в коде ДВУМЯ способами, и оба — в `lib/db/schema.ts`:
+ *
+ *  - `.primaryKey()` на колонке — одиночный ПК (в `Column` это флаг `primary`);
+ *  - `primaryKey({ ... })` в описании таблицы — составной ПК (в `getTableConfig`
+ *    это `primaryKeys`).
+ *
+ * База отдаёт ПК через `pg_index`: `indisprimary` + состав `indkey`.
+ *
+ * Сверка — в обе стороны: колонки ПК в коде и в базе должны совпадать.
+ */
+type CodePrimary = { table: string; columns: string[] };
+
+/** Первичный ключ, объявленный в `lib/db/schema.ts`. */
+function codePrimaryKeys(): CodePrimary[] {
+  const out: CodePrimary[] = [];
+  for (const value of Object.values(schema)) {
+    if (!isTable(value)) continue;
+    const config = getTableConfig(value);
+    // Составной ПК, объявленный таблицей.
+    for (const pk of config.primaryKeys ?? []) {
+      out.push({
+        table: config.name,
+        columns: pk.columns.map((column) => column.name).sort(),
+      });
+    }
+    // Одиночный ПК, объявленный на колонке.
+    const single = Object.values(config.columns)
+      .filter((column) => (column as { primary?: boolean }).primary === true)
+      .map((column) => column.name);
+    if (single.length > 0) {
+      out.push({ table: config.name, columns: single.sort() });
+    }
+  }
+  return out;
+}
+
+/** Первичные ключи, которые держит база. */
+async function dbPrimaryKeys(): Promise<CodePrimary[]> {
+  const rows = await pg!.query<{ table_name: string; column_name: string }>(
+    `select c.relname as table_name, a.attname as column_name
+       from pg_index i
+       join pg_class c on c.oid = i.indrelid
+       join pg_namespace n on n.oid = c.relnamespace
+       join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+      where i.indisprimary and n.nspname = 'public'
+      order by c.relname, a.attname`,
+  );
+  const byTable = new Map<string, string[]>();
+  for (const row of rows.rows) {
+    const list = byTable.get(row.table_name) ?? [];
+    list.push(row.column_name);
+    byTable.set(row.table_name, list);
+  }
+  return [...byTable.entries()].map(([table, columns]) => ({ table, columns: columns.sort() }));
+}
+
+/** Расхождение первичных ключей между кодом и базой. */
+function comparePrimaries(code: CodePrimary[], db: CodePrimary[]): string[] {
+  const mismatch: string[] = [];
+  const dbByTable = new Map(db.map((item) => [item.table, item.columns.join(',')]));
+  const codeByTable = new Map(code.map((item) => [item.table, item.columns.join(',')]));
+
+  for (const item of code) {
+    const inDb = dbByTable.get(item.table);
+    if (inDb === undefined) {
+      mismatch.push(`${item.table}: в коде ПК на (${item.columns.join(', ')}), в базе ПК нет`);
+      continue;
+    }
+    if (inDb !== item.columns.join(',')) {
+      mismatch.push(`${item.table}: в коде ПК на (${item.columns.join(', ')}), в базе — на (${inDb})`);
+    }
+  }
+  for (const item of db) {
+    if (!codeByTable.has(item.table)) {
+      mismatch.push(`${item.table}: в базе ПК на (${item.columns.join(', ')}), в коде ПК нет`);
+    }
+  }
+  return mismatch;
+}
+
+describe('первичный ключ кода и первичный ключ базы — одно и то же (промт КАРМАНА #1335)', () => {
+  it('колонки первичного ключа совпадают в коде и в базе', async () => {
+    const mismatch = comparePrimaries(codePrimaryKeys(), await dbPrimaryKeys());
+    expect(
+      mismatch,
+      'Первичный ключ кода разошёлся с первичным ключом базы. ПК — единственное ' +
+        'ограничение, которое нельзя «добавить потом»: onConflict по колонке без ПК ' +
+        'не сработает так, как ожидает код, а db:generate собирает миграцию ИЗ КОДА — ' +
+        'то есть расхождение уедет на прод, а не останется в репозитории.',
+    ).toEqual([]);
+  });
+
+  it('гейт сверяет ПК у всех таблиц, а не вхолостую', async () => {
+    const code = codePrimaryKeys();
+    const db = await dbPrimaryKeys();
+    // Списки не пустые и одинаковой длины: иначе сверка ничего не проверяет,
+    // а «зелёный гейт» ничем не отличается от гейта, который не работает.
+    expect(code.length, 'в коде не найдено ни одного первичного ключа').toBeGreaterThan(10);
+    expect(db.length, 'в базе не найдено ни одного первичного ключа').toBeGreaterThan(10);
+    expect(code.length).toBe(db.length);
+  });
+
+  it('гейт видит расхождение первичного ключа (негативный контроль)', () => {
+    // Сверка обязана видеть расхождение на синтетическом примере: гейт, который
+    // ничего не находит, неотличим от гейта, который проверяет и не находит.
+    const same = comparePrimaries(
+      [{ table: 't', columns: ['a'] }],
+      [{ table: 't', columns: ['a'] }],
+    );
+    expect(same).toEqual([]);
+
+    // Другие колонки — расхождение.
+    expect(
+      comparePrimaries([{ table: 't', columns: ['a'] }], [{ table: 't', columns: ['b'] }]),
+    ).toHaveLength(1);
+    // ПК в коде, но нет в базе — расхождение.
+    expect(
+      comparePrimaries([{ table: 't', columns: ['a'] }], []),
+    ).toHaveLength(1);
+    // ПК в базе, но нет в коде — расхождение.
+    expect(
+      comparePrimaries([], [{ table: 't', columns: ['a'] }]),
+    ).toHaveLength(1);
+  });
+});
+

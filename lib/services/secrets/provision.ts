@@ -3,6 +3,7 @@ import { and, count, eq, isNull, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { authUser, secretsCard, secretsItem, secretsProject, secretsToken } from '@/lib/db/schema';
 import { ACTOR_SYSTEM } from '@/lib/secrets/actor';
+import { isUniqueViolation } from '@/lib/db/pg-error';
 import { generateToken } from '@/lib/secrets/token';
 import { isoNow, logAudit } from './internal';
 
@@ -69,21 +70,31 @@ export async function provisionRoom(
   }
 
   const t = generateToken();
-  const projectId = await db.transaction(async (tx) => {
-    const [created] = await tx
-      .insert(secretsProject)
-      .values({ userId: owner.id, name: name ?? slug, slug })
-      .returning({ id: secretsProject.id });
-    const id = created!.id;
-    await tx.insert(secretsToken).values({
-      projectId: id,
-      name: 'self-serve rw',
-      tokenPrefix: t.prefix,
-      tokenHash: t.hash,
-      canWrite: true,
+  let projectId: number;
+  try {
+    projectId = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(secretsProject)
+        .values({ userId: owner.id, name: name ?? slug, slug })
+        .returning({ id: secretsProject.id });
+      const id = created!.id;
+      await tx.insert(secretsToken).values({
+        projectId: id,
+        name: 'self-serve rw',
+        tokenPrefix: t.prefix,
+        tokenHash: t.hash,
+        canWrite: true,
+      });
+      return id;
     });
-    return id;
-  });
+  } catch (e) {
+    // Гонка двух самообслуживаний одного slug: предпроверка выше успела увидеть
+    // «комнаты нет», а параллельный запрос завёл её раньше нас. Отказ индекса
+    // `secrets_project_user_slug_uq` — тот же 409, что дала бы предпроверка.
+    if (!isUniqueViolation(e)) throw e;
+    await logAudit(null, null, 'provision_error', `комната «${slug}» уже существует`, ip, ACTOR_SYSTEM);
+    return { ok: false, status: 409, error: 'Комната с таким slug уже существует' };
+  }
   await logAudit(projectId, null, 'provision', `комната «${slug}» + rw-токен (self-serve)`, ip, ACTOR_SYSTEM);
   return { ok: true, projectId, slug, token: t.token, tokenPrefix: t.prefix };
 }
@@ -126,19 +137,35 @@ async function provisionFirstToken(
   }
 
   const t = generateToken();
-  await db.transaction(async (tx) => {
-    await tx
-      .update(secretsToken)
-      .set({ revokedAt: isoNow() })
-      .where(and(eq(secretsToken.projectId, projectId), isNull(secretsToken.revokedAt)));
-    await tx.insert(secretsToken).values({
-      projectId,
-      name: 'self-serve rw (first token)',
-      tokenPrefix: t.prefix,
-      tokenHash: t.hash,
-      canWrite: true,
+  try {
+    await db.transaction(async (tx) => {
+      await tx
+        .update(secretsToken)
+        .set({ revokedAt: isoNow() })
+        .where(and(eq(secretsToken.projectId, projectId), isNull(secretsToken.revokedAt)));
+      await tx.insert(secretsToken).values({
+        projectId,
+        name: 'self-serve rw (first token)',
+        tokenPrefix: t.prefix,
+        tokenHash: t.hash,
+        canWrite: true,
+      });
     });
-  });
+  } catch (e) {
+    // Тот же класс, что и в `provisionRoom`: отказ индекса `secrets_token_hash_uq`
+    // — это «такой токен уже есть», а не «сервер сломался». Ловим и отдаём тот же
+    // 409, что и предпроверка выше.
+    if (!isUniqueViolation(e)) throw e;
+    await logAudit(
+      projectId,
+      null,
+      'provision_denied',
+      `комната «${slug}» уже существует`,
+      ip,
+      ACTOR_SYSTEM,
+    );
+    return { ok: false, status: 409, error: 'Комната с таким slug уже существует' };
+  }
   await logAudit(
     projectId,
     null,

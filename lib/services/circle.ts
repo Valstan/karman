@@ -11,6 +11,7 @@ import {
 } from '@/lib/db/schema';
 import { memberIsActive, memberState, type MemberState } from '@/lib/circle/state';
 import { displayName, emptyProfile, type ProfileValues } from '@/lib/profile/fields';
+import { isUniqueViolation } from '@/lib/db/pg-error';
 import { loadDocumentParts, groupFieldsByDocument, groupFilesByDocument } from './documents/parts';
 import type { SessionUser } from '@/lib/auth/rbac';
 
@@ -403,7 +404,17 @@ export async function inviteToCircle(
     return { ok: true };
   }
 
-  await db.insert(circleMember).values({ circleId, userId: target.id });
+  try {
+    await db.insert(circleMember).values({ circleId, userId: target.id });
+  } catch (e) {
+    // Гонка двух приглашений: предпроверка выше успела увидеть «строки нет», а
+    // параллельный запрос вставил её раньше нас. Отказ индекса `circle_member_unique`
+    // — это тот же ответ, что дала бы предпроверка, только внятный: без этой
+    // ловли отказ ушёл бы наружу 500-кой, и человек увидел бы «ошибка сервера»
+    // вместо «этот человек уже в круге».
+    if (!isUniqueViolation(e)) throw e;
+    return { ok: false, error: 'Этот человек уже участвует в круге' };
+  }
   return { ok: true };
 }
 

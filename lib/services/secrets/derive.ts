@@ -3,6 +3,7 @@ import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { secretsAudit, secretsItem, secretsProject } from '@/lib/db/schema';
 import { decryptSecret, encryptSecret, secretAad } from '@/lib/secrets/crypto';
+import { isUniqueViolation } from '@/lib/db/pg-error';
 import { actorRoom } from '@/lib/secrets/actor';
 import { isoNow, logAudit } from './internal';
 import { activeGrantsFor, resolveApiToken } from './token';
@@ -231,19 +232,38 @@ export async function deriveSecretByToken(
 
   const enc = encryptSecret(value, secretAad(tok.projectId, input.target_key));
   const now = isoNow();
-  await db
-    .insert(secretsItem)
-    .values({
-      projectId: tok.projectId,
-      key: input.target_key,
-      ciphertext: enc.ciphertext,
-      iv: enc.iv,
-      authTag: enc.authTag,
-      originProjectId,
-      originKey,
-      derivedBy: tok.projectId,
-      derivedAt: now,
-    });
+  try {
+    await db
+      .insert(secretsItem)
+      .values({
+        projectId: tok.projectId,
+        key: input.target_key,
+        ciphertext: enc.ciphertext,
+        iv: enc.iv,
+        authTag: enc.authTag,
+        originProjectId,
+        originKey,
+        derivedBy: tok.projectId,
+        derivedAt: now,
+      });
+  } catch (e) {
+    // Гонка двух выводов под одно имя: предпроверка выше успела увидеть «имени
+    // нет», а параллельный запрос занял его раньше нас. Отказ индекса
+    // `secrets_item_project_key_uq` — тот же 409, что дала бы предпроверка.
+    if (!isUniqueViolation(e)) throw e;
+    await logAudit(
+      tok.projectId,
+      tok.id,
+      'derive_denied',
+      `имя ${input.target_key} уже занято своим секретом`,
+      ip,
+    );
+    return {
+      ok: false,
+      status: 409,
+      error: 'В комнате уже есть секрет под таким именем',
+    };
+  }
 
   // Аудит получателя: что выведено и откуда.
   await logAudit(
