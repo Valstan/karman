@@ -224,6 +224,11 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 - `lib/circle/` — состояние круга (приглашения, согласия).
 - `lib/family/` — родство и раскладка дерева. Раскладка покрыта
   `lib/family/layout.test.ts` (промт КАРМАНА #1123 — раньше модуль был без теста).
+  `lib/family/person-fields.ts` — **набор полей человека древа в одном месте**
+  (канон): его читают сервер (`lib/services/family.ts`), клиент
+  (`components/app/family-person-dialog.tsx`) и гейт
+  `lib/family/person-fields.test.ts`; схемы Zod и таблица `family_person`
+  сверяются с ним (промт КАРМАНА #1371).
 - `lib/export/` — сборка выгрузок (`.docx`, `.txt`, `.zip`, «Поделиться»).
 - `lib/search/` — поиск по спискам (tiered).
 - `lib/storage/` — медиа на ФС: пути и хранение.

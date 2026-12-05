@@ -12,29 +12,28 @@
  * сват), но в семейном древе они путают больше, чем объясняют.
  */
 
-export type Sex = 'm' | 'f' | '';
+import type { FamilyPersonSex, FamilyPersonValues } from './person-fields';
 
+/**
+ * Пол человека: 'm' | 'f' | '' (не указан).
+ *
+ * Объявлен в `lib/family/person-fields.ts` — вместе с набором полей: пол — это
+ * одно из полей человека, а не отдельное правило.
+ */
+export type Sex = FamilyPersonSex;
+
+/**
+ * Человек древа — как его видит клиент.
+ *
+ * Это `id` и порядок в дереве плюс ПОЛЯ ЧЕЛОВЕКА, взятые из одного места
+ * (`lib/family/person-fields.ts`). Раньше набор полей был написан здесь
+ * восемнадцатью строками — девятой копией одного и того же правила (см.
+ * `docs/notes/1371-safe-maintenance.md`).
+ */
 export type TreePerson = {
   id: number;
-  lastName: string;
-  firstName: string;
-  middleName: string;
-  maidenName: string;
-  nickname: string;
-  sex: Sex;
-  born: string;
-  birthPlace: string;
-  died: string;
-  deathPlace: string;
-  residence: string;
-  occupation: string;
-  nationality: string;
-  surnameMeaning: string;
-  notes: string;
-  holder: string;
-  isSelf: boolean;
   sortOrder: number;
-};
+} & FamilyPersonValues;
 
 export type TreeRelation = {
   id: number;
