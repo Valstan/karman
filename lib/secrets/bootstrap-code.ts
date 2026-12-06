@@ -1,4 +1,5 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
+import { hashSecret, looksLikePrefixed } from './secret-key';
 
 /**
  * Одноразовый bootstrap-код комнаты («времянка»). Владелец выпускает его, называет
@@ -10,6 +11,10 @@ import { createHash, randomBytes } from 'node:crypto';
  *
  * Энтропия 192 бита: код живёт минуты, но подбор всё равно должен быть
  * невозможен, а не «маловероятен за время жизни».
+ *
+ * Правила «как хэшируется секретная строка» и «как она отсевается по форме»
+ * живут в ОДНОМ месте — `lib/secrets/secret-key.ts` (здесь была вторая копия,
+ * промт КАРМАНА #1421). Здесь — только префикс и энтропия этого класса строк.
  *
  * Чистый модуль (без `server-only`) — юнит-тестируется.
  */
@@ -24,9 +29,9 @@ export const BOOTSTRAP_TTL_MAX_MINUTES = 1440;
 
 export type GeneratedBootstrapCode = { code: string; prefix: string; hash: string };
 
-/** SHA-256-хэш кода (hex) — то, что лежит в БД. */
+/** SHA-256-хэш кода (hex) — то, что лежит в БД. Канон — `lib/secrets/secret-key.ts`. */
 export function hashBootstrapCode(code: string): string {
-  return createHash('sha256').update(code, 'utf8').digest('hex');
+  return hashSecret(code);
 }
 
 /** Новый код: `skb_<base64url(24B)>`. Возвращает сам код (показать раз), prefix и хэш. */
@@ -37,7 +42,7 @@ export function generateBootstrapCode(): GeneratedBootstrapCode {
 
 /** Похоже ли значение на времянку (быстрый отсев до запроса в БД). */
 export function looksLikeBootstrapCode(value: string): boolean {
-  return value.startsWith(CODE_PREFIX) && value.length > CODE_PREFIX.length + 20;
+  return looksLikePrefixed(value, CODE_PREFIX);
 }
 
 /** Срок в допустимых границах; мусор и выход за границы — к дефолту/краю, а не к ошибке. */

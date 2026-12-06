@@ -10,6 +10,7 @@ import {
 } from '@/lib/db/schema';
 import { decryptSecret, encryptSecret, secretAad } from '@/lib/secrets/crypto';
 import { hashToken, looksLikeToken } from '@/lib/secrets/token';
+import { createSecretKeyMap, secretKeyMapToObject } from '@/lib/secrets/secret-key';
 import { actorPassport, actorToken } from '@/lib/secrets/actor';
 import { resolveGrants, type GrantAlias } from '@/lib/secrets/grant';
 import { isoNow, logAudit } from './internal';
@@ -133,9 +134,24 @@ export async function pullByToken(
       .from(secretsItem)
       .where(eq(secretsItem.projectId, tok.projectId));
 
-    const secrets: Record<string, string> = {};
+    // Словарь ключей — MAP, а не объект: имя ключа задаёт владелец комнаты, и
+    // среди законных env-имён есть имена СВОЙСТВ `Object.prototype`
+    // (`constructor`, `toString`, `valueOf`, `__proto__`).
+    //
+    // На объекте это ломало два контракта:
+    //
+    //  - проверка «есть ли ключ» через `in` смотрела в прототип, и `constructor`
+    //    считался найденным в ПУСТОМ словаре — промах ключа проходил как «есть»,
+    //    и потребитель получал тихий `200 {"secrets":{}}` вместо громкого 404 с
+    //    `missing` (G331: «пустая выдача обязана быть громкой»);
+    //  - присваивание `dict['__proto__'] = value` уходило в СЕТТЕР прототипа:
+    //    значение не создавало свойство и терялось — секрет, заведённый под
+    //    таким именем, не доезжал до потребителя НИКОГДА.
+    //
+    // В `Map` имя ключа — данные, а не свойство (канон — `lib/secrets/secret-key.ts`).
+    const secrets = createSecretKeyMap();
     for (const r of rows) {
-      secrets[r.key] = decryptSecret(r, secretAad(tok.projectId, r.key));
+      secrets.set(r.key, decryptSecret(r, secretAad(tok.projectId, r.key)));
     }
 
     // Ключи, выданные другими комнатами (grant): значение не копировалось —
@@ -144,21 +160,23 @@ export async function pullByToken(
     // существовать — тогда выдача просто не даёт значения.
     const granted = await activeGrantsFor(tok.projectId);
     const delivered: GrantAlias[] = [];
-    for (const g of resolveGrants(Object.keys(secrets), granted).applied) {
+    for (const g of resolveGrants([...secrets.keys()], granted).applied) {
       const [src] = await db
         .select({ ciphertext: secretsItem.ciphertext, iv: secretsItem.iv, authTag: secretsItem.authTag })
         .from(secretsItem)
         .where(and(eq(secretsItem.projectId, g.sourceProjectId), eq(secretsItem.key, g.sourceKey)))
         .limit(1);
       if (!src) continue;
-      secrets[g.aliasKey] = decryptSecret(src, secretAad(g.sourceProjectId, g.sourceKey));
+      secrets.set(g.aliasKey, decryptSecret(src, secretAad(g.sourceProjectId, g.sourceKey)));
       delivered.push(g);
     }
 
     await db.update(secretsToken).set({ lastUsedAt: isoNow() }).where(eq(secretsToken.id, tok.id));
 
     if (wanted !== undefined) {
-      const missing = wanted.filter((k) => !(k in secrets));
+      // Промах — по СВОИМ ключам словаря: `in` смотрел бы в прототип и считал бы
+      // `constructor` найденным в пустой комнате (тихий 200 вместо 404).
+      const missing = wanted.filter((k) => !secrets.has(k));
       if (missing.length > 0) {
         await logAudit(tok.projectId, tok.id, 'pull_miss', missing.join(','), ip, actor);
         return {
@@ -176,11 +194,11 @@ export async function pullByToken(
         ip,
         actor,
       );
-      const picked: Record<string, string> = {};
+      const picked = createSecretKeyMap();
       for (const k of wanted) {
-        picked[k] = secrets[k]!;
+        picked.set(k, secrets.get(k)!);
       }
-      return { ok: true, secrets: picked };
+      return { ok: true, secrets: secretKeyMapToObject(picked) };
     }
 
     await logAudit(
@@ -194,7 +212,7 @@ export async function pullByToken(
       actor,
     );
     await logGrantReads(tok.projectId, delivered, ip, actor);
-    return { ok: true, secrets };
+    return { ok: true, secrets: secretKeyMapToObject(secrets) };
   } catch {
     // Например, SECRETS_MASTER_KEY не задан/неверен — расшифровка невозможна.
     await logAudit(tok.projectId, tok.id, 'pull_error', 'ошибка расшифровки (мастер-ключ?)', ip, actor);

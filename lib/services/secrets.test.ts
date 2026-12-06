@@ -33,6 +33,7 @@ import {
   updateProject,
 } from '@/lib/services/secrets';
 import { generateToken, hashToken } from '@/lib/secrets/token';
+import { encryptSecret, secretAad } from '@/lib/secrets/crypto';
 
 /**
  * R1, инварианты доступа `secrets.ts` (1300 строк авторизации чужих секретов),
@@ -186,6 +187,84 @@ describe('изоляция комнат', () => {
       error: 'Не найдено ключей: 1 из 2',
       missing: ['MISSING'],
     });
+  });
+});
+
+/**
+ * Имя ключа — ДАННЫЕ, а не свойство объекта (промт КАРМАНА #1421).
+ *
+ * Имя ключа задаёт владелец комнаты, и законное env-имя может совпадать с именем
+ * СВОЙСТВА `Object.prototype` (`constructor`, `toString`, `valueOf`, `__proto__`).
+ * Словарь выдачи, собранный на обычном объекте, этим именем ломался дважды:
+ *
+ *  - проверка «есть ли ключ» через `in` смотрела в прототип: `constructor`
+ *    считался найденным в пустой комнате, промах проходил как «есть», и потребитель
+ *    получал тихий 200 вместо громкого 404 — ровно то, что запрещает G331;
+ *  - присваивание `dict['__proto__'] = value` уходило в СЕТТЕР прототипа, значение
+ *    не создавало свойство и терялось: секрет под таким именем не доезжал НИКОГДА.
+ */
+describe('выдача: имя ключа не путается со свойством прототипа', () => {
+  it('промах ключа `constructor` — громкий 404, а не тихий 200', async () => {
+    const room = await makeRoom('proto-miss');
+    await pushByToken(room.rwToken, null, { HAVE: '1' });
+    const res = await pullByToken(room.rwToken, null, ['HAVE', 'constructor']);
+    expect(res).toEqual({
+      ok: false,
+      status: 404,
+      error: 'Не найдено ключей: 1 из 2',
+      missing: ['constructor'],
+    });
+  });
+
+  it('пустая комната и ключ `constructor` — тоже промах, а не пустая выдача', async () => {
+    const room = await makeRoom('proto-empty');
+    const res = await pullByToken(room.rwToken, null, ['constructor']);
+    expect(res).toEqual({
+      ok: false,
+      status: 404,
+      error: 'Не найдено ключей: 1 из 1',
+      missing: ['constructor'],
+    });
+  });
+
+  it('секрет под именем `__proto__` доезжает до потребителя', async () => {
+    const room = await makeRoom('proto-key');
+    const db = refs.current!;
+    const enc = encryptSecret('значение', secretAad(room.projectId, '__proto__'));
+    await db.insert(secretsItem).values({
+      projectId: room.projectId,
+      key: '__proto__',
+      ciphertext: enc.ciphertext,
+      iv: enc.iv,
+      authTag: enc.authTag,
+    });
+
+    const res = await pullByToken(room.rwToken, null, ['__proto__']);
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error(`ожидалась выдача, получено: ${JSON.stringify(res)}`);
+    expect(Object.keys(res.secrets)).toEqual(['__proto__']);
+    expect(res.secrets['__proto__']).toBe('значение');
+    // В JSON ключ доезжает ключом, а не подменой прототипа.
+    expect(JSON.stringify(res.secrets)).toBe('{"__proto__":"значение"}');
+  });
+
+  it('выдача без фильтра отдаёт секрет под именем `__proto__` целиком', async () => {
+    const room = await makeRoom('proto-all');
+    const db = refs.current!;
+    const enc = encryptSecret('значение', secretAad(room.projectId, '__proto__'));
+    await db.insert(secretsItem).values({
+      projectId: room.projectId,
+      key: '__proto__',
+      ciphertext: enc.ciphertext,
+      iv: enc.iv,
+      authTag: enc.authTag,
+    });
+
+    const res = await pullByToken(room.rwToken, null);
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error(`ожидалась выдача, получено: ${JSON.stringify(res)}`);
+    expect(Object.keys(res.secrets)).toEqual(['__proto__']);
+    expect(JSON.stringify(res.secrets)).toBe('{"__proto__":"значение"}');
   });
 });
 
