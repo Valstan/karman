@@ -199,6 +199,16 @@ const RULES: Rule[] = [
     what: 'сверка Bearer-токена с секретом машинного канала',
     expected: 'lib/api/bearer.ts',
   },
+  {
+    name: 'hashSecret',
+    what: 'SHA-256-хэш секретной строки (hex) — то, что лежит в БД',
+    expected: 'lib/secrets/secret-key.ts',
+  },
+  {
+    name: 'looksLikePrefixed',
+    what: 'отсев значения по префиксу и длине (быстрый отсев до запроса в БД)',
+    expected: 'lib/secrets/secret-key.ts',
+  },
 ];
 
 /**
@@ -1259,5 +1269,255 @@ describe('гейт входа машинных каналов видит коп�
         .filter((mod) => withoutComments(mod.source).includes('не настроен'))
         .map((mod) => mod.file),
     ).toEqual([routeCopy.file]);
+  });
+});
+
+/**
+ * Правила о секретной строке — в проекте по одному разу (промт КАРМАНА #1421).
+ *
+ * ## Что было дублем
+ *
+ * Правило «секретная строка (токен комнаты, времянка) хэшируется SHA-256 в hex и
+ * отсевается по форме ДО запроса в БД» было написано в двух модулях:
+ *
+ *  - `lib/secrets/token.ts` → `hashToken` / `looksLikeToken`;
+ *  - `lib/secrets/bootstrap-code.ts` → `hashBootstrapCode` / `looksLikeBootstrapCode`.
+ *
+ * Тела совпадали побайтно — различалось только имя параметра. Две копии — значит
+ * правка контракта разъезжается молча: правили одну, а на бою осталась вторая.
+ * Канон — `lib/secrets/secret-key.ts`.
+ *
+ * ## Почему гейт ловит по СЛЕДУ, а не по имени
+ *
+ * Копия правила может называться как угодно: четвёртая копия правила Bearer
+ * имела своих имён и прошла гейт, искавший объявления символов (нить #1390).
+ * Поэтому здесь гейт смотрит на СЛЕДЫ:
+ *
+ *  - **хэш секрета** — sha256, сведённый к строке hex;
+ *  - **отсев по форме** — «свой префикс И значение длиннее хвоста» (одно
+ *    выражение: `startsWith(…) && … .length > …`).
+ *
+ * ## Что ещё ловит: словарь ключей — не объект
+ *
+ * Имя ключа секрета задаёт владелец комнаты, и законное env-имя может совпадать
+ * с именем СВОЙСТВА `Object.prototype` (`constructor`, `toString`, `__proto__`).
+ * Словарь выдачи на обычном объекте ломал два контракта: промах ключа проходил
+ * как «есть» (тихий 200 вместо громкого 404 — G331), а секрет под именем
+ * `__proto__` терялся целиком. Поэтому в vault-коде словарь ключей — `Map`,
+ * и ниже гейт следит, чтобы словарь на объекте не появился снова.
+ */
+
+/** Канон правил о секретной строке. */
+const CANON_SECRET_KEY = 'lib/secrets/secret-key.ts';
+
+/** SHA-256 — модуль, где хэш считается. */
+const SHA256_CALL = /createHash\(\s*['"]sha256['"]\s*\)/;
+
+/** … и сведён к строке hex — модуль, где хэш кладётся в БД. */
+const HEX_DIGEST = /digest\(\s*['"]hex['"]\s*\)/;
+
+/**
+ * Отсев по форме: «свой префикс И значение длиннее хвоста» — ОДНО выражение.
+ *
+ * Оба признака нужны: по одному правило слишком широкое (`startsWith` есть в
+ * десятке модулей, `length >` — тем более).
+ */
+const PREFIX_FILTER_SHAPE = /startsWith\([^)]*\)[\s\S]{0,160}?&[\s\S]{0,160}?\.length\s*>/;
+
+/** Словарь ключей, объявленный на объекте: `const secrets: Record<string, …> = {}`. */
+const OBJECT_KEY_DICT = /(?:const|let|var)\s+\w+\s*:\s*Record<string,[^>]*>\s*=\s*\{/;
+
+/** Та же мысль через `as`: `const secrets = {} as Record<string, …>`. */
+const OBJECT_KEY_DICT_AS = /(?:const|let|var)\s+\w+\s*=\s*\{\s*as\s+Record<string,[^>]*>/;
+
+/**
+ * Исключения из правила «хэш секрета живёт в одном модуле».
+ *
+ * Список пуст не значит «правило не проверяется»: правило проверяется ВСЕГДА, а
+ * пустой список означает, что исключений нет. Исключение, о котором не помнят, —
+ * это тихая дыра, поэтому список объявлен явно (как `ALLOWED_WHOLE_CLEAR` в
+ * `lib/limits/counter-map.test.ts`).
+ */
+const ALLOWED_SHA256_HEX: Record<string, string> = {
+  'lib/auth/totp.ts':
+    'легаси-хэш recovery-кода БЕЗ соли: KDF её не изменит, иначе старые коды перестали бы ' +
+    'работать. Это ДРУГОЕ правило (KDF recovery-кода), а не хэш секрета',
+};
+
+/** Модули vault'а: там живут словари ключей и правила о секретной строке. */
+function isVaultFile(file: string): boolean {
+  return (
+    file === 'lib/services/secrets.ts' ||
+    file.startsWith('lib/services/secrets/') ||
+    file.startsWith('lib/secrets/')
+  );
+}
+
+/** Модули, где sha256-хэш сведён к строке hex. */
+function modulesHashingToHex(sources: { file: string; source: string }[]): string[] {
+  return sources
+    .filter((mod) => SHA256_CALL.test(withoutComments(mod.source)))
+    .filter((mod) => HEX_DIGEST.test(withoutComments(mod.source)))
+    .map((mod) => mod.file);
+}
+
+/** Модули, где значение отсевается по префиксу И по длине. */
+function modulesWithPrefixFilter(sources: { file: string; source: string }[]): string[] {
+  return sources
+    .filter((mod) => PREFIX_FILTER_SHAPE.test(withoutComments(mod.source)))
+    .map((mod) => mod.file);
+}
+
+/** Модули vault'а, где словарь ключей собран на объекте. */
+function modulesWithObjectKeyDict(sources: { file: string; source: string }[]): string[] {
+  return sources
+    .filter((mod) => isVaultFile(mod.file))
+    .filter((mod) => {
+      const source = withoutComments(mod.source);
+      return OBJECT_KEY_DICT.test(source) || OBJECT_KEY_DICT_AS.test(source);
+    })
+    .map((mod) => mod.file);
+}
+
+describe('правила о секретной строке написаны в проекте один раз (промт КАРМАНА #1421)', () => {
+  const sources = projectSources();
+
+  it('хэш секрета (SHA-256 в hex) живёт в одном модуле', () => {
+    const found = modulesHashingToHex(sources).filter((file) => !(file in ALLOWED_SHA256_HEX));
+    expect(
+      found,
+      'хэш секрета посчитан ещё где-то своей копией — правило живёт в двух местах и ' +
+        'разъезжается молча: правили одну копию, а вторая осталась со старым хэшем. ' +
+        'Канон — lib/secrets/secret-key.ts. Если правило действительно другое — внеси его ' +
+        'в ALLOWED_SHA256_HEX с причиной.',
+    ).toEqual([CANON_SECRET_KEY]);
+  });
+
+  it('отсев значения по префиксу и длине живёт в одном модуле', () => {
+    expect(
+      modulesWithPrefixFilter(sources),
+      'отсев секретной строки по форме написан ещё где-то своей копией — порог длины ' +
+        'разъедется молча, и одна копия будет отсекать чужой класс строк. ' +
+        'Канон — lib/secrets/secret-key.ts',
+    ).toEqual([CANON_SECRET_KEY]);
+  });
+
+  it('в vault-коде нет словаря ключей на объекте', () => {
+    expect(
+      modulesWithObjectKeyDict(sources),
+      'словарь ключей собран на обычном объекте: имя ключа задаёт владелец комнаты, и ' +
+        'законное env-имя может совпадать с именем СВОЙСТВА Object.prototype ' +
+        '(constructor, toString, __proto__). Промах такого ключа проходит как «есть» ' +
+        '(тихий 200 вместо громкого 404 — G331), а значение под именем __proto__ теряется ' +
+        'целиком. Словарь ключей — Map (канон — lib/secrets/secret-key.ts).',
+    ).toEqual([]);
+  });
+
+  it('исключения объявлены с причиной', () => {
+    for (const [file, reason] of Object.entries(ALLOWED_SHA256_HEX)) {
+      expect(reason.length, `исключение ${file} объявлено без причины`).toBeGreaterThan(20);
+    }
+  });
+});
+
+/**
+ * Гейт правил о секретной строке не должен быть слепым (промт КАРМАНА #1421).
+ *
+ * Гейт, который ничего не находит, неотличим от гейта, который проверяет и не
+ * находит. Поэтому ниже — синтетические копии правил: каждая обязана быть ВИДНА
+ * гейту, а правило, которое гейт ловить не должен, — обязано остаться незамеченным.
+ */
+describe('гейт правил о секретной строке видит копию правила', () => {
+  /** Копия хэша секрета — как была в `lib/secrets/token.ts` и `bootstrap-code.ts`. */
+  const hashCopy = {
+    file: 'lib/secrets/копия-правила.ts',
+    source: [
+      "import { createHash } from 'node:crypto';",
+      'export function hashCopy(value: string): string {',
+      "  return createHash('sha256').update(value, 'utf8').digest('hex');",
+      '}',
+    ].join('\n'),
+  };
+
+  /** Копия отсева по форме — как была в `lib/secrets/bootstrap-code.ts`. */
+  const filterCopy = {
+    file: 'lib/secrets/копия-отсева.ts',
+    source: [
+      'export function looksLikeCopy(value: string, prefix: string): boolean {',
+      '  return value.startsWith(prefix) && value.length > prefix.length + 20;',
+      '}',
+    ].join('\n'),
+  };
+
+  /** Словарь ключей на объекте — как был в `lib/services/secrets/token.ts`. */
+  const dictCopy = {
+    file: 'lib/services/secrets/копия-словаря.ts',
+    source: [
+      'export function copy(): Record<string, string> {',
+      '  const secrets: Record<string, string> = {};',
+      '  return secrets;',
+      '}',
+    ].join('\n'),
+  };
+
+  it('копия хэша видна гейту', () => {
+    expect(modulesHashingToHex([hashCopy])).toEqual([hashCopy.file]);
+  });
+
+  it('копия отсева по форме видна гейту', () => {
+    expect(modulesWithPrefixFilter([filterCopy])).toEqual([filterCopy.file]);
+  });
+
+  it('словарь ключей на объекте виден гейту', () => {
+    expect(modulesWithObjectKeyDict([dictCopy])).toEqual([dictCopy.file]);
+  });
+
+  it('сверка ХЭШЕЙ (пароль) — другое правило, гейт её не ловит', () => {
+    // Негативный контроль на широту: в проекте есть сверка хэшей пароля
+    // (`lib/auth/password.ts`) — там sha256 сводится к БУФЕРУ, а не к строке hex.
+    // Если правило начнёт ловить и её, оно станет шумным, и его выключат.
+    const passwordCompare = {
+      file: 'lib/auth/password.ts',
+      source: [
+        'function safeEqualStrings(left: string, right: string): boolean {',
+        "  const a = crypto.createHash('sha256').update(left).digest();",
+        "  const b = crypto.createHash('sha256').update(right).digest();",
+        '  return crypto.timingSafeEqual(a, b);',
+        '}',
+      ].join('\n'),
+    };
+    expect(modulesHashingToHex([passwordCompare])).toEqual([]);
+  });
+
+  it('«непустое значение» — другое правило, гейт его не ловит', () => {
+    // Негативный контроль на широту второго следа: `startsWith` без проверки
+    // длины «хвоста» — это разбор, а не отсев по форме.
+    const notAFilter = {
+      file: 'lib/api/bearer.ts',
+      source: [
+        'export function bearerValue(authHeader: string | null): string | null {',
+        "  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;",
+        '  const value = authHeader.slice(7);',
+        '  return value.length > 0 ? value : null;',
+        '}',
+      ].join('\n'),
+    };
+    expect(modulesWithPrefixFilter([notAFilter])).toEqual([]);
+  });
+
+  it('исключение по хэшу (легаси recovery-код) не считается нарушением', () => {
+    const legacy = {
+      file: 'lib/auth/totp.ts',
+      source: [
+        'export function hashRecoveryCode(code: string, salt: string | null): string {',
+        '  if (!salt) {',
+        "    return createHash('sha256').update(code, 'utf8').digest('hex');",
+        '  }',
+        "  return pbkdf2Sync(code, salt, 600000, 32, 'sha256').toString('hex');",
+        '}',
+      ].join('\n'),
+    };
+    const found = modulesHashingToHex([legacy]).filter((file) => !(file in ALLOWED_SHA256_HEX));
+    expect(found).toEqual([]);
   });
 });
