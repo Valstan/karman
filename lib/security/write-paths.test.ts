@@ -5,7 +5,7 @@ import { join, relative, sep } from 'node:path';
 /**
  * Гейт таблицы путей записи (`docs/write-paths.md`, D-096 / #015).
  *
- * Три свойства, каждое ловит свой класс расхождения между кодом и документом:
+ * Четыре свойства, каждое ловит свой класс расхождения между кодом и документом:
  *
  * 1. **Каждая точка записи описана.** Новый `route.ts` или модуль `lib/actions/*` обязан
  *    появиться в таблице. Класс дефекта — «путь появился, права никто не записал»:
@@ -14,6 +14,8 @@ import { join, relative, sep } from 'node:path';
  *    Server Action: его зовут POST'ом по собственному идентификатору из чужого браузера,
  *    поэтому проверка обязана быть в самом действии.
  * 3. **Каждый пишущий HTTP-обработчик авторизован.** Публичные перечислены явно.
+ * 4. **Маркер авторизации — это ВЫЗОВ проверки, а не слово в теле роута** (промт КАРМАНА
+ *    #1421). Гейт ищет не «упоминание», а вызов функции, которая РЕШАЕТ, пущен ли запрос.
  *
  * Плюс сверка чисел из заголовка документа с тем, что насчитал код: цифры в prose молча
  * расходятся с реальностью, а на них потом ссылается следующий аудит.
@@ -63,6 +65,69 @@ const PUBLIC_WRITE_ROUTES: Record<string, string> = {
   'GET /api/auth/oidc/callback': 'state + nonce + PKCE; для link — живая сессия того же uid',
   'GET /api/health': 'только SELECT 1, сознательно публичный (сторож health_watch.sh)',
 };
+
+/**
+ * Маркеры авторизации: вызовы функций, которые РЕШАЮТ, пущен ли запрос.
+ *
+ * ## Что здесь было не так (промт КАРМАНА #1421)
+ *
+ * В списке стояли слова, которые проверкой доступа НЕ являются:
+ *
+ * - `clientIp` — извлечение адреса клиента. Единственный его смысл — ключ окна
+ *   rate-limit. Проверкой права он не был никогда;
+ * - `readSession`, `readOidcState`, `readTotpPendingUid` — чтение cookie;
+ * - `totpCodeSchema` — схема Zod, то есть разбор входа, а не решение о доступе.
+ *
+ * Пока маркер — «слово встречается в теле роута», гейт объявлял авторизованным
+ * ЛЮБОЙ пишущий обработчик, который ограничивает запрос по IP. А это ровно тот
+ * класс дефекта, ради которого гейт написан: «путь появился, права никто не
+ * записал» — новый `route.ts` без единой проверки, но с rate-limit по IP, проходил
+ * гейт ЗЕЛЁНЫМ и тихо. На этом маркере ехал единственный живой роут
+ * (`POST /api/prompts/section`), у которого настоящая проверка — токен раздела —
+ * гейту была не видна.
+ *
+ * ## Что значит «маркер» теперь
+ *
+ * - **это ВЫЗОВ** (`имя(`), а не подстрока: `readSession` больше не совпадает с
+ *   `readSessionPayload`, а `getCurrentUser` — с `getCurrentUserOrNull`;
+ * - **это решение о доступе**: функция, которая сверяет секрет, берёт живую
+ *   сессию или спрашивает разрешение у гейта.
+ *
+ * Прочие свойства гейта (что таблица описывает код, числа в документе, порядок
+ * гейта в Server Action) — прежние.
+ */
+const AUTH_MARKERS = [
+  'bearerToken',
+  'checkInternalBearer',
+  // Вход машинных каналов — канонический (`lib/api/machine-channel.ts`),
+  // промт КАРМАНА #1390: раньше здесь стояли `checkHotlineBearer` и
+  // `checkPromptsBearer`, а правило жило ещё и в четвёртой копии.
+  'machineChannelGuard',
+  'checkProvisionKey',
+  'grantsGate',
+  'getCurrentUser',
+  // Канал раздела промтов (`lib/prompts/section-auth.ts`): сверка токена РАЗДЕЛА.
+  // До правки #1421 гейту был не виден — роут ехал на маркере `clientIp`.
+  'resolveSectionByToken',
+  'loginAllowed',
+] as const;
+
+/**
+ * Функции, которые выглядят как проверка, но проверкой доступа НЕ являются.
+ *
+ * Список — обратная сторона маркеров: пока он пуст, в `AUTH_MARKERS` можно было
+ * вписать любую из этих функций, и гейт стал бы считать авторизованным роут,
+ * который НИЧЕГО не проверяет. Гейт на сам гейт: пересечение маркеров с этим
+ * списком роняет сборку (см. тест «маркер авторизации решает доступ»).
+ */
+const NOT_AUTH_MARKERS = [
+  'clientIp',
+  'readSession',
+  'readOidcState',
+  'readTotpPendingUid',
+  'totpCodeSchema',
+  'rateLimit',
+] as const;
 
 type RouteInfo = {
   /** `app/api/secrets/grants/route.ts` → `/api/secrets/grants` */
@@ -172,6 +237,33 @@ function ungatedExports(modules: ActionModule[]): string[] {
   return offenders;
 }
 
+/**
+ * Есть ли в теле обработчика ВЫЗОВ проверки доступа.
+ *
+ * Именно вызов, а не подстрока: иначе `readSession` ловил бы `readSessionPayload`,
+ * а `getCurrentUser` — `getCurrentUserOrNull`, и роут без всякой проверки проходил
+ * бы гейт по чужому слову (промт КАРМАНА #1421).
+ */
+function callsAuthGate(body: string): boolean {
+  return AUTH_MARKERS.some((marker) => new RegExp(`\\b${marker}\\s*\\(`).test(body));
+}
+
+/** Пишущие обработчики без авторизации. Ядро проверки, вынесено ради теста. */
+function unauthorizedHandlers(routes: RouteInfo[]): string[] {
+  const offenders: string[] = [];
+  for (const route of routes) {
+    for (const handler of route.handlers) {
+      if (!(WRITE_METHODS as readonly string[]).includes(handler.method)) continue;
+      const key = `${handler.method} ${route.path}`;
+      if (PUBLIC_WRITE_ROUTES[key]) continue;
+      if (!callsAuthGate(handler.body)) {
+        offenders.push(key);
+      }
+    }
+  }
+  return offenders;
+}
+
 describe('таблица путей записи (docs/write-paths.md) описывает код', () => {
   const doc = readFileSync(DOC, 'utf8');
   const routes = readRoutes();
@@ -257,37 +349,104 @@ describe('Server Actions: сессия берётся в первых строк
 
 describe('HTTP-роуты: у пишущих обработчиков есть авторизация', () => {
   const routes = readRoutes();
-  const AUTH_MARKERS = [
-    'bearerToken',
-    'checkInternalBearer',
-    // Вход машинных каналов — канонический (`lib/api/machine-channel.ts`),
-    // промт КАРМАНА #1390: раньше здесь стояли `checkHotlineBearer` и
-    // `checkPromptsBearer`, а правило жило ещё и в четвёртой копии.
-    'machineChannelGuard',
-    'checkProvisionKey',
-    'grantsGate',
-    'getCurrentUser',
-    'readSession',
-    'readOidcState',
-    'readTotpPendingUid',
-    'clientIp',
-    'loginAllowed',
-    'totpCodeSchema',
-  ];
 
   it('POST/PUT/PATCH/DELETE авторизован или публичен намеренно', () => {
-    const offenders: string[] = [];
-    for (const route of routes) {
-      for (const handler of route.handlers) {
-        if (!(WRITE_METHODS as readonly string[]).includes(handler.method)) continue;
-        const key = `${handler.method} ${route.path}`;
-        if (PUBLIC_WRITE_ROUTES[key]) continue;
-        if (!AUTH_MARKERS.some((marker) => handler.body.includes(marker))) {
-          offenders.push(key);
-        }
-      }
-    }
-    expect(offenders, 'пишущие обработчики без авторизации').toEqual([]);
+    expect(unauthorizedHandlers(routes), 'пишущие обработчики без авторизации').toEqual([]);
+  });
+
+  it('маркер авторизации решает доступ, а не просто встречается в тексте', () => {
+    // Гейт на сам гейт: маркером нельзя вписать функцию, которая ничего не решает.
+    // Пока список можно было пополнять чем угодно, в него попал `clientIp` —
+    // и любой роут, ограничивающий запрос по IP, проходил гейт как авторизованный.
+    const notChecks = AUTH_MARKERS.filter((marker) =>
+      (NOT_AUTH_MARKERS as readonly string[]).includes(marker),
+    );
+    expect(notChecks, 'маркер авторизации не решает доступ').toEqual([]);
+  });
+
+  it('маркеры не протухают: каждый живёт вызовом в роутах', () => {
+    // Маркер, которого в коде нет, — мёртвая запись: он ничего не ловит, но
+    // создаёт видимость проверки. (`readSession` был именно таким.)
+    const bodies = routes.flatMap((r) => r.handlers.map((h) => h.body)).join('\n');
+    const dead = AUTH_MARKERS.filter((marker) => !new RegExp(`\\b${marker}\\s*\\(`).test(bodies));
+    expect(dead, 'маркеры без вызова в роутах').toEqual([]);
+  });
+
+  it('гейт ловит пишущий обработчик без проверки (негативный контроль)', () => {
+    // Гейт, который нельзя уронить, — не гейт. Синтетический роут повторяет форму
+    // настоящего: ограничивает запрос по IP (clientIp + rateLimit) и пишет в базу,
+    // но НИЧЕГО не проверяет. До правки #1421 он проходил гейт зелёным.
+    const synthetic: RouteInfo[] = [
+      {
+        path: '/api/synthetic',
+        methods: ['POST'],
+        handlers: [
+          {
+            method: 'POST',
+            body: [
+              'export async function POST(req: Request) {',
+              '  const ip = clientIp(req);',
+              "  if (!rateLimit(`synthetic|${ip ?? '-'}`)) {",
+              "    return NextResponse.json({ error: 'Слишком много запросов' }, { status: 429 });",
+              '  }',
+              '  await writeIt();',
+              '  return NextResponse.json({ ok: true });',
+              '}',
+            ].join('\n'),
+          },
+        ],
+      },
+    ];
+    expect(unauthorizedHandlers(synthetic)).toEqual(['POST /api/synthetic']);
+  });
+
+  it('чтение cookie без проверки не считается авторизацией (негативный контроль)', () => {
+    // Обратная сторона правила «маркер — это вызов проверки»: чтение cookie
+    // (даже под именем, похожим на проверку сессии) доступа не даёт.
+    const synthetic: RouteInfo[] = [
+      {
+        path: '/api/synthetic-cookie',
+        methods: ['POST'],
+        handlers: [
+          {
+            method: 'POST',
+            body: [
+              'export async function POST(req: Request) {',
+              '  const payload = await readSessionPayload();',
+              '  await writeIt(payload);',
+              '  return NextResponse.json({ ok: true });',
+              '}',
+            ].join('\n'),
+          },
+        ],
+      },
+    ];
+    expect(unauthorizedHandlers(synthetic)).toEqual(['POST /api/synthetic-cookie']);
+  });
+
+  it('настоящая проверка доступа проходит гейт (контроль на широту)', () => {
+    // Гейт не должен краснеть на пустом месте: обработчик с настоящей проверкой
+    // доступа обязан считаться авторизованным.
+    const synthetic: RouteInfo[] = [
+      {
+        path: '/api/synthetic-ok',
+        methods: ['POST'],
+        handlers: [
+          {
+            method: 'POST',
+            body: [
+              'export async function POST(req: Request) {',
+              '  const denied = await machineChannelGuard(req.headers.get("authorization"), "prompts");',
+              '  if (denied) return denied;',
+              '  await writeIt();',
+              '  return NextResponse.json({ ok: true });',
+              '}',
+            ].join('\n'),
+          },
+        ],
+      },
+    ];
+    expect(unauthorizedHandlers(synthetic)).toEqual([]);
   });
 
   it('каждый публичный вход описан в таблице причин', () => {
