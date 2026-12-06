@@ -1,5 +1,4 @@
-import { runtimeSecret } from '@/lib/ecosystem/runtime-secrets';
-import { bearerValue, secretsEqual } from '@/lib/api/bearer';
+import { checkMachineChannelBearer } from '@/lib/api/machine-channel';
 
 /**
  * Машинный доступ ПРОЕКТА к своему разделу библиотеки промтов.
@@ -18,6 +17,11 @@ import { bearerValue, secretsEqual } from '@/lib/api/bearer';
  *
  * Fail-closed, как остальные каналы: секрет раздела не задан — 503
  * («не настроено»), чужой токен — 403 (не 401: токен есть, но не на этот раздел).
+ *
+ * Проверку токена берёт каноническую (`lib/api/machine-channel.ts`): правило
+ * «секрет задан? → Bearer → сверка за постоянное время» живёт в одном месте,
+ * и этот модуль отвечает только за СВОЁ — имя секрета раздела и то, что при
+ * отказе здесь 403, а не 401.
  */
 
 /**
@@ -34,18 +38,13 @@ export function sectionSecretName(section: string): string {
 }
 
 /**
- * Constant-time сравнение строк; разной длины — сразу false.
- *
- * Правило живёт в `lib/api/bearer.ts` (там же разбор Bearer) — здесь оно
- * переэкспортировано, потому что на него ссылается тест этого модуля.
- */
-export { secretsEqual };
-
-/**
  * Раздел по токену: токен должен совпасть с секретом ИМЕННО ЭТОГО раздела.
  *
  * Раздел приходит в запросе — и токен служит ему доказательством. Обойти
  * нельзя: подставить чужой раздел нельзя (секрет другого раздела не совпадёт).
+ *
+ * Причина отказа названа явно: «не настроено» — секрета раздела нет вовсе
+ * (канал выключен, 503), «чужой токен» — секрет есть, но токен не его (403).
  */
 export async function resolveSectionByToken(
   authHeader: string | null | undefined,
@@ -58,16 +57,9 @@ export async function resolveSectionByToken(
   if (!clean) {
     return { ok: false, reason: 'unauthorized' };
   }
-  const expected = await runtimeSecret(sectionSecretName(clean));
-  if (!expected) {
-    return { ok: false, reason: 'not_configured' };
-  }
-  const provided = bearerValue(authHeader);
-  if (provided === null) {
-    return { ok: false, reason: 'unauthorized' };
-  }
-  if (!secretsEqual(provided, expected)) {
-    return { ok: false, reason: 'unauthorized' };
+  const check = await checkMachineChannelBearer(authHeader, sectionSecretName(clean));
+  if (!check.ok) {
+    return { ok: false, reason: check.reason };
   }
   return { ok: true, section: clean };
 }

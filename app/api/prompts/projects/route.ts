@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { clientIp } from '@/lib/api/client-ip';
+import { machineChannelGuard } from '@/lib/api/machine-channel';
 import { rateLimit } from '@/lib/secrets/rate-limit';
-import { checkPromptsBearer, promptsConfigured } from '@/lib/prompts/auth';
 import { ownerAccount } from '@/lib/prompts/owner';
 import { listPromptSections, syncPromptProjects } from '@/lib/services/prompts';
 
@@ -15,6 +15,7 @@ import { listPromptSections, syncPromptProjects } from '@/lib/services/prompts';
  * GET — текущий список разделов владельца (для проверки, что канон доехал).
  *
  * Тот же секрет, что у записи промтов: `PROMPTS_INGEST_SECRET`, fail-closed.
+ * Вход целиком — в одном месте (`lib/api/machine-channel.ts`).
  */
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -22,12 +23,8 @@ export const dynamic = 'force-dynamic';
 const NO_STORE = { headers: { 'Cache-Control': 'no-store' } };
 
 export async function GET(req: Request) {
-  if (!(await promptsConfigured())) {
-    return NextResponse.json({ error: 'канал промтов не настроен' }, { status: 503 });
-  }
-  if (!(await checkPromptsBearer(req.headers.get('authorization')))) {
-    return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
-  }
+  const denied = await machineChannelGuard(req.headers.get('authorization'), 'prompts');
+  if (denied) return denied;
   const owner = await ownerAccount();
   if (!owner) {
     return NextResponse.json({ error: 'нет живого аккаунта владельца' }, { status: 503 });
@@ -37,12 +34,8 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  if (!(await promptsConfigured())) {
-    return NextResponse.json({ error: 'канал промтов не настроен' }, { status: 503 });
-  }
-  if (!(await checkPromptsBearer(req.headers.get('authorization')))) {
-    return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
-  }
+  const denied = await machineChannelGuard(req.headers.get('authorization'), 'prompts');
+  if (denied) return denied;
   if (!rateLimit(`prompts|${clientIp(req) ?? '-'}`)) {
     return NextResponse.json({ error: 'Слишком много запросов' }, { status: 429 });
   }

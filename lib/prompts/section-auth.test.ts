@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
-import { sectionSecretName, secretsEqual } from './section-auth';
+import { secretsEqual } from '@/lib/api/bearer';
+import { sectionSecretName } from './section-auth';
 
 /**
  * Машинный доступ проекта к своему разделу промтов: токен раздела — это
  * «PROMPTS_TOKEN_» + каноническое имя раздела. Сравнение — constant-time,
  * чтобы по времени ответа нельзя было подбирать чужой токен.
+ *
+ * Само сравнение живёт в `lib/api/bearer.ts` (одно место на проект), а этот
+ * модуль отвечает только за имя секрета раздела — поэтому и сравнение, и
+ * прежний ре-экспорт уехали в канон (промт КАРМАНА #1390).
  */
 describe('секрет раздела промтов', () => {
   it('имя секрета строится из канонического имени раздела', () => {

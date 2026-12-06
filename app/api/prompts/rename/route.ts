@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { clientIp } from '@/lib/api/client-ip';
+import { machineChannelGuard } from '@/lib/api/machine-channel';
 import { rateLimit } from '@/lib/secrets/rate-limit';
-import { checkPromptsBearer, promptsConfigured } from '@/lib/prompts/auth';
 import { ownerAccount } from '@/lib/prompts/owner';
 import { renamePromptProject } from '@/lib/services/prompts';
 
@@ -18,12 +18,8 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request) {
-  if (!(await promptsConfigured())) {
-    return NextResponse.json({ error: 'канал промтов не настроен' }, { status: 503 });
-  }
-  if (!(await checkPromptsBearer(req.headers.get('authorization')))) {
-    return NextResponse.json({ error: 'unauthorized' }, { status: 401 });
-  }
+  const denied = await machineChannelGuard(req.headers.get('authorization'), 'prompts');
+  if (denied) return denied;
   if (!rateLimit(`prompts|${clientIp(req) ?? '-'}`)) {
     return NextResponse.json({ error: 'Слишком много запросов' }, { status: 429 });
   }

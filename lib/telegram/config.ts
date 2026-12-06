@@ -1,5 +1,5 @@
 import 'server-only';
-import { timingSafeEqual } from 'node:crypto';
+import { bearerMatches } from '@/lib/api/bearer';
 
 /**
  * Ленивый резолв секретов Telegram/воркера — по образцу getSecretKey() в
@@ -42,20 +42,17 @@ export function getInternalSecret(): string {
 /**
  * Constant-time сравнение Bearer-токена запроса с общим секретом. Возвращает
  * false, если секрет не сконфигурирован (эндпоинт фактически выключен).
+ *
+ * Правило «разобрать Bearer и сверить с секретом» — каноническое
+ * (`bearerMatches`, `lib/api/bearer.ts`). Раньше здесь была СВОЯ копия: свой
+ * разбор заголовка и своё сравнение через `timingSafeEqual`. Гейт PR #445 её
+ * не увидел: он искал объявления символов, а у копии своего объявления не
+ * было (промт КАРМАНА #1390). Четвёртая копия правила — и ни одной в гейте.
  */
 export function checkInternalBearer(authHeader: string | null | undefined): boolean {
   const secret = getInternalSecret();
   if (!secret) {
     return false;
   }
-  const prefix = 'Bearer ';
-  if (!authHeader || !authHeader.startsWith(prefix)) {
-    return false;
-  }
-  const provided = Buffer.from(authHeader.slice(prefix.length));
-  const expected = Buffer.from(secret);
-  if (provided.length !== expected.length) {
-    return false;
-  }
-  return timingSafeEqual(provided, expected);
+  return bearerMatches(authHeader, secret);
 }

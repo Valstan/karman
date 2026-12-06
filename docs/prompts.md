@@ -199,7 +199,7 @@ CRLF → LF, висячие пробелы, лишние пустые строк
 | Типы | `lib/prompts/types.ts` |
 | Сервис | `lib/services/prompts.ts` |
 | Server Actions | `lib/actions/prompts.ts` |
-| Машинный API | `app/api/prompts/route.ts`, секрет — `lib/prompts/auth.ts` |
+| Машинный API | `app/api/prompts/route.ts`, секрет канала — вход `lib/api/machine-channel.ts` |
 | Интерфейс | `components/app/prompts-panel.tsx` + вкладка в `app/(app)/map/page.tsx` |
 | Тесты | `lib/services/prompts.test.ts`, `lib/prompts/normalize.test.ts` |
 | Пути записи | `docs/write-paths.md` (§2 и §3) |
