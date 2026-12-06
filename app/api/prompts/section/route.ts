@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
 import { clientIp } from '@/lib/api/client-ip';
+import {
+  SECTION_CHANNEL_NOT_CONFIGURED,
+  notConfiguredResponse,
+  unauthorizedResponse,
+} from '@/lib/api/machine-channel';
 import { rateLimit } from '@/lib/secrets/rate-limit';
 import { resolveSectionByToken } from '@/lib/prompts/section-auth';
 import { ownerAccount } from '@/lib/prompts/owner';
@@ -39,9 +44,9 @@ const NO_STORE = { headers: { 'Cache-Control': 'no-store' } };
 
 function denied(reason: 'not_configured' | 'unauthorized'): Response {
   if (reason === 'not_configured') {
-    return NextResponse.json({ error: 'канал промтов раздела не настроен' }, { status: 503 });
+    return notConfiguredResponse(SECTION_CHANNEL_NOT_CONFIGURED);
   }
-  return NextResponse.json({ error: 'unauthorized' }, { status: 403 });
+  return unauthorizedResponse('unauthorized', 403);
 }
 
 export async function GET(req: Request) {

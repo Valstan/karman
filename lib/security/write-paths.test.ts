@@ -260,8 +260,10 @@ describe('HTTP-роуты: у пишущих обработчиков есть �
   const AUTH_MARKERS = [
     'bearerToken',
     'checkInternalBearer',
-    'checkHotlineBearer',
-    'checkPromptsBearer',
+    // Вход машинных каналов — канонический (`lib/api/machine-channel.ts`),
+    // промт КАРМАНА #1390: раньше здесь стояли `checkHotlineBearer` и
+    // `checkPromptsBearer`, а правило жило ещё и в четвёртой копии.
+    'machineChannelGuard',
     'checkProvisionKey',
     'grantsGate',
     'getCurrentUser',

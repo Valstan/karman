@@ -194,6 +194,11 @@ const RULES: Rule[] = [
     what: 'как часто вычищается карта счётчиков (не чаще раза в секунду)',
     expected: 'lib/limits/counter-map.ts',
   },
+  {
+    name: 'bearerMatches',
+    what: 'сверка Bearer-токена с секретом машинного канала',
+    expected: 'lib/api/bearer.ts',
+  },
 ];
 
 /**
@@ -1040,5 +1045,219 @@ describe('формат строки аудита выдачи живёт в од
           '(lib/accounts/traffic.ts)',
       ).toEqual(['lib/accounts/traffic.ts']);
     }
+  });
+});
+
+/**
+ * Правила входа машинных каналов — в проекте по одному разу (промт КАРМАНА #1390).
+ *
+ * ## Что было дублем
+ *
+ * Правило «достать токен из `Authorization` и сравнить его с секретом за
+ * постоянное время» было написано в ЧЕТЫРЁХ модулях:
+ *
+ *  - `lib/hotline/auth.ts` → `checkHotlineBearer` (relay Телефона);
+ *  - `lib/prompts/auth.ts` → `checkPromptsBearer` (канал Мозга);
+ *  - `lib/prompts/section-auth.ts` → `resolveSectionByToken` (раздел библиотеки);
+ *  - `lib/telegram/config.ts` → `checkInternalBearer` (Telegram и напоминания) —
+ *    и эта копия была САМОЙ ОПАСНОЙ: у неё не было своего объявления
+ *    `bearerValue`/`secretsEqual`, поэтому гейт PR #445, искавший объявления
+ *    символов, её не увидел. Правка контракта разъехалась бы молча.
+ *
+ * Ответ «канал не настроен» (503) был написан в шести местах роутов.
+ *
+ * ## Почему гейт ловит не по имени символа
+ *
+ * Копия правила может выглядеть как угодно: другое имя, свой разбор, своя
+ * сверка. Поэтому здесь гейт смотрит на СЛЕДЫ правила, а не на объявление:
+ *
+ *  - `timingSafeEqual` — сверка за постоянное время живёт в одном модуле;
+ *  - литерал `'Bearer '` — строгий разбор заголовка живёт в одном модуле;
+ *  - `await runtimeSecret(` — «взять рантайм-секрет и сверить» живёт в одном
+ *    модуле;
+ *  - тексты ответа «не настроен» — в одном модуле, и роуты своего ответа не
+ *    пишут.
+ *
+ * Это тот же приём, что и в остальных правилах этого файла: ловится ТЕКСТ
+ * правила, потому что копия может называться как угодно.
+ */
+
+/** Модули, где встречается текст правила (без комментариев). */
+function modulesWithText(sources: { file: string; source: string }[], text: string): string[] {
+  return sources.filter((mod) => withoutComments(mod.source).includes(text)).map((mod) => mod.file);
+}
+
+/**
+ * Модули, где встречается вызов по регулярке.
+ *
+ * Регулярки БЕЗ флага `g` — по той же причине, что и в `declarationsOf`:
+ * глобальная регулярка помнит `lastIndex` между вызовами и в следующем файле
+ * ищет уже после прошлого совпадения (см. шапку `declarationsOf`).
+ */
+function modulesWithPattern(sources: { file: string; source: string }[], re: RegExp): string[] {
+  return sources.filter((mod) => re.test(withoutComments(mod.source))).map((mod) => mod.file);
+}
+
+/** Сверка за постоянное время: примитив `timingSafeEqual`. */
+const TIMING_SAFE_EQUAL = /timingSafeEqual/;
+
+/** Строгий разбор Bearer: литерал со схемой и ровно одним пробелом. */
+const STRICT_BEARER_PREFIX = "'Bearer '";
+
+/** «Взять рантайм-секрет» — вызов резолвера. */
+const RUNTIME_SECRET_CALL = /await\s+runtimeSecret\s*\(/;
+
+/**
+ * Модули, где сверяют токен из заголовка `Authorization` с секретом.
+ *
+ * Условие — ДВА признака сразу: постоянное время И разбор заголовка. По
+ * одному признаку правило было бы слишком широким: `timingSafeEqual` в
+ * проекте есть ещё в трёх местах, и все три — ДРУГИЕ правила:
+ *
+ *  - `lib/auth/password.ts` → сверка хэшей пароля;
+ *  - `lib/services/twofactor.ts` → сверка хэшей recovery-кода;
+ *  - `lib/secrets/provision-key.ts` → сверка хэшей provisioning-ключа.
+ *
+ * Они сравнивают не токен из заголовка, а хэши, и длина у них может быть
+ * разной — это осмысленно и менять нечего. Ловить надо именно СОВОКУПНОСТЬ
+ * «разобрали Bearer → сверили с секретом».
+ */
+function modulesComparingBearer(sources: { file: string; source: string }[]): string[] {
+  return sources
+    .filter((mod) => TIMING_SAFE_EQUAL.test(withoutComments(mod.source)))
+    .filter((mod) => withoutComments(mod.source).includes(STRICT_BEARER_PREFIX))
+    .map((mod) => mod.file);
+}
+
+/** Тексты ответа «не настроен» — их видит владелец и Мозг. */
+const NOT_CONFIGURED_TEXTS = [
+  'hotline relay не настроен',
+  'канал промтов не настроен',
+  'канал промтов раздела не настроен',
+];
+
+describe('правила входа машинных каналов написаны в проекте один раз', () => {
+  const sources = projectSources();
+
+  it('сверка Bearer-токена с секретом живёт в одном модуле', () => {
+    expect(
+      modulesComparingBearer(sources),
+      'сверка токена из заголовка Authorization с секретом написана ещё где-то своей ' +
+        'копией — правило живёт в двух местах и разъезжается молча. Канон — lib/api/bearer.ts',
+    ).toEqual(['lib/api/bearer.ts']);
+  });
+
+  it('строгий разбор Bearer живёт в одном модуле', () => {
+    expect(
+      modulesWithText(sources, STRICT_BEARER_PREFIX),
+      'разбор заголовка Authorization (схема «Bearer » с одним пробелом) написан ещё ' +
+        'где-то своей копией. Канон — lib/api/bearer.ts',
+    ).toEqual(['lib/api/bearer.ts']);
+  });
+
+  it('«взять рантайм-секрет и сверить» живёт в одном модуле', () => {
+    expect(
+      modulesWithPattern(sources, RUNTIME_SECRET_CALL),
+      'рантайм-секрет читает ещё кто-то свой копией — правило входа канала живёт в ' +
+        'двух местах. Канон — lib/api/machine-channel.ts',
+    ).toEqual(['lib/api/machine-channel.ts']);
+  });
+
+  it('тексты ответа «не настроен» живут в одном модуле', () => {
+    for (const text of NOT_CONFIGURED_TEXTS) {
+      expect(
+        modulesWithText(sources, text),
+        `ответ «${text}» написан ещё где-то своей копией — каналы начнут отвечать ` +
+          'разными фразами на одно и то же состояние. Канон — lib/api/machine-channel.ts',
+      ).toEqual(['lib/api/machine-channel.ts']);
+    }
+  });
+
+  it('роут машинного канала не пишет свой ответ «не настроен»', () => {
+    const inRoutes = sources
+      .filter((mod) => mod.file.startsWith('app/api/'))
+      .filter((mod) => withoutComments(mod.source).includes('не настроен'))
+      .map((mod) => mod.file);
+    expect(
+      inRoutes,
+      'роут отвечает «не настроен» сам — ответ живёт в одном месте ' +
+        '(lib/api/machine-channel.ts), иначе правка одного канала не трогает другой',
+    ).toEqual([]);
+  });
+});
+
+/**
+ * Гейт входа машинных каналов не должен быть слепым (промт КАРМАНА #1390).
+ *
+ * Гейт, который ничего не находит, неотличим от гейта, который проверяет и не
+ * находит. Поэтому ниже — синтетические копии правила: каждая обязана быть
+ * ВИДНА гейту. Форма копий — как у настоящей четвёртой копии, которую гейт
+ * PR #445 пропустил: свой разбор заголовка и своя сверка, без объявления
+ * примитивов.
+ */
+describe('гейт входа машинных каналов видит копию правила', () => {
+  /** Копия правила «разобрать Bearer и сверить» — как была в `lib/telegram/config.ts`. */
+  const copy = {
+    file: 'components/app/копия-правила.tsx',
+    source: [
+      "import { timingSafeEqual } from 'node:crypto';",
+      'export function checkSomething(authHeader: string | null): boolean {',
+      "  const prefix = 'Bearer ';",
+      '  if (!authHeader || !authHeader.startsWith(prefix)) return false;',
+      '  const provided = Buffer.from(authHeader.slice(prefix.length));',
+      '  const expected = Buffer.from(secret);',
+      '  if (provided.length !== expected.length) return false;',
+      '  return timingSafeEqual(provided, expected);',
+      '}',
+    ].join('\n'),
+  };
+
+  it('копия сверки видна гейту', () => {
+    expect(modulesComparingBearer([copy])).toEqual([copy.file]);
+    expect(modulesWithText([copy], STRICT_BEARER_PREFIX)).toEqual([copy.file]);
+  });
+
+  it('сверка ХЭШЕЙ — другое правило, гейт её не ловит', () => {
+    // Негативный контроль на широту правила: `timingSafeEqual` в проекте есть
+    // ещё в трёх местах (пароль, recovery-код, provisioning-ключ) — там
+    // сравнивают хэши, а не токен из заголовка. Если правило начнёт ловить и
+    // их, оно станет шумным, и его выключат.
+    const hashCompare = {
+      file: 'lib/auth/password.ts',
+      source: [
+        'function safeEqualStrings(left: string, right: string): boolean {',
+        "  const a = crypto.createHash('sha256').update(left).digest();",
+        "  const b = crypto.createHash('sha256').update(right).digest();",
+        '  return crypto.timingSafeEqual(a, b);',
+        '}',
+      ].join('\n'),
+    };
+    expect(modulesComparingBearer([hashCompare])).toEqual([]);
+  });
+
+  it('копия разбора Bearer видна гейту', () => {
+    expect(modulesWithText([copy], STRICT_BEARER_PREFIX)).toEqual([copy.file]);
+  });
+
+  it('копия чтения рантайм-секрета видна гейту', () => {
+    const secretCopy = {
+      file: 'lib/секрет-копия.ts',
+      source: "const secret = await runtimeSecret('HOTLINE_RELAY_SECRET');",
+    };
+    expect(modulesWithPattern([secretCopy], RUNTIME_SECRET_CALL)).toEqual([secretCopy.file]);
+  });
+
+  it('свой ответ «не настроен» в роуте виден гейту', () => {
+    const routeCopy = {
+      file: 'app/api/чего-то/route.ts',
+      source:
+        "return NextResponse.json({ error: 'чего-то не настроен' }, { status: 503 });",
+    };
+    const inRoutes = [routeCopy].filter((mod) => mod.file.startsWith('app/api/'));
+    expect(
+      inRoutes
+        .filter((mod) => withoutComments(mod.source).includes('не настроен'))
+        .map((mod) => mod.file),
+    ).toEqual([routeCopy.file]);
   });
 });

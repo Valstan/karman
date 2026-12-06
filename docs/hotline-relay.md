@@ -65,8 +65,9 @@
 
 ## Пять отличий от плана Мозга (решения хозяина)
 
-1. **Auth v2-a — один общий секрет** (`HOTLINE_RELAY_SECRET`, `checkHotlineBearer`,
-   fail-closed 503 без секрета — как `karman-tg`), а не токен комнаты из vault.
+1. **Auth v2-a — один общий секрет** (`HOTLINE_RELAY_SECRET`, вход канала —
+   `machineChannelGuard`, `lib/api/machine-channel.ts`, fail-closed 503 без секрета —
+   как `karman-tg`), а не токен комнаты из vault.
    Выдачу персональных токенов в том же PR, что и relay, не заводим: двойной
    риск без прогона (урок G321). Комнаты до v2-b — пространства имён, не
    криптограница (тот же trust, что у Ф0, где все ленты в одном репо).
