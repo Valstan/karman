@@ -209,6 +209,11 @@ const RULES: Rule[] = [
     what: 'отсев значения по префиксу и длине (быстрый отсев до запроса в БД)',
     expected: 'lib/secrets/secret-key.ts',
   },
+  {
+    name: 'isForeignKeyViolation',
+    what: 'отказ внешнего ключа (человек исчез гонкой между проверкой владения и записью)',
+    expected: 'lib/db/pg-error.ts',
+  },
 ];
 
 /**

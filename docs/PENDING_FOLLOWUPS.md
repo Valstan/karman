@@ -435,16 +435,37 @@
   (тело собирает словарь каноном, сигнатура записи — `SecretKeyMap` —
   `lib/security/one-source.test.ts`). Разбор — `docs/notes/1431-safe-maintenance.md`.
 
-- **Владение в древе семьи пишется вручную, мимо канона `ownership()` (06.12,
-  промт КАРМАНА #1421).** `deleteFamilyPerson` и `deleteFamilyRelation`
-  (`lib/services/family.ts`) фильтруют по `eq(T.userId, user.id)` своими строками,
-  тогда как канон проекта — предикат `ownership(user, T.userId)`
-  (`lib/auth/rbac.ts`), который и означает «владелец — мой». Замена семантически
-  идентична и выравнивает модуль с остальным проектом. **Что сделать:** заменить
-  ручную проверку на канон (одна тема — один PR; в `lib/services/family.ts` таких
-  мест девять). **Признак:** `eq(<таблица>.userId, user.id)` в модулях семьи.
-  Разбор — `docs/notes/1421-safe-maintenance-2.md` (§5).
-  `added: 2026-12-06` `last-touch: 2026-12-06` `night: ok`
+- **Словарь «чей документ» в древе семьи теряет имя `__proto__` (07.12, промт КАРМАНА
+  #1478).** `getFamilyTree` (`lib/services/family.ts`) собирает счётчик документов по
+  владельцу в обычном объекте: `const documentCounts: Record<string, number> = {}` и
+  `documentCounts[c.holder] = c.n`. Ключ — **свободная строка, которую задаёт человек**
+  (`documents_document.holder`; в схеме `z.string().trim().max(150)` в
+  `lib/validation/document.ts`, пусто — «мой»), и имя `__proto__` уходит в сеттер
+  `Object.prototype` — own-свойства не остаётся, счётчик теряется МОЛЧА: документ с
+  таким владельцем не считается, а в списке «чей документ»
+  (`Object.keys(data.documentCounts)` в `app/(app)/documents/family/page.tsx`) его нет.
+  На узле древа счётчик тоже не показывается: `documentCounts[p.holder] ?? 0` отдаёт не
+  число, а сам прототип (`?? 0` его не гасит), и `docs > 0` ложно. Это тот же класс,
+  что нить #1431 на линии записи секретов: **«ключ — это данные, а не свойство
+  объекта»**. **Что сделать:** собрать словарь `Map` (канон
+  `lib/secrets/secret-key.ts`), а на границе ответа отдавать объект. **Признак:**
+  `documentCounts[<ключ>] = <число>` в объекте. Разбор —
+  `docs/notes/1478-safe-maintenance.md` (§6).
+  `added: 2026-12-07` `last-touch: 2026-12-07` `night: ok`
+
+- **Владение строкой в остальных доменах написано руками, мимо канона `ownership()`
+  (07.12, промт КАРМАНА #1478).** Семейное древо приведено к канону (нить #1478), а
+  в других модулях то же правило написано руками: `lib/services/prompts.ts` — 12 мест
+  (`eq(prompt.userId, user.id)` и др.), `lib/services/profile.ts` — 1,
+  `lib/services/accounts.ts` — 1. Канон проекта — предикат `ownership(user, T.userId)`
+  (`lib/auth/rbac.ts`), и замена семантически идентична. **Исключение — законное:**
+  `lib/services/circle.ts` (5 мест) — там вопрос ДРУГОЙ («открыл ли мне этот человек
+  доступ»), и это прямо написано в шапке модуля; гейт «в модуле нет ручного владения»
+  не должен ругаться на него. **Что сделать:** по одной теме за раз, и у каждого
+  модуня — свой гейт, как у древа семьи (`lib/services/family-ownership.test.ts`).
+  **Признак:** `eq(<таблица>.userId, user.id)` вне `lib/services/circle.ts`. Разбор —
+  `docs/notes/1478-safe-maintenance.md` (§5, §6).
+  `added: 2026-12-07` `last-touch: 2026-12-07` `night: ok`
 
 - **Открыто по итогам аудита #057 (03.10), срок 24.10 истёк.** Отчёт —
   `docs/notes/security-audit-057-2026-10-03.md`; кодовая часть закрыта 02.11 (PR #235 +

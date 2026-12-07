@@ -25,3 +25,33 @@ export function isUniqueViolation(e: unknown): boolean {
   const err = e as { code?: string; cause?: { code?: string } };
   return err.code === '23505' || err.cause?.code === '23505';
 }
+
+/**
+ * `23503 foreign_key_violation` — запись ссылается на строку, которой уже нет.
+ *
+ * Тот же класс, что `23505`: предпроверка «этот человек мой?» и сама запись —
+ * разные операции, и между ними строку успевают удалить. Отказ внешнего ключа
+ * означает ровно то же, что «человека нет», и отдавать его наружу (500)
+ * нельзя: человек видит «ошибка сервера» вместо внятного ответа.
+ *
+ * ## Почему цепочка причин, а не одно поле
+ *
+ * Глубина, на которой лежит SQLSTATE, зависит от драйвера: drizzle оборачивает
+ * ошибку драйвера в `DrizzleQueryError` (код — в `cause`), а внутри — ошибка
+ * самого драйвера (на боевом Postgres это `pg`, в тестах — pglite), и она
+ * тоже может нести `cause`. Поэтому ищем по всей цепочке, а не на одном
+ * уровне: глубже не мешает, а вот «на одном уровне» — это молчаливый пропуск
+ * отказа на другой связке драйверов.
+ *
+ * `isUniqueViolation` оставлен как был: его ловят в других модулях (круг,
+ * секреты), и менять их поведение в этой правке — не эта тема.
+ */
+export function isForeignKeyViolation(e: unknown): boolean {
+  let current: unknown = e;
+  for (let depth = 0; depth < 4 && current !== null && typeof current === 'object'; depth += 1) {
+    const err = current as { code?: string; cause?: unknown };
+    if (err.code === '23503') return true;
+    current = err.cause;
+  }
+  return false;
+}
