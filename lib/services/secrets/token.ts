@@ -10,7 +10,7 @@ import {
 } from '@/lib/db/schema';
 import { decryptSecret, encryptSecret, secretAad } from '@/lib/secrets/crypto';
 import { hashToken, looksLikeToken } from '@/lib/secrets/token';
-import { createSecretKeyMap, secretKeyMapToObject } from '@/lib/secrets/secret-key';
+import { createSecretKeyMap, secretKeyMapToObject, type SecretKeyMap } from '@/lib/secrets/secret-key';
 import { actorPassport, actorToken } from '@/lib/secrets/actor';
 import { resolveGrants, type GrantAlias } from '@/lib/secrets/grant';
 import { isoNow, logAudit } from './internal';
@@ -227,11 +227,17 @@ export type PushResult =
 /**
  * Записывает (upsert) секреты в проект токена. Требует токен с `can_write`.
  * Проверяет токен по хэшу, шифрует значения, пишет аудит, обновляет last_used_at.
+ *
+ * Словарь ключей — `Map` (канон — `lib/secrets/secret-key.ts`): имя ключа —
+ * данные, а не свойство объекта. На объекте ключ `__proto__` терялся по дороге
+ * (Zod копировал ключи присваиванием), и владелец получал `written: 1` вместо
+ * двух — второй секрет пропадал МОЛЧА. В `Map` имя ключа не может уйти в
+ * прототип, а `written` считается по факту записанного.
  */
 export async function pushByToken(
   rawToken: string,
   ip: string | null,
-  secrets: Record<string, string>,
+  secrets: SecretKeyMap,
 ): Promise<PushResult> {
   const resolved = await resolveApiToken(rawToken);
   if (!resolved.ok) {
@@ -245,7 +251,7 @@ export async function pushByToken(
     return { ok: false, status: 403, error: 'Токен не имеет прав записи' };
   }
 
-  const entries = Object.entries(secrets);
+  const entries = [...secrets.entries()];
 
   // Имя, которое приходит по выданному доступу, нельзя занять своей записью:
   // собственный ключ выигрывает у выдачи, и запись молча отрезала бы комнату от
@@ -269,6 +275,9 @@ export async function pushByToken(
   }
 
   try {
+    // `written` — по ФАКТУ записанного, а не по числу присланных ключей:
+    // ответ должен говорить, сколько секретов лежит в комнате сейчас.
+    let written = 0;
     for (const [key, value] of entries) {
       const enc = encryptSecret(value, secretAad(tok.projectId, key));
       await db
@@ -284,10 +293,11 @@ export async function pushByToken(
           target: [secretsItem.projectId, secretsItem.key],
           set: { ciphertext: enc.ciphertext, iv: enc.iv, authTag: enc.authTag, updatedAt: isoNow() },
         });
+      written += 1;
     }
     await db.update(secretsToken).set({ lastUsedAt: isoNow() }).where(eq(secretsToken.id, tok.id));
-    await logAudit(tok.projectId, tok.id, 'push', `${entries.length} ключей`, ip, actor);
-    return { ok: true, written: entries.length };
+    await logAudit(tok.projectId, tok.id, 'push', `${written} ключей`, ip, actor);
+    return { ok: true, written };
   } catch {
     await logAudit(tok.projectId, tok.id, 'push_error', 'ошибка шифрования/записи (мастер-ключ?)', ip, actor);
     return { ok: false, status: 500, error: 'Сервис секретов недоступен' };

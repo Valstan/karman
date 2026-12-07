@@ -177,7 +177,7 @@ describe('G593: read-only токен не проходит ни один пут�
   it.each(roomTokenPaths)('%s — отказ 403', async (route) => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst');
-    await pushByToken(src.rwToken, null, { K: 'v' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v']]));
     const grant = await proposeGrantByToken(src.rwToken, null, {
       key: 'K',
       target_slug: 'dst',
@@ -296,7 +296,7 @@ async function runWritePath(
 ): Promise<{ ok: boolean; status?: number; error?: string }> {
   switch (route) {
     case 'POST /api/secrets':
-      return pushByToken(src.roToken, null, { K: 'v' });
+      return pushByToken(src.roToken, null, new Map([['K', 'v']]));
     case 'POST /api/secrets/grants':
       return proposeGrantByToken(src.roToken, null, {
         key: 'K',

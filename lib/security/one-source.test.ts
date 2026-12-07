@@ -1521,3 +1521,129 @@ describe('гейт правил о секретной строке видит к
     expect(found).toEqual([]);
   });
 });
+
+/**
+ * Гейт пути ЗАПИСИ секретов (промт КАРМАНА #1431).
+ *
+ * Чтение починили в нитке #1421: словарь выдачи — `Map`. Запись осталась на
+ * обычном объекте: `z.record` в Zod v4 копирует ключи ПРИСВАИВАНИЕМ, и
+ * `__proto__` уходил в сеттер прототипа — ключ ТЕРЯЛСЯ МОЛЧА: владелец просил
+ * два секрета, записался один, а ответ сообщал `written: 1`.
+ *
+ * Гейт следит за СЛЕДОМ, а не за именем:
+ *
+ *  - тело записи собирает словарь КАНОНОМ (`secretKeyMapFromRecord`), а не
+ *    `z.record` — Zod теряет имя-ключ из `Object.prototype`;
+ *  - сигнатура `pushByToken` принимает `SecretKeyMap`, а не `Record<string, …>`.
+ *
+ * И негативный контроль: синтетическая копия прежнего кода обязана быть ВИДНА
+ * гейту — гейт, который ничего не находит, неотличим от гейта, который
+ * проверяет и не находит.
+ */
+
+/** Прежняя форма тела записи: `secrets: z.record(…)`. */
+const OLD_WRITE_BODY = /secrets\s*:\s*z\s*\.\s*record\s*\(/;
+
+/** Прежняя форма словаря записи: обычный объект вместо `Map`. */
+const OLD_WRITE_PARAM = /secrets\s*:\s*Record<\s*string\s*,\s*string\s*>/;
+
+/**
+ * Текст объявления `pushByToken` — путь записи секретов.
+ *
+ * Отдельный срез нужен потому, что в том же модуле лежит ФОРМА ОТВЕТА выдачи
+ * (`{ ok: true; secrets: Record<string, string> }`) — она законна: объект там
+ * граница ответа, а не словарь записи. Срез по объявлению отличает одно от
+ * другого, не заводя исключений на весь файл.
+ */
+function pushDeclaration(source: string): string {
+  const at = source.indexOf('export async function pushByToken');
+  if (at < 0) return '';
+  const end = source.indexOf('): Promise<PushResult>', at);
+  return end < 0 ? '' : source.slice(at, end);
+}
+
+describe('путь записи секретов: словарь ключей — Map (промт КАРМАНА #1431)', () => {
+  const sources = projectSources();
+
+  it('тело записи собирает словарь каноном, а не z.record', () => {
+    const mod = sources.find((m) => m.file === 'lib/validation/secret.ts');
+    expect(mod, 'lib/validation/secret.ts не найден').toBeDefined();
+    const source = withoutComments(mod!.source);
+    expect(
+      source.includes('secretKeyMapFromRecord('),
+      'тело записи не собирает словарь каноном lib/secrets/secret-key.ts — Zod копирует ' +
+        'ключи ПРИСВАИВАНИЕМ, и имя ключа из Object.prototype (__proto__) теряется МОЛЧА: ' +
+        'владелец просил два секрета, записался один, а ответ сообщал written: 1',
+    ).toBe(true);
+    expect(
+      OLD_WRITE_BODY.test(source),
+      'тело записи снова на z.record: имя ключа __proto__ потеряется по дороге',
+    ).toBe(false);
+  });
+
+  it('служба записи принимает словарь ключей как Map', () => {
+    const mod = sources.find((m) => m.file === 'lib/services/secrets/token.ts');
+    expect(mod, 'lib/services/secrets/token.ts не найден').toBeDefined();
+    const declaration = pushDeclaration(withoutComments(mod!.source));
+    expect(declaration, 'объявление pushByToken не найдено').not.toBe('');
+    expect(
+      declaration.includes('SecretKeyMap'),
+      'словарь ключей записи объявлен не как Map — имя ключа снова может стать свойством ' +
+        'объекта, и ключ из Object.prototype потеряется по дороге',
+    ).toBe(true);
+    expect(
+      OLD_WRITE_PARAM.test(declaration),
+      'в сигнатуре записи снова обычный объект вместо Map',
+    ).toBe(false);
+  });
+});
+
+describe('гейт пути записи видит прежнюю форму', () => {
+  /** Прежнее тело записи — как было в `lib/validation/secret.ts`. */
+  const oldBody = {
+    file: 'lib/validation/secret.ts',
+    source: [
+      "import { z } from 'zod';",
+      'export const secretPushSchema = z.object({',
+      '  secrets: z',
+      '    .record(secretKeyName, secretValue)',
+      "    .refine((m) => Object.keys(m).length >= 1, 'Пустой набор секретов'),",
+      '});',
+    ].join('\n'),
+  };
+
+  /** Прежняя сигнатура записи — как было в `lib/services/secrets/token.ts`. */
+  const oldService = {
+    file: 'lib/services/secrets/token.ts',
+    source: [
+      'export async function pushByToken(',
+      '  rawToken: string,',
+      '  ip: string | null,',
+      '  secrets: Record<string, string>,',
+      '): Promise<PushResult> {',
+    ].join('\n'),
+  };
+
+  it('прежнее тело записи (z.record) — гейт его видит', () => {
+    expect(OLD_WRITE_BODY.test(withoutComments(oldBody.source))).toBe(true);
+  });
+
+  it('прежняя сигнатура записи (Record<string, string>) — гейт её видит', () => {
+    expect(OLD_WRITE_PARAM.test(pushDeclaration(withoutComments(oldService.source)))).toBe(true);
+  });
+
+  it('форма ОТВЕТА выдачи гейт не ловит (это объект на границе ответа, а не словарь записи)', () => {
+    // Негативный контроль на широту: `Record<string, string>` в модуле записи
+    // законен там, где объект — форма ответа. Если гейт начнёт ловить и его,
+    // он станет шумным, и его выключают.
+    const responseShape = {
+      file: 'lib/services/secrets/token.ts',
+      source: [
+        'export type PullResult =',
+        '  | { ok: true; secrets: Record<string, string> }',
+        '  | { ok: false; status: 401 | 404; error: string };',
+      ].join('\n'),
+    };
+    expect(OLD_WRITE_PARAM.test(pushDeclaration(withoutComments(responseShape.source)))).toBe(false);
+  });
+});

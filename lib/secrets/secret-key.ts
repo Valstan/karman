@@ -35,12 +35,18 @@ import { createHash } from 'node:crypto';
  * В ответе наружу словарь превращается в объект через `Object.fromEntries` — там
  * `__proto__` становится СВОИМ свойством (форма ответа прежняя: обычный объект).
  *
+ * То же — на записи: тело машинной записи разбиралось `z.record`, а Zod v4
+ * копирует ключи в обычный объект ПРИСВАИВАНИЕМ, и `__proto__` уходил в сеттер
+ * прототипа — ключ терялся МОЛЧА (промт КАРМАНА #1431). Поэтому тело записи
+ * читается по СОБСТВЕННЫМ свойствам и складывается в тот же `Map`.
+ *
  * ## Канон
  *
  * - `hashSecret` — SHA-256 (hex) от строки: то, что лежит в БД вместо секрета;
  * - `looksLikePrefixed` — быстрый отсев по форме: свой префикс и «хвост» не
  *   короче `MIN_SUFFIX_LENGTH`;
- * - `createSecretKeyMap` / `secretKeyMapToObject` — словарь ключей выдачи.
+ * - `createSecretKeyMap` / `secretKeyMapToObject` — словарь ключей выдачи;
+ * - `secretKeyMapFromRecord` — словарь ключей записи (тело запроса → `Map`).
  *
  * Публичные функции (`hashToken`, `hashBootstrapCode`, `looksLikeToken`,
  * `looksLikeBootstrapCode`) остались на своих местах и на своём контракте — они
@@ -86,4 +92,25 @@ export function createSecretKeyMap(): SecretKeyMap {
  */
 export function secretKeyMapToObject(map: SecretKeyMap): Record<string, string> {
   return Object.fromEntries(map);
+}
+
+/**
+ * Словарь ключей ЗАПИСИ: тело запроса → `Map`.
+ *
+ * Имя клюля — данные, а не свойство объекта. `Object.keys` и присваивание
+ * теряют `__proto__` (значение уходит в сеттер `Object.prototype`), а
+ * СОБСТВЕННЫЕ свойства тела — нет: тело, разобранное из JSON, несёт
+ * `__proto__` как обычное своё свойство.
+ *
+ * Поэтому читаем `Object.getOwnPropertyNames` (свои свойства, чужие не
+ * наследуются) и складываем их в `Map`, где имя ключа не может уйти в
+ * прототип.
+ */
+export function secretKeyMapFromRecord(raw: Record<string, unknown>): SecretKeyMap {
+  const map = createSecretKeyMap();
+  for (const name of Object.getOwnPropertyNames(raw)) {
+    // Значение приходит строкой — это проверяет гейт записи тела.
+    map.set(name, raw[name] as string);
+  }
+  return map;
 }

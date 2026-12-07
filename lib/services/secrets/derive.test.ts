@@ -137,7 +137,7 @@ describe('D-191, стража 1: производная создаётся то�
   it('без выдачи — 403, значение чужого ключа не копируется', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
 
     const res = await deriveSecretByToken(dst.rwToken, null, {
       source_key: 'K',
@@ -153,7 +153,7 @@ describe('D-191, стража 1: производная создаётся то�
   it('с действующей выдачей — 201, копия лежит в комнате получателя', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
 
     const res = await deriveSecretByToken(dst.rwToken, null, {
@@ -173,7 +173,7 @@ describe('D-191, стража 1: производная создаётся то�
   it('отозванная выдача снова закрывает вывод (403)', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     const grantId = await grantAccess(src, dst);
     await revokeGrantByToken(src.rwToken, null, grantId);
 
@@ -188,7 +188,7 @@ describe('D-191, стража 1: производная создаётся то�
   it('read-only токен производную не выводит (403) — только пишущий', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
 
     const res = await deriveSecretByToken(dst.roToken, null, {
@@ -207,7 +207,7 @@ describe('D-191, стража 2: копия — секрет своей комн
   it('получатель читает копию обычным чтением, источник её не видит', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
 
@@ -220,7 +220,7 @@ describe('D-191, стража 2: копия — секрет своей комн
   it('копия не даёт доступа к источнику: без выдачи источник не читается', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src', OTHER: 'v-other' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src'], ['OTHER', 'v-other']]));
     const grantId = await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
 
@@ -238,11 +238,11 @@ describe('D-191, стража 3: правка источника не трога
   it('источник перезаписан — копия хранит прежнее значение', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-old' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-old']]));
     await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
 
-    await pushByToken(src.rwToken, null, { K: 'v-new' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-new']]));
 
     const pulled = await pullByToken(dst.rwToken, null);
     expect(pulled.ok && pulled.secrets['K_COPY']).toBe('v-old');
@@ -255,7 +255,7 @@ describe('D-191, стража 4: удаление источника помеч�
   it('пометка + след в аудите, значение копии остаётся', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
 
@@ -291,7 +291,7 @@ describe('D-191, стража 4: удаление источника помеч�
   it('удаление комнаты-источника помечает копии осиротевшими', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
 
@@ -311,7 +311,7 @@ describe('D-191, стража 4: удаление источника помеч�
   it('пометку можно снять (restore) — и видно, жив ли источник', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
     const source = await itemOf(src, 'K');
@@ -328,7 +328,7 @@ describe('D-191, стража 4: удаление источника помеч�
   it('restore без пишущего токена — 403', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
     const source = await itemOf(src, 'K');
@@ -344,7 +344,7 @@ describe('D-191, стража 5: чужая производная — нель�
   it('владелец чужой комнаты не удаляет и не правит копию', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
 
@@ -366,7 +366,7 @@ describe('D-191, стража 5: чужая производная — нель�
   it('свой секрет под именем выдачи производная не затирает (409)', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
 
     const res = await deriveSecretByToken(dst.rwToken, null, {
@@ -382,7 +382,7 @@ describe('D-191, стража 6: родословная видна обеим с
   it('владелец данных источника видит дома своего ключа', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
 
@@ -401,7 +401,7 @@ describe('D-191, стража 6: родословная видна обеим с
   it('получатель видит в своей копии, откуда она', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
 
@@ -421,7 +421,7 @@ describe('D-191, стража 6: родословная видна обеим с
   it('реестр домов: в аудите источника есть строка «дом: комната X, ключ Y»', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
 
@@ -437,7 +437,7 @@ describe('D-191, стража 6: родословная видна обеим с
   it('чужой ключ реестр домов не отдаёт (404)', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
     // «K» — ключ комнаты-источника. В комнате получателя такого ключа нет (выданное
@@ -452,7 +452,7 @@ describe('D-191: отзыв токена комнаты-источника — �
   it('последний токен отозван → «источник недоступен», но не orphaned', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
 
@@ -482,7 +482,7 @@ describe('D-191: отзыв токена комнаты-источника — �
   it('новый токен у комнаты-источника снимает пометку «недоступен»', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
     const tokens = await refs.current!
@@ -507,7 +507,7 @@ describe('D-191: отзыв токена комнаты-источника — �
   it('отзыв одного токена при живых соседях ничего не меняет', async () => {
     const src = await makeRoom('src');
     const dst = await makeRoom('dst', 2);
-    await pushByToken(src.rwToken, null, { K: 'v-src' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v-src']]));
     await grantAccess(src, dst);
     await deriveSecretByToken(dst.rwToken, null, { source_key: 'K', target_key: 'K_COPY' });
 

@@ -422,6 +422,18 @@
   `Object.keys(parsed.data.secrets)` не содержит `__proto__`. Разбор —
   `docs/notes/1421-safe-maintenance-2.md` (§5).
   `added: 2026-12-06` `last-touch: 2026-12-06` `night: ok`
+  **Сделано 07.12 (промт КАРМАНА #1431):** тело записи разбирается в `Map`
+  (канон `lib/secrets/secret-key.ts` → `secretKeyMapFromRecord`: читаются
+  СОБСТВЕННЫЕ свойства тела, `__proto__` в счёт идёт), а служба записи
+  (`pushByToken`) принимает `SecretKeyMap` и объявляет `written` по ФАКТУ
+  записанного. Контракт разбора тела прежний побайтно: те же решения и те же
+  тексты 400-ошибки (заморожены таблицей в `lib/validation/secret.test.ts`);
+  изменилось одно намеренно — тело, где `__proto__` единственный ключ, теперь
+  записывается (раньше отвергалось как «пустой набор», потому что ключ терялся
+  по дороге). Гейты: поведенческий (`__proto__` доезжает до потребителя,
+  `written` считает оба ключа — `lib/services/secrets.test.ts`) и структурный
+  (тело собирает словарь каноном, сигнатура записи — `SecretKeyMap` —
+  `lib/security/one-source.test.ts`). Разбор — `docs/notes/1431-safe-maintenance.md`.
 
 - **Владение в древе семьи пишется вручную, мимо канона `ownership()` (06.12,
   промт КАРМАНА #1421).** `deleteFamilyPerson` и `deleteFamilyRelation`

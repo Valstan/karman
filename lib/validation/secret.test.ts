@@ -36,6 +36,106 @@ describe('secretPushSchema', () => {
   });
 });
 
+/**
+ * Ключ — ДАННЫЕ, а не свойство объекта (промт КАРМАНА #1431).
+ *
+ * Имя ключа задаёт владелец комнаты, и среди законных env-имён есть имена
+ * СВОЙСТВ `Object.prototype` — `__proto__` в том числе. `z.record` в Zod v4
+ * копирует ключи в обычный объект ПРИСВАИВАНИЕМ, и `__proto__` уходил в сеттер
+ * прототипа: ключ ТЕРЯЛСЯ МОЛЧА — владелец просил два секрета, записался один,
+ * а ответ сообщал `written: 1`.
+ *
+ * Тело записи разбирается по СОБСТВЕННЫМ свойствам и складывается в `Map`
+ * (канон — `lib/secrets/secret-key.ts`).
+ */
+describe('secretPushSchema: имя ключа — данные, а не свойство объекта', () => {
+  /**
+   * Ключи словаря — независимо от его формы (`Map` или объект): так красный
+   * прогон на СТАРОМ коде называет саму потерю ключа, а не «у объекта нет
+   * метода `keys`».
+   */
+  function keysOf(secrets: unknown): string[] {
+    return secrets instanceof Map ? [...secrets.keys()] : Object.keys(secrets as object);
+  }
+
+  it('ключ `__proto__` не теряется и доезжает до словаря', () => {
+    // Тело приходит по проводу как JSON — разбор JSON отдаёт `__proto__`
+    // СВОИМ свойством, и вот тут он терялся.
+    const body = JSON.parse('{"__proto__":"значение","API_KEY":"k"}');
+    const r = secretPushSchema.safeParse({ secrets: body });
+    expect(r.success).toBe(true);
+    if (!r.success) return;
+    expect(keysOf(r.data.secrets)).toEqual(['__proto__', 'API_KEY']);
+    expect(r.data.secrets.get('__proto__')).toBe('значение');
+    expect(r.data.secrets.get('API_KEY')).toBe('k');
+  });
+
+  it('словарь записи — `Map`, а не объект', () => {
+    const r = secretPushSchema.safeParse({ secrets: { API_KEY: 'k' } });
+    expect(r.success).toBe(true);
+    if (!r.success) return;
+    expect(r.data.secrets).toBeInstanceOf(Map);
+    expect(r.data.secrets.get('API_KEY')).toBe('k');
+  });
+
+  it('тело, где `__proto__` — единственный ключ, записывается (раньше — «пустой набор»)', () => {
+    const body = JSON.parse('{"__proto__":"значение"}');
+    const r = secretPushSchema.safeParse({ secrets: body });
+    expect(r.success).toBe(true);
+    if (!r.success) return;
+    expect(keysOf(r.data.secrets)).toEqual(['__proto__']);
+  });
+});
+
+/**
+ * Контракт ответа 400 не изменился: разбор тела поменялся (объект → `Map`),
+ * а решения и ТЕКСТЫ ошибок остались прежними. Таблица ниже — замороженное
+ * поведение прежней схемы (`z.record`); расхождение в любой строке — это
+ * регресс контракта, а не «улучшение».
+ */
+describe('secretPushSchema: контракт разбора прежний (регрессия)', () => {
+  const cases: Array<[string, unknown, string]> = [
+    ['нет поля secrets', {}, 'Invalid input: expected record, received undefined'],
+    ['secrets: null', { secrets: null }, 'Invalid input: expected record, received null'],
+    ['secrets: массив', { secrets: [] }, 'Invalid input: expected record, received array'],
+    ['secrets: строка', { secrets: 'строка' }, 'Invalid input: expected record, received string'],
+    ['secrets: число', { secrets: 5 }, 'Invalid input: expected record, received number'],
+    ['пустой набор', { secrets: {} }, 'Пустой набор секретов'],
+    ['плохой ключ', { secrets: { '1bad': 'v' } }, 'Invalid key in record'],
+    ['ключ с дефисом', { secrets: { 'has-dash': 'v' } }, 'Invalid key in record'],
+    ['пустое значение', { secrets: { OK: '' } }, 'Пустое значение'],
+    [
+      'слишком большое значение',
+      { secrets: { OK: 'x'.repeat(65537) } },
+      'Слишком большое значение (макс 64 КБ)',
+    ],
+  ];
+
+  for (const [name, body, message] of cases) {
+    it(`${name} → «${message}»`, () => {
+      const r = secretPushSchema.safeParse(body);
+      expect(r.success).toBe(false);
+      if (r.success) return;
+      expect(r.error.issues[0]?.message).toBe(message);
+    });
+  }
+
+  it('слишком много ключей → та же граница и тот же текст', () => {
+    const many: Record<string, string> = {};
+    for (let i = 0; i < 201; i++) many[`K${i}`] = 'v';
+    const r = secretPushSchema.safeParse({ secrets: many });
+    expect(r.success).toBe(false);
+    if (r.success) return;
+    expect(r.error.issues[0]?.message).toBe('Слишком много ключей за раз (макс 200)');
+  });
+
+  it('ровно 200 ключей — принимаются', () => {
+    const many: Record<string, string> = {};
+    for (let i = 0; i < 200; i++) many[`K${i}`] = 'v';
+    expect(secretPushSchema.safeParse({ secrets: many }).success).toBe(true);
+  });
+});
+
 describe('secretTokenCreateSchema — canWrite', () => {
   it('по умолчанию read-only (canWrite=false)', () => {
     const r = secretTokenCreateSchema.safeParse({ projectId: 1, name: 'ci' });
@@ -166,7 +266,7 @@ describe('многострочные значения (SSH-ключи, PEM) — 
   it('PEM проходит через машинную запись (secretPushSchema)', () => {
     const r = secretPushSchema.safeParse({ secrets: { SSH_KEY__myprod__PC79: PEM } });
     expect(r.success).toBe(true);
-    if (r.success) expect(r.data.secrets.SSH_KEY__myprod__PC79).toBe(PEM);
+    if (r.success) expect(r.data.secrets.get('SSH_KEY__myprod__PC79')).toBe(PEM);
   });
 
   it('конвенция имён D-035 совместима с валидатором ключа', () => {
