@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { idValue, formBoolean } from './common';
+import { secretKeyMapFromRecord } from '@/lib/secrets/secret-key';
 
 /** Валидация менеджера секретов. */
 
@@ -278,13 +279,64 @@ export const secretDerivationsQuerySchema = z.object({
 });
 
 /**
+ * Максимум ключей в одной машинной записи.
+ */
+const MAX_SECRET_KEYS = 200;
+
+/**
+ * Гейт «ключ и значение» записи — та же запись Zod'а, что была раньше:
+ * решения и тексты ошибок берутся ИЗ НЕЁ, поэтому ответ 400 не меняется.
+ */
+const secretRecordGate = z.record(secretKeyName, secretValue);
+
+/**
  * Тело POST /api/secrets — машинная запись секретов по токену (bulk upsert).
+ *
+ * Словарь ключей — `Map`, а не объект: имя ключа задаёт владелец комнаты, и
+ * среди законных env-имён есть имена СВОЙСТВ `Object.prototype`
+ * (`constructor`, `toString`, `valueOf`, `__proto__`).
+ *
+ * `z.record` в Zod v4 копирует ключи в обычный объект ПРИСВАИВАНИЕМ, и
+ * `__proto__` уходит в сеттер прототипа: ключ ТЕРЯЛСЯ МОЛЧА — владелец просил
+ * два секрета, записался один, а ответ сообщал `written: 1`. Тело разбирается
+ * по СОБСТВЕННЫМ свойствам и складывается в `Map`, где имя ключа — данные, а не
+ * свойство (канон — `lib/secrets/secret-key.ts`; там же — чтение: выдача уже на
+ * `Map`).
+ *
+ * Проверки прежние, побайтно: тот же гейт Zod'а (те же решения и те же
+ * сообщения), те же границы — пустой набор и 200 ключей. Изменилось только то,
+ * ЧЕМ тело разбирается, и одно намеренное следствие: тело, где `__proto__` —
+ * единственный ключ, теперь записывается (раньше оно отвергалось как «пустой
+ * набор», потому что ключ терялся по дороге).
  */
 export const secretPushSchema = z.object({
   secrets: z
-    .record(secretKeyName, secretValue)
-    .refine((m) => Object.keys(m).length >= 1, 'Пустой набор секретов')
-    .refine((m) => Object.keys(m).length <= 200, 'Слишком много ключей за раз (макс 200)'),
+    // Проверка всегда истинна — поле обязано разбираться САМИМ: иначе Zod
+    // считает его необязательным и пропустит тело без `secrets` мимо гейта.
+    .custom<unknown>(() => true)
+    .superRefine((raw, ctx) => {
+      const gate = secretRecordGate.safeParse(raw);
+      if (!gate.success) {
+        for (const issue of gate.error.issues) {
+          ctx.addIssue({ code: 'custom', message: issue.message, path: issue.path });
+        }
+        return;
+      }
+      // Счёт — по СОБСТВЕННЫМ свойствам тела: `__proto__` в счёт идёт, а в
+      // объекте Zod'а его не было (там он молча пропадал).
+      const names = Object.getOwnPropertyNames(raw as object);
+      if (names.length < 1) {
+        ctx.addIssue({ code: 'custom', message: 'Пустой набор секретов' });
+        return;
+      }
+      if (names.length > MAX_SECRET_KEYS) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Слишком много ключей за раз (макс ${MAX_SECRET_KEYS})`,
+        });
+      }
+    })
+    .transform((raw) => secretKeyMapFromRecord(raw as Record<string, unknown>)),
 });
 
 // Алиасы заводим ПО ФАКТУ импорта, а не «по одному на схему»: симметрия здесь

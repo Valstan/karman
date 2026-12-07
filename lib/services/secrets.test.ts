@@ -158,7 +158,7 @@ describe('изоляция комнат', () => {
   it('pull отдаёт свои ключи plaintext и не видит чужие', async () => {
     const a = await makeRoom('room-a');
     const b = await makeRoom('room-b');
-    expect(await pushByToken(a.rwToken, null, { API_KEY: 'secret-a' })).toEqual({
+    expect(await pushByToken(a.rwToken, null, new Map([['API_KEY', 'secret-a']]))).toEqual({
       ok: true,
       written: 1,
     });
@@ -170,7 +170,7 @@ describe('изоляция комнат', () => {
 
   it('push read-only токеном — 403', async () => {
     const room = await makeRoom('ro-room');
-    expect(await pushByToken(room.roToken, null, { K: 'v' })).toEqual({
+    expect(await pushByToken(room.roToken, null, new Map([['K', 'v']]))).toEqual({
       ok: false,
       status: 403,
       error: 'Токен не имеет прав записи',
@@ -179,7 +179,7 @@ describe('изоляция комнат', () => {
 
   it('промах фильтра — громкий 404 со списком (G331)', async () => {
     const room = await makeRoom('q-room');
-    await pushByToken(room.rwToken, null, { HAVE: '1' });
+    await pushByToken(room.rwToken, null, new Map([['HAVE', '1']]));
     const res = await pullByToken(room.rwToken, null, ['HAVE', 'MISSING']);
     expect(res).toEqual({
       ok: false,
@@ -206,7 +206,7 @@ describe('изоляция комнат', () => {
 describe('выдача: имя ключа не путается со свойством прототипа', () => {
   it('промах ключа `constructor` — громкий 404, а не тихий 200', async () => {
     const room = await makeRoom('proto-miss');
-    await pushByToken(room.rwToken, null, { HAVE: '1' });
+    await pushByToken(room.rwToken, null, new Map([['HAVE', '1']]));
     const res = await pullByToken(room.rwToken, null, ['HAVE', 'constructor']);
     expect(res).toEqual({
       ok: false,
@@ -268,6 +268,50 @@ describe('выдача: имя ключа не путается со свойс�
   });
 });
 
+/**
+ * ЗАПИСЬ: имя ключа — данные, а не свойство объекта (промт КАРМАНА #1431).
+ *
+ * Чтение починили в нитке #1421 (словарь выдачи — `Map`), а запись осталась на
+ * обычном объекте: `z.record` в Zod v4 копирует ключи ПРИСВАИВАНИЕМ, и
+ * `__proto__` уходил в сеттер прототипа. Ключ ТЕРЯЛСЯ МОЛЧА: владелец просил
+ * два секрета, записался один, а ответ сообщал `written: 1`.
+ */
+describe('запись: имя ключа не путается со свойством прототипа', () => {
+  it('`__proto__` записывается и доезжает до потребителя', async () => {
+    const room = await makeRoom('proto-write');
+    const res = await pushByToken(
+      room.rwToken,
+      null,
+      new Map([
+        ['__proto__', 'значение'],
+        ['API_KEY', 'k'],
+      ]),
+    );
+    // `written` — по ФАКТУ записанного: оба ключа, а не один.
+    expect(res).toEqual({ ok: true, written: 2 });
+
+    const got = await pullByToken(room.rwToken, null);
+    expect(got.ok).toBe(true);
+    if (!got.ok) throw new Error(`ожидалась выдача, получено: ${JSON.stringify(got)}`);
+    // ПОРЯДОК ключей в выдаче не обещан (в выборке нет ORDER BY) — сравниваем
+    // НАБОР, а не последовательность.
+    expect(Object.keys(got.secrets).sort()).toEqual(['API_KEY', '__proto__']);
+    expect(got.secrets['__proto__']).toBe('значение');
+    expect(got.secrets['API_KEY']).toBe('k');
+  });
+
+  it('комната с одним ключом `__proto__` — не «пустой набор», а запись', async () => {
+    const room = await makeRoom('proto-write-one');
+    const res = await pushByToken(room.rwToken, null, new Map([['__proto__', 'значение']]));
+    expect(res).toEqual({ ok: true, written: 1 });
+
+    const got = await pullByToken(room.rwToken, null);
+    expect(got.ok).toBe(true);
+    if (!got.ok) throw new Error(`ожидалась выдача, получено: ${JSON.stringify(got)}`);
+    expect(JSON.stringify(got.secrets)).toBe('{"__proto__":"значение"}');
+  });
+});
+
 describe('двусторонние выдачи', () => {
   async function propose(src: Room, dstSlug: string, key = 'SHARED', alias = 'SHARED') {
     return proposeGrantByToken(src.rwToken, null, {
@@ -281,7 +325,7 @@ describe('двусторонние выдачи', () => {
   it('предложение не входит в выдачу до accept', async () => {
     const src = await makeRoom('src-a');
     const dst = await makeRoom('dst-a');
-    await pushByToken(src.rwToken, null, { SHARED: 's3cr3t' });
+    await pushByToken(src.rwToken, null, new Map([['SHARED', 's3cr3t']]));
     const p = await propose(src, 'dst-a');
     expect(p.ok).toBe(true);
     const res = await pullByToken(dst.rwToken, null, ['SHARED']);
@@ -293,7 +337,7 @@ describe('двусторонние выдачи', () => {
   it('после accept выдача читается под alias именем источника', async () => {
     const src = await makeRoom('src-b');
     const dst = await makeRoom('dst-b');
-    await pushByToken(src.rwToken, null, { REAL: 's3cr3t' });
+    await pushByToken(src.rwToken, null, new Map([['REAL', 's3cr3t']]));
     const p = await propose(src, 'dst-b', 'REAL', 'ALIAS');
     expect(p.ok).toBe(true);
     if (!p.ok) throw new Error('propose failed');
@@ -308,7 +352,7 @@ describe('двусторонние выдачи', () => {
     const src = await makeRoom('src-c');
     const dst = await makeRoom('dst-c');
     const third = await makeRoom('third-c');
-    await pushByToken(src.rwToken, null, { K: 'v' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v']]));
     const p = await propose(src, 'dst-c', 'K', 'KK');
     if (!p.ok) throw new Error('propose failed');
     expect(await acceptGrantByToken(third.rwToken, null, p.id)).toEqual({
@@ -349,7 +393,7 @@ describe('двусторонние выдачи', () => {
     const target = await makeRoom('relay-target');
 
     // источник владеет ключом
-    await pushByToken(origin.rwToken, null, { SHARED: 's3cr3t' });
+    await pushByToken(origin.rwToken, null, new Map([['SHARED', 's3cr3t']]));
     // перекрёсток получает его по выдаче (своей записи у него нет)
     const first = await propose(origin, 'relay-middle', 'SHARED');
     if (!first.ok) throw new Error('propose failed');
@@ -386,7 +430,7 @@ describe('двусторонние выдачи', () => {
     const origin = await makeRoom('block-origin');
     const relay = await makeRoom('block-middle');
     const target = await makeRoom('block-target');
-    await pushByToken(origin.rwToken, null, { SHARED: 's3cr3t' });
+    await pushByToken(origin.rwToken, null, new Map([['SHARED', 's3cr3t']]));
     const toRelay = await propose(origin, 'block-middle', 'SHARED');
     if (!toRelay.ok) throw new Error('propose failed');
     expect(await acceptGrantByToken(relay.rwToken, null, toRelay.id)).toEqual({
@@ -412,11 +456,11 @@ describe('двусторонние выдачи', () => {
   it('своё имя поверх выдачи не занять (push 403) — отрезало бы от чужого значения', async () => {
     const src = await makeRoom('src-e');
     const dst = await makeRoom('dst-e');
-    await pushByToken(src.rwToken, null, { K: 'v' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v']]));
     const p = await propose(src, 'dst-e', 'K', 'BORROWED');
     if (!p.ok) throw new Error('propose failed');
     expect(await acceptGrantByToken(dst.rwToken, null, p.id)).toEqual({ ok: true, id: p.id });
-    const res = await pushByToken(dst.rwToken, null, { BORROWED: 'mine' });
+    const res = await pushByToken(dst.rwToken, null, new Map([['BORROWED', 'mine']]));
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.status).toBe(403);
     else throw new Error('push поверх выдачи обязан отклоняться');
@@ -425,7 +469,7 @@ describe('двусторонние выдачи', () => {
   it('отзыв гасит доставку: alias снова 404', async () => {
     const src = await makeRoom('src-f');
     const dst = await makeRoom('dst-f');
-    await pushByToken(src.rwToken, null, { K: 'v' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v']]));
     const p = await propose(src, 'dst-f', 'K', 'GONE');
     if (!p.ok) throw new Error('propose failed');
     await acceptGrantByToken(dst.rwToken, null, p.id);
@@ -454,7 +498,7 @@ describe('политики приёма: auto-accept по allowlist получа
   it('живая политика принимает предложение сразу — значение читается', async () => {
     const src = await makeRoom('pol-src');
     const dst = await makeRoom('pol-dst');
-    await pushByToken(src.rwToken, null, { K: 's3cr3t' });
+    await pushByToken(src.rwToken, null, new Map([['K', 's3cr3t']]));
     expect(
       await declarePolicyByToken(dst.rwToken, null, {
         source_slug: 'pol-src',
@@ -475,7 +519,7 @@ describe('политики приёма: auto-accept по allowlist получа
   it('без alias в политике — принимается под именем ключа источника', async () => {
     const src = await makeRoom('pol-src2');
     const dst = await makeRoom('pol-dst2');
-    await pushByToken(src.rwToken, null, { K: 'v' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v']]));
     await declarePolicyByToken(dst.rwToken, null, { source_slug: 'pol-src2', source_key: 'K' });
     const p = await propose(src, 'pol-dst2', 'K');
     expect(p).toEqual({ ok: true, id: expect.any(Number), autoAccepted: true });
@@ -488,7 +532,7 @@ describe('политики приёма: auto-accept по allowlist получа
   it('имя приёма фиксирует политика, а не предложение', async () => {
     const src = await makeRoom('pol-src3');
     const dst = await makeRoom('pol-dst3');
-    await pushByToken(src.rwToken, null, { K: 'v' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v']]));
     await declarePolicyByToken(dst.rwToken, null, {
       source_slug: 'pol-src3',
       source_key: 'K',
@@ -507,7 +551,7 @@ describe('политики приёма: auto-accept по allowlist получа
   it('отозванная политика — предложение снова ждёт accept', async () => {
     const src = await makeRoom('pol-src4');
     const dst = await makeRoom('pol-dst4');
-    await pushByToken(src.rwToken, null, { K: 'v' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v']]));
     const d = await declarePolicyByToken(dst.rwToken, null, {
       source_slug: 'pol-src4',
       source_key: 'K',
@@ -523,7 +567,7 @@ describe('политики приёма: auto-accept по allowlist получа
   it('политика по другому ключу на auto-accept не влияет', async () => {
     const src = await makeRoom('pol-src5');
     const dst = await makeRoom('pol-dst5');
-    await pushByToken(src.rwToken, null, { K: 'v' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v']]));
     await declarePolicyByToken(dst.rwToken, null, {
       source_slug: 'pol-src5',
       source_key: 'OTHER',
@@ -535,7 +579,7 @@ describe('политики приёма: auto-accept по allowlist получа
   it('принятая по политике выдача живёт и после отзыва политики', async () => {
     const src = await makeRoom('pol-src6');
     const dst = await makeRoom('pol-dst6');
-    await pushByToken(src.rwToken, null, { K: 'v' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v']]));
     const d = await declarePolicyByToken(dst.rwToken, null, {
       source_slug: 'pol-src6',
       source_key: 'K',
@@ -552,8 +596,8 @@ describe('политики приёма: auto-accept по allowlist получа
   it('авто-приём не снимает инварианты: занятое имя — 409', async () => {
     const src = await makeRoom('pol-src7');
     const dst = await makeRoom('pol-dst7');
-    await pushByToken(src.rwToken, null, { K: 'v' });
-    await pushByToken(dst.rwToken, null, { ALIAS: 'mine' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v']]));
+    await pushByToken(dst.rwToken, null, new Map([['ALIAS', 'mine']]));
     await declarePolicyByToken(dst.rwToken, null, {
       source_slug: 'pol-src7',
       source_key: 'K',
@@ -653,7 +697,7 @@ describe('политики приёма: auto-accept по allowlist получа
   it('аудит: объявление, auto-accept с номером политики, отзыв', async () => {
     const src = await makeRoom('pol-src10');
     const dst = await makeRoom('pol-dst10');
-    await pushByToken(src.rwToken, null, { K: 'v' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v']]));
     const d = await declarePolicyByToken(dst.rwToken, null, {
       source_slug: 'pol-src10',
       source_key: 'K',
@@ -699,7 +743,7 @@ describe('политики приёма: путь владельца из GUI (S
   it('объявление из GUI принимает предложения сразу, аудит — owner:1', async () => {
     const src = await makeRoom('own-src');
     const dst = await makeRoom('own-dst');
-    await pushByToken(src.rwToken, null, { K: 'v' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v']]));
     expect(
       await createPolicy(owner, {
         targetProjectId: dst.projectId,
@@ -760,7 +804,7 @@ describe('политики приёма: путь владельца из GUI (S
   it('отзыв владельцем: будущие предложения ждут accept, принятая выдача живёт', async () => {
     const src = await makeRoom('own-src3');
     const dst = await makeRoom('own-dst3');
-    await pushByToken(src.rwToken, null, { K: 'v', K2: 'v2' });
+    await pushByToken(src.rwToken, null, new Map([['K', 'v'], ['K2', 'v2']]));
     const d = await createPolicy(owner, {
       targetProjectId: dst.projectId,
       sourceProjectId: src.projectId,
