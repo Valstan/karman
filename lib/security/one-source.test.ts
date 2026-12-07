@@ -1636,14 +1636,26 @@ describe('гейт пути записи видит прежнюю форму', 
     // Негативный контроль на широту: `Record<string, string>` в модуле записи
     // законен там, где объект — форма ответа. Если гейт начнёт ловить и его,
     // он станет шумным, и его выключают.
+    //
+    // Синтетический модуль содержит ОБА вида: форму ответа (объект) и запись
+    // (`Map`). Гейт режет по объявлению `pushByToken` — значит, форма ответа
+    // остаётся незамеченной, а не «гейт не нашёл ничего».
     const responseShape = {
       file: 'lib/services/secrets/token.ts',
       source: [
         'export type PullResult =',
         '  | { ok: true; secrets: Record<string, string> }',
         '  | { ok: false; status: 401 | 404; error: string };',
+        '',
+        'export async function pushByToken(',
+        '  rawToken: string,',
+        '  ip: string | null,',
+        '  secrets: SecretKeyMap,',
+        '): Promise<PushResult> {',
       ].join('\n'),
     };
-    expect(OLD_WRITE_PARAM.test(pushDeclaration(withoutComments(responseShape.source)))).toBe(false);
+    const declaration = pushDeclaration(withoutComments(responseShape.source));
+    expect(declaration, 'объявление pushByToken не найдено').not.toBe('');
+    expect(OLD_WRITE_PARAM.test(declaration)).toBe(false);
   });
 });
