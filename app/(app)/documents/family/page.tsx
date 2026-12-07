@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { ArrowLeft } from 'lucide-react';
 import { requireUser } from '@/lib/auth/current-user';
+import { holderNames } from '@/lib/family/document-counts';
 import { getFamilyTree } from '@/lib/services/family';
 import { FamilyTree } from '@/components/app/family-tree';
 
@@ -12,7 +13,7 @@ import { FamilyTree } from '@/components/app/family-tree';
 export default async function FamilyTreePage() {
   const user = await requireUser();
   const data = await getFamilyTree(user);
-  const holders = Object.keys(data.documentCounts).filter((h) => h !== '').sort((a, b) => a.localeCompare(b, 'ru'));
+  const holders = holderNames(data.documentCounts);
 
   return (
     <div className="flex flex-col gap-6">
