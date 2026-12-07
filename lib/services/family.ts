@@ -10,13 +10,23 @@ import type {
   FamilyPersonPatchInput,
   FamilyRelationInput,
 } from '@/lib/validation/family';
-import type { SessionUser } from '@/lib/auth/rbac';
-import { isUniqueViolation } from '@/lib/db/pg-error';
+import { ownership, type SessionUser } from '@/lib/auth/rbac';
+import { isForeignKeyViolation, isUniqueViolation } from '@/lib/db/pg-error';
 
 /**
  * Древо семьи — данные владельца и только его. Каждая мутация проверяет, что
  * все упомянутые id принадлежат `user.id`: связь «чужой человек → мой» иначе
  * позволила бы читать чужие ФИО через слово родства в своём древе.
+ *
+ * ## Правило владения — каноном проекта
+ *
+ * «Моя ли это строка» — это предикат `ownership(user, T.userId)` из
+ * `lib/auth/rbac.ts` (решение владельца 2026-09-03: без исключений, в том
+ * числе для суперпользователя). Здесь оно написано было РУКАМИ — девять раз,
+ * и с разными отступами: правило, написанное в девяти местах, разъезжается
+ * молча, и правка канона не тронет ни одну из копий. Теперь — один канон
+ * (промт КАРМАНА #1478), и гейт `lib/services/family-ownership.test.ts`
+ * сторожит и канон, и то, что запись не бывает частичной.
  */
 
 export type FamilyTreeData = {
@@ -41,12 +51,12 @@ function toPerson(row: typeof familyPerson.$inferSelect): TreePerson {
 
 export async function getFamilyTree(user: SessionUser): Promise<FamilyTreeData> {
   const [people, relations, counts] = await Promise.all([
-    db.select().from(familyPerson).where(eq(familyPerson.userId, user.id)).orderBy(familyPerson.sortOrder, familyPerson.id),
-    db.select().from(familyRelation).where(eq(familyRelation.userId, user.id)).orderBy(familyRelation.id),
+    db.select().from(familyPerson).where(ownership(user, familyPerson.userId)).orderBy(familyPerson.sortOrder, familyPerson.id),
+    db.select().from(familyRelation).where(ownership(user, familyRelation.userId)).orderBy(familyRelation.id),
     db
       .select({ holder: documentsDocument.holder, n: sql<number>`count(*)::int` })
       .from(documentsDocument)
-      .where(eq(documentsDocument.userId, user.id))
+      .where(ownership(user, documentsDocument.userId))
       .groupBy(documentsDocument.holder),
   ]);
   const documentCounts: Record<string, number> = {};
@@ -65,7 +75,7 @@ async function ownsAll(user: SessionUser, ids: number[]): Promise<boolean> {
   const rows = await db
     .select({ id: familyPerson.id })
     .from(familyPerson)
-    .where(and(eq(familyPerson.userId, user.id), inArray(familyPerson.id, unique)));
+    .where(and(ownership(user, familyPerson.userId), inArray(familyPerson.id, unique)));
   return rows.length === unique.length;
 }
 
@@ -86,43 +96,58 @@ function personValues(p: FamilyPersonInput | FamilyPersonPatchInput) {
   return pickPersonFields(p);
 }
 
-/** Точка отсчёта одна: новый «я» снимает флаг с прежнего. */
-async function clearSelf(tx: typeof db, userId: number, exceptId?: number): Promise<void> {
+/**
+ * Точка отсчёта одна: новый «я» снимает флаг с прежнего.
+ *
+ * Владение — каноном (`ownership`), как и в остальном проекте: этот UPDATE
+ * снимает флаг со ВСЕХ людей владельца, и «владелец» здесь — тот же, чей
+ * id стоит в предикате записи.
+ */
+async function clearSelf(tx: typeof db, user: SessionUser, exceptId?: number): Promise<void> {
   await tx
     .update(familyPerson)
     .set({ isSelf: false })
     .where(
       exceptId === undefined
-        ? eq(familyPerson.userId, userId)
-        : and(eq(familyPerson.userId, userId), sql`${familyPerson.id} <> ${exceptId}`),
+        ? ownership(user, familyPerson.userId)
+        : and(ownership(user, familyPerson.userId), sql`${familyPerson.id} <> ${exceptId}`),
     );
 }
 
 export async function createFamilyPerson(user: SessionUser, input: FamilyPersonCreateInput): Promise<number | null> {
   if (input.link && !(await ownsAll(user, [input.link.anchorId]))) return null;
-  return db.transaction(async (tx) => {
-    if (input.person.isSelf) await clearSelf(tx as unknown as typeof db, user.id);
-    const maxRows = await tx
-      .select({ max: sql<number>`coalesce(max(${familyPerson.sortOrder}), 0)::int` })
-      .from(familyPerson)
-      .where(eq(familyPerson.userId, user.id));
-    const [row] = await tx
-      .insert(familyPerson)
-      .values({ userId: user.id, ...personValues(input.person), sortOrder: (maxRows[0]?.max ?? 0) + 1 })
-      .returning({ id: familyPerson.id });
-    const id = row!.id;
-    if (input.link) {
-      const { anchorId, as } = input.link;
-      const rel =
-        as === 'parent'
-          ? { kind: 'parent' as const, fromId: id, toId: anchorId }
-          : as === 'child'
-            ? { kind: 'parent' as const, fromId: anchorId, toId: id }
-            : { kind: 'spouse' as const, fromId: anchorId, toId: id };
-      await tx.insert(familyRelation).values({ userId: user.id, ...rel, note: '' });
-    }
-    return id;
-  });
+  try {
+    return await db.transaction(async (tx) => {
+      if (input.person.isSelf) await clearSelf(tx as unknown as typeof db, user);
+      const maxRows = await tx
+        .select({ max: sql<number>`coalesce(max(${familyPerson.sortOrder}), 0)::int` })
+        .from(familyPerson)
+        .where(ownership(user, familyPerson.userId));
+      const [row] = await tx
+        .insert(familyPerson)
+        .values({ userId: user.id, ...personValues(input.person), sortOrder: (maxRows[0]?.max ?? 0) + 1 })
+        .returning({ id: familyPerson.id });
+      const id = row!.id;
+      if (input.link) {
+        const { anchorId, as } = input.link;
+        const rel =
+          as === 'parent'
+            ? { kind: 'parent' as const, fromId: id, toId: anchorId }
+            : as === 'child'
+              ? { kind: 'parent' as const, fromId: anchorId, toId: id }
+              : { kind: 'spouse' as const, fromId: anchorId, toId: id };
+        await tx.insert(familyRelation).values({ userId: user.id, ...rel, note: '' });
+      }
+      return id;
+    });
+  } catch (e) {
+    // Якорь привязки исчез между проверкой владения и вставкой связи — отказ
+    // внешнего ключа. Это тот же ответ, что дала бы предпроверка («человека
+    // нет»), а не 500 на странице: транзакция откатилась целиком, человек не
+    // заведён.
+    if (!isForeignKeyViolation(e)) throw e;
+    return null;
+  }
 }
 
 /**
@@ -134,6 +159,17 @@ export async function createFamilyPerson(user: SessionUser, input: FamilyPersonC
  * умолчаниями, отсутствующий ключ приходил готовым (`''` / `false`), а запись
  * шла безусловно — то есть правка с неполным телом затирала человека целиком
  * (промт КАРМАНА #1290).
+ *
+ * ## Почему запись идёт ПЕРЕД снятием флага «это я»
+ *
+ * Владение проверяет запись целевой строки — и только она. Пока строка не
+ * заделана (она чужая или её успели удалить гонкой), трогать нечего: снять
+ * флаг «это я» у того, кого мы не тронули, — значит молча увести точку
+ * отсчёта родства (слова «мама», «сын», «брат» считаются от неё).
+ *
+ * Раньше `clearSelf` снимал флаг ДО записи, и при провале записи действие
+ * честно отвечало «человек не найден» — а флаг у владельца к этому моменту
+ * уже был снят, и об этом никто не узнавал (промт КАРМАНА #1478).
  */
 export async function updateFamilyPerson(
   user: SessionUser,
@@ -141,20 +177,24 @@ export async function updateFamilyPerson(
   p: FamilyPersonPatchInput,
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
-    if (p.isSelf) await clearSelf(tx as unknown as typeof db, user.id, id);
     const rows = await tx
       .update(familyPerson)
       .set({ ...personValues(p), updatedAt: new Date().toISOString() })
-      .where(and(eq(familyPerson.id, id), eq(familyPerson.userId, user.id)))
+      .where(and(eq(familyPerson.id, id), ownership(user, familyPerson.userId)))
       .returning({ id: familyPerson.id });
-    return rows.length > 0;
+    if (rows.length === 0) return false;
+    // Точка отсчёта одна: новый «я» снимает флаг с прежнего. Теперь это
+    // делается ПОСЛЕ успешной записи: у чужого или исчезнувшего человека
+    // своего флага нет, и снимать нечего.
+    if (p.isSelf) await clearSelf(tx as unknown as typeof db, user, id);
+    return true;
   });
 }
 
 export async function deleteFamilyPerson(user: SessionUser, id: number): Promise<boolean> {
   const rows = await db
     .delete(familyPerson)
-    .where(and(eq(familyPerson.id, id), eq(familyPerson.userId, user.id)))
+    .where(and(eq(familyPerson.id, id), ownership(user, familyPerson.userId)))
     .returning({ id: familyPerson.id });
   return rows.length > 0;
 }
@@ -168,7 +208,7 @@ export async function addFamilyRelation(user: SessionUser, r: FamilyRelationInpu
     .from(familyRelation)
     .where(
       and(
-        eq(familyRelation.userId, user.id),
+        ownership(user, familyRelation.userId),
         eq(familyRelation.kind, r.kind),
         r.kind === 'spouse'
           ? sql`((${familyRelation.fromId} = ${r.fromId} and ${familyRelation.toId} = ${r.toId}) or (${familyRelation.fromId} = ${r.toId} and ${familyRelation.toId} = ${r.fromId}))`
@@ -184,8 +224,11 @@ export async function addFamilyRelation(user: SessionUser, r: FamilyRelationInpu
     // а параллельный запрос вставил её раньше нас. Отказ индекса
     // `family_relation_uniq` — тот же ответ, что дала бы предпроверка: связь уже
     // есть. Без ловли отказ ушёл бы наружу 500-кой.
-    if (!isUniqueViolation(e)) throw e;
-    return 'exists';
+    if (isUniqueViolation(e)) return 'exists';
+    // Человек исчез между проверкой владения и вставкой связи — отказ внешнего
+    // ключа. Ответ тот же, что у предпроверки: человека нет.
+    if (isForeignKeyViolation(e)) return 'not-found';
+    throw e;
   }
   return 'ok';
 }
@@ -193,7 +236,7 @@ export async function addFamilyRelation(user: SessionUser, r: FamilyRelationInpu
 export async function deleteFamilyRelation(user: SessionUser, id: number): Promise<boolean> {
   const rows = await db
     .delete(familyRelation)
-    .where(and(eq(familyRelation.id, id), eq(familyRelation.userId, user.id)))
+    .where(and(eq(familyRelation.id, id), ownership(user, familyRelation.userId)))
     .returning({ id: familyRelation.id });
   return rows.length > 0;
 }
