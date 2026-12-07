@@ -13,6 +13,7 @@ import { ConfirmDialog } from '@/components/app/confirm-dialog';
 import { FamilyPersonDialog, type PersonFormValues, type PersonLink } from '@/components/app/family-person-dialog';
 import { addFamilyRelationAction, deleteFamilyPersonAction, deleteFamilyRelationAction } from '@/lib/actions/family';
 import { buildGraph, displayLabel, fullName, generations, kinshipLabel, type TreePerson, type TreeRelation } from '@/lib/family/kinship';
+import { countForPerson, type DocumentCounts } from '@/lib/family/document-counts';
 import { layoutTree, NODE_H, NODE_W } from '@/lib/family/layout';
 import { cn } from '@/lib/utils';
 
@@ -37,7 +38,12 @@ export function FamilyTree({
 }: {
   people: TreePerson[];
   relations: TreeRelation[];
-  documentCounts: Record<string, number>;
+  /**
+   * Сколько документов у каждого «чей документ» — `Map`, а не объект: имя
+   * задаёт человек, и на объекте имя `__proto__` терялось бы молча. Канон и
+   * граница RSC — `lib/family/document-counts.ts` (промт КАРМАНА #1478).
+   */
+  documentCounts: DocumentCounts;
   holders: string[];
 }) {
   const router = useRouter();
@@ -163,7 +169,7 @@ export function FamilyTree({
                       const p = graph.people.get(n.id)!;
                       const label = kin(n.id);
                       const isSel = selectedId === n.id;
-                      const docs = p.holder ? (documentCounts[p.holder] ?? 0) : p.isSelf ? (documentCounts[''] ?? 0) : 0;
+                      const docs = countForPerson(documentCounts, p);
                       return (
                         <g
                           key={n.id}
@@ -417,7 +423,7 @@ function TextView({
   graph: ReturnType<typeof buildGraph>;
   gens: Map<number, number>;
   rootId: number | null;
-  documentCounts: Record<string, number>;
+  documentCounts: DocumentCounts;
 }) {
   const ordered = [...graph.people.values()].sort(
     (a, b) => (gens.get(a.id) ?? 0) - (gens.get(b.id) ?? 0) || a.sortOrder - b.sortOrder || a.id - b.id,
@@ -434,7 +440,7 @@ function TextView({
         const g = gens.get(p.id) ?? 0;
         const header = i === 0 || (gens.get(ordered[i - 1]!.id) ?? 0) !== g;
         const kin = rootId !== null ? kinshipLabel(graph, rootId, p.id) : '';
-        const docs = p.holder ? (documentCounts[p.holder] ?? 0) : p.isSelf ? (documentCounts[''] ?? 0) : 0;
+        const docs = countForPerson(documentCounts, p);
         const rows: [string, string][] = [
           ['Девичья фамилия', p.maidenName],
           ['Родился(ась)', [p.born, p.birthPlace].filter(Boolean).join(', ')],

@@ -3,6 +3,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { documentsDocument, familyPerson, familyRelation } from '@/lib/db/schema';
 import type { TreePerson, TreeRelation } from '@/lib/family/kinship';
+import { documentCountsFromRows, type DocumentCounts } from '@/lib/family/document-counts';
 import { pickPersonFields } from '@/lib/family/person-fields';
 import type {
   FamilyPersonCreateInput,
@@ -32,8 +33,14 @@ import { isForeignKeyViolation, isUniqueViolation } from '@/lib/db/pg-error';
 export type FamilyTreeData = {
   people: TreePerson[];
   relations: TreeRelation[];
-  /** Сколько документов у каждого «чей документ» — для ссылки с узла. */
-  documentCounts: Record<string, number>;
+  /**
+   * Сколько документов у каждого «чей документ» — для ссылки с узла.
+   *
+   * Словарь — `Map`, а не объект: имя «чей документ» задаёт человек, а такое
+   * имя на объекте (`__proto__`) уходит в сеттер `Object.prototype` и теряется
+   * МОЛЧА. Канон — `lib/family/document-counts.ts` (промт КАРМАНА #1478).
+   */
+  documentCounts: DocumentCounts;
 };
 
 function toPerson(row: typeof familyPerson.$inferSelect): TreePerson {
@@ -59,8 +66,7 @@ export async function getFamilyTree(user: SessionUser): Promise<FamilyTreeData> 
       .where(ownership(user, documentsDocument.userId))
       .groupBy(documentsDocument.holder),
   ]);
-  const documentCounts: Record<string, number> = {};
-  for (const c of counts) documentCounts[c.holder] = c.n;
+  const documentCounts = documentCountsFromRows(counts);
   return {
     people: people.map(toPerson),
     relations: relations.map((r) => ({ id: r.id, kind: r.kind, fromId: r.fromId, toId: r.toId, note: r.note })),
