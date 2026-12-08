@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import path from 'node:path';
 
 export default defineConfig({
@@ -23,6 +23,11 @@ export default defineConfig({
     // Черновики агента (`tmp/`, `.agents/`) под `.test.ts` подхватывались прогоном
     // и роняли его падением без единого кейса — то есть гейт врал о состоянии кода.
     exclude: [
+      // Умолчания vitest возвращаем ЯВНО: задав `exclude` целиком, мы стираем их
+      // вместе с правилом на каталог `.git` — а там лежат черновики агента. Находка
+      // 08.12: черновик `*.test.ts` в `.git/` подхватывался прогоном и ронял его
+      // «No test suite found» — без единого кейса.
+      ...configDefaults.exclude,
       'node_modules/**',
       '.next/**',
       'releases/**',
@@ -40,6 +45,7 @@ export default defineConfig({
       '.vscode/**',
       '.cursor-server/**',
       'tmp/**',
+      '.git/**',
     ],
     // Потолки гейта (решение владельца 05.11). pglite поднимает всю схему заново на
     // каждый тест (`lib/db/test-db.ts`): холодный бут 10–25 с. Дефолты vitest — 10 с

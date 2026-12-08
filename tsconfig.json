@@ -54,6 +54,7 @@
     ".idea",
     ".vscode",
     ".cursor-server",
-    "tmp"
+    "tmp",
+    ".git"
   ]
 }
