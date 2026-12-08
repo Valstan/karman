@@ -187,31 +187,31 @@ export async function renamePromptProject(
   const [section] = await db
     .select({ id: promptProject.id })
     .from(promptProject)
-    .where(and(eq(promptProject.userId, user.id), eq(promptProject.name, from)))
+    .where(and(ownership(user, promptProject.userId), eq(promptProject.name, from)))
     .limit(1);
   if (!section) return false;
 
   const [existing] = await db
     .select({ id: promptProject.id })
     .from(promptProject)
-    .where(and(eq(promptProject.userId, user.id), eq(promptProject.name, target)))
+    .where(and(ownership(user, promptProject.userId), eq(promptProject.name, target)))
     .limit(1);
 
   await db
     .update(prompt)
     .set({ project: target })
-    .where(and(eq(prompt.userId, user.id), eq(prompt.project, from)));
+    .where(and(ownership(user, prompt.userId), eq(prompt.project, from)));
 
   if (existing) {
     // Слияние: целевой раздел уже есть — старый убираем, промты живут в целевом.
     await db
       .delete(promptProject)
-      .where(and(eq(promptProject.userId, user.id), eq(promptProject.name, from)));
+      .where(and(ownership(user, promptProject.userId), eq(promptProject.name, from)));
   } else {
     await db
       .update(promptProject)
       .set({ name: target })
-      .where(and(eq(promptProject.userId, user.id), eq(promptProject.name, from)));
+      .where(and(ownership(user, promptProject.userId), eq(promptProject.name, from)));
   }
   return true;
 }
@@ -304,7 +304,7 @@ async function resolveMergeTarget(
     const [row] = await db
       .select({ id: prompt.id })
       .from(prompt)
-      .where(and(eq(prompt.id, explicitId), eq(prompt.userId, user.id), eq(prompt.project, project)))
+      .where(and(eq(prompt.id, explicitId), ownership(user, prompt.userId), eq(prompt.project, project)))
       .limit(1);
     if (row) return row;
   }
@@ -329,7 +329,7 @@ async function resolveMergeTarget(
       .select({ promptId: promptPart.promptId })
       .from(promptPart)
       .innerJoin(prompt, eq(prompt.id, promptPart.promptId))
-      .where(and(inArray(promptPart.partId, ids), eq(prompt.project, project), eq(prompt.userId, user.id)))
+      .where(and(inArray(promptPart.partId, ids), eq(prompt.project, project), ownership(user, prompt.userId)))
       .orderBy(desc(promptPart.mergedAt), desc(promptPart.partId))
       .limit(1);
     if (merged) return { id: merged.promptId };
@@ -338,7 +338,7 @@ async function resolveMergeTarget(
     const cited = await db
       .select({ id: prompt.id, title: prompt.title })
       .from(prompt)
-      .where(and(inArray(prompt.id, ids), eq(prompt.userId, user.id), eq(prompt.project, project)))
+      .where(and(inArray(prompt.id, ids), ownership(user, prompt.userId), eq(prompt.project, project)))
       .orderBy(desc(prompt.id));
     for (const row of cited) {
       if (!isPlanTitle(row.title)) return { id: row.id };
@@ -353,7 +353,7 @@ async function resolveMergeTarget(
       .select({ promptId: promptPart.promptId })
       .from(promptPart)
       .innerJoin(prompt, eq(prompt.id, promptPart.promptId))
-      .where(and(inArray(promptPart.partId, planIds), eq(prompt.project, project), eq(prompt.userId, user.id)))
+      .where(and(inArray(promptPart.partId, planIds), eq(prompt.project, project), ownership(user, prompt.userId)))
       .orderBy(desc(promptPart.mergedAt), desc(promptPart.partId))
       .limit(1);
     if (merged) return { id: merged.promptId };
@@ -393,7 +393,7 @@ async function freshUnmergedPrompts(
     .from(prompt)
     .where(
       and(
-        eq(prompt.userId, user.id),
+        ownership(user, prompt.userId),
         eq(prompt.project, project),
         isNull(prompt.archivedAt),
         gte(prompt.createdAt, since),
@@ -407,7 +407,7 @@ async function freshUnmergedPrompts(
     .select({ promptId: promptPart.promptId })
     .from(promptPart)
     .innerJoin(prompt, eq(prompt.id, promptPart.promptId))
-    .where(eq(prompt.userId, user.id));
+    .where(ownership(user, prompt.userId));
   const busy = new Set(merged.map((row) => row.promptId));
   return rows.filter((row) => !busy.has(row.id) && !isPlanTitle(row.title));
 }
@@ -437,7 +437,7 @@ async function mergeIntoPrompt(
       .where(
         and(
           eq(prompt.id, targetId),
-          eq(prompt.userId, user.id),
+          ownership(user, prompt.userId),
           eq(prompt.project, project),
         ),
       )
