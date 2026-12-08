@@ -37,6 +37,30 @@ import { join } from 'node:path';
 
 const ROOT = join(__dirname, '..', '..');
 
+/**
+ * Каталоги вне git, которых НЕТ в `.gitignore`, но которые тоже не должны попадать
+ * в область гейтов.
+ *
+ * `.git/` — рабочий каталог САМОГО git: там лежат черновики агента (тела
+ * коммитов и PR), и git не отслеживает его никогда. **Vitest по умолчанию туда НЕ
+ * ходит** (в его умолчаниях есть правило на каталог `.git`), но проект задаёт
+ * `exclude` в
+ * `vitest.config.ts` ЦЕЛИКОМ — и умолчания стираются. Тогда черновик `*.test.ts`
+ * в `.git/` подхватывается прогоном и валит его «No test suite found» — без
+ * единого кейса: наша шкура 08.12 (единственный красный в прогоне, а в изоляции
+ * файл проходит).
+ *
+ * TypeScript и ESLint в `.git/` сегодня НЕ заглядывают — проверено пробами 08.12
+ * (`tsc --noEmit` и `eslint .` на файле с заведомой ошибкой — exit 0). Но список
+ * исключений у них общий с vitest'овским, и правило проекта как раз «один список
+ * во всех трёх гейтах»: остальные каталоги вне git (`.agents/`, `.codex/`,
+ * `.gemini/`, `.idea/`, `.vscode/`, `.cursor-server/`) тоже перечислены во всех
+ * трёх, хотя инструменты их и так пропускают. Значит и `.git` должен быть
+ * **написан**, а не зависеть от того, что инструмент сегодня молча проходит мимо:
+ * смена умолчаний инструмента не должна молча начать ломать прогоны.
+ */
+const OUTSIDE_GIT_DIRS = ['.git'];
+
 /** Каталоги из `.gitignore`: паттерны с `/` на конце — это каталоги. */
 function gitignoredDirs(): string[] {
   const raw = readFileSync(join(ROOT, '.gitignore'), 'utf8');
@@ -65,6 +89,12 @@ function globDirs(source: string): string[] {
     if (dir && !found.includes(dir)) found.push(dir);
   }
   return found;
+}
+
+/** Каталоги из `required`, которых нет в списке исключений. */
+function missingDirs(excluded: string[], required: string[]): string[] {
+  const norm = excluded.map(normalize);
+  return required.filter((dir) => !norm.includes(dir));
 }
 
 describe('область гейта — то, что в git', () => {
@@ -99,6 +129,39 @@ describe('область гейта — то, что в git', () => {
     const excluded = globDirs(source);
     const missing = gitignored.filter((dir) => !excluded.includes(dir));
     expect(missing, `vitest.config.ts не исключает: ${missing.join(', ')}`).toEqual([]);
+  });
+
+  it('рабочий каталог инструмента (.git) исключён из всех трёх гейтов', () => {
+    const tsconfig = JSON.parse(readFileSync(join(ROOT, 'tsconfig.json'), 'utf8')) as {
+      exclude?: string[];
+    };
+    const eslintSource = readFileSync(join(ROOT, 'eslint.config.mjs'), 'utf8');
+    const vitestSource = readFileSync(join(ROOT, 'vitest.config.ts'), 'utf8');
+
+    const missingVitest = missingDirs(globDirs(vitestSource), OUTSIDE_GIT_DIRS);
+    expect(
+      missingVitest,
+      'vitest.config.ts не исключает .git — черновик `*.test.ts` в .git/ станет ' +
+        'фантомным тестом и уронит прогон («No test suite found»). Причина находки ' +
+        '08.12: проект задаёт exclude целиком и стирает умолчания vitest, а в них — ' +
+        'правило на каталог `.git`. Черновики агента лежат именно в .git/.',
+    ).toEqual([]);
+
+    const missingTs = missingDirs(tsconfig.exclude ?? [], OUTSIDE_GIT_DIRS);
+    expect(
+      missingTs,
+      'tsconfig.json не исключает .git — черновик агента в .git/ попадёт в типизацию',
+    ).toEqual([]);
+
+    const missingEslint = missingDirs(globDirs(eslintSource), OUTSIDE_GIT_DIRS);
+    expect(
+      missingEslint,
+      'eslint.config.mjs не исключает .git — черновик агента в .git/ попадёт в линт',
+    ).toEqual([]);
+  });
+
+  it('детектор ловит потерянное исключение (негативный контроль)', () => {
+    expect(missingDirs(['node_modules', 'tmp'], OUTSIDE_GIT_DIRS)).toEqual(['.git']);
   });
 
   it('под исключённым каталогом нет ни одного файла в git', () => {
