@@ -456,7 +456,7 @@ prod, оба движка — webpack и Turbopack) дал три разных �
 | **красный прогон на СТАРОМ коде** | `git stash push -- lib/services/prompts.ts lib/services/profile.ts lib/services/accounts.ts` (это `origin/main`) — **2 красных из 8**: «владение строкой написано руками» (`expected [ …(3) ] to deeply equal []` — с перечислением всех 14 мест) и «в `lib/services/profile.ts` канон не применяется» |
 | типы | `npm run typecheck` — exit 0 |
 | стиль | `npm run lint` — exit 0 |
-| тесты | `npm run test` — см. тело PR |
+| тесты | `npm run test` — **141 файл / 1587 кейсов**: 1586 зелёных + 1 таймаут `lib/security/dead-store-gate.test.ts` («ESLint действительно ловит мёртвое присваивание» — живая проба ESLint на фикстуре: на загруженной машине не уложилась в 60 с). В изоляции оба файла — зелёные: `npx vitest run lib/security/dead-store-gate.test.ts lib/services/ownership-canon.test.ts` → **10/10**. Таймаут не связан с кругом 3: он ловит ESLint, а не код |
 | сборка | `npm run build` — exit 0 |
 | CI | job `gates` на PR — см. тело PR |
 
