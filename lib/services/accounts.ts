@@ -1137,7 +1137,7 @@ export async function importAccounts(
     const [existing] = await db
       .select({ id: accountsAccount.id })
       .from(accountsAccount)
-      .where(and(eq(accountsAccount.userId, user.id), eq(accountsAccount.email, email)))
+      .where(and(ownership(user, accountsAccount.userId), eq(accountsAccount.email, email)))
       .limit(1);
     if (existing) {
       result.skipped.push(email);

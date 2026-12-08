@@ -1,9 +1,8 @@
 import 'server-only';
-import { eq } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { personProfile } from '@/lib/db/schema';
 import { emptyProfile, type ProfileValues } from '@/lib/profile/fields';
-import type { SessionUser } from '@/lib/auth/rbac';
+import { ownership, type SessionUser } from '@/lib/auth/rbac';
 
 /**
  * Карточка человека. Читает и пишет ТОЛЬКО свою: чужую отдаёт круг
@@ -23,7 +22,7 @@ export async function getOwnProfile(user: SessionUser): Promise<ProfileValues> {
   const [row] = await db
     .select()
     .from(personProfile)
-    .where(eq(personProfile.userId, user.id))
+    .where(ownership(user, personProfile.userId))
     .limit(1);
   if (!row) return emptyProfile();
   return {
