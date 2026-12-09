@@ -103,6 +103,13 @@ const AUTH_MARKERS = [
   // промт КАРМАНА #1390: раньше здесь стояли `checkHotlineBearer` и
   // `checkPromptsBearer`, а правило жило ещё и в четвёртой копии.
   'machineChannelGuard',
+  // Вход в машинный канал ПРОМТОВ — канонический (`lib/prompts/channel.ts`),
+  // промт КАРМАНА #0: правило входа было написано в трёх роутах пятью блоками
+  // и вынесено в один модуль. Проверка осталась на месте, а имя стало новым —
+  // гейт, который ищет вызов по имени, перестал её видеть (красный на ровном
+  // месте). Список маркеров пополняет ГЕЙТ, а не памятка: см. проверку
+  // «новый канон проверки не забыт в списке маркеров».
+  'promptChannelGuard',
   'checkProvisionKey',
   'grantsGate',
   'getCurrentUser',
@@ -248,6 +255,37 @@ function callsAuthGate(body: string): boolean {
   return AUTH_MARKERS.some((marker) => new RegExp(`\\b${marker}\\s*\\(`).test(body));
 }
 
+/**
+ * Канонические проверки доступа, найденные в роутах по ИМЕНИ, — это тот набор,
+ * который гейт обязан знать.
+ *
+ * ## Что это ловит
+ *
+ * Гейт выше ищет проверку доступа по списку имён (`AUTH_MARKERS`). Проверку вынесли
+ * в отдельный модуль (`promptChannelGuard`, `lib/prompts/channel.ts`) — и гейт стал
+ * видеть пишущий роут «без авторизации»: проверка на месте, а имя новое. Красный
+ * прогон был ложным по сути, но он указал на разрыв: список маркеров и код живут
+ * в разных местах, и новый канон в список не попал.
+ *
+ * ## Почему семейство имён, а не «любая функция»
+ *
+ * В проекте решения о доступе называются `*Guard` / `*Gate` (`machineChannelGuard`,
+ * `promptChannelGuard`, `grantsGate`). Такая функция, которую зовёт роут, — это
+ * решение о доступе, и гейт обязан её знать. Проверка не «угадывает» новую
+ * функцию — она требует, чтобы новый канон был внесён в список: список пополняет
+ * гейт, а не памятка.
+ */
+function unknownGuards(bodies: string): string[] {
+  const found = new Set<string>();
+  for (const m of bodies.matchAll(/\b(\w*(?:Guard|Gate))\s*\(/g)) {
+    const name = m[1] ?? '';
+    if (name) found.add(name);
+  }
+  return [...found]
+    .filter((name) => !(AUTH_MARKERS as readonly string[]).includes(name))
+    .sort();
+}
+
 /** Пишущие обработчики без авторизации. Ядро проверки, вынесено ради теста. */
 function unauthorizedHandlers(routes: RouteInfo[]): string[] {
   const offenders: string[] = [];
@@ -370,6 +408,28 @@ describe('HTTP-роуты: у пишущих обработчиков есть �
     const bodies = routes.flatMap((r) => r.handlers.map((h) => h.body)).join('\n');
     const dead = AUTH_MARKERS.filter((marker) => !new RegExp(`\\b${marker}\\s*\\(`).test(bodies));
     expect(dead, 'маркеры без вызова в роутах').toEqual([]);
+  });
+
+  it('новый канон проверки не забыт в списке маркеров', () => {
+    // Канон проверки вынесли в модуль (`promptChannelGuard`) — и гейт, который
+    // ищет вызов по имени, перестал видеть проверку: пишущий роут объявлен «без
+    // авторизации», хотя она на месте. Чтобы это не повторялось, гейт сам
+    // спрашивает: все ли проверки доступа, которые зовут роуты, ему известны?
+    const bodies = routes.flatMap((r) => r.handlers.map((h) => h.body)).join('\n');
+    expect(
+      unknownGuards(bodies),
+      'проверка доступа, которой нет в списке маркеров: гейт её не увидит',
+    ).toEqual([]);
+  });
+
+  it('гейт ловит забытый канон (негативный контроль)', () => {
+    const synthetic = [
+      'export async function POST(req: Request) {',
+      '  await someNewGuard(req);',
+      '  await writeIt();',
+      '}',
+    ].join('\n');
+    expect(unknownGuards(synthetic)).toEqual(['someNewGuard']);
   });
 
   it('гейт ловит пишущий обработчик без проверки (негативный контроль)', () => {
