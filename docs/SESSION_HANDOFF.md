@@ -189,7 +189,8 @@ squash'ом (`b7c2f66`), гейт `gates` зелёный; ветка `refactor/s
   `2026-12-08-valentinki-prompts-33.md` — 33 промта «Валентинок»; `1478-safe-maintenance.md`
   — нитка #1478; нитки #1431, #1421);
 - `docs/failed-approaches.md` — «проверенные — не повторять» и операционные заметки;
-- `docs/handoff-archive/` — закрытые нитки (нить #1478 — `2026-12-08-thread-1478.md`);
+- `docs/handoff-archive/` — закрытые нитки (нить #0 — `2026-12-09-thread-0.md`; нить #1478 —
+  `2026-12-08-thread-1478.md`);
 - `docs/gates.md` — реестр гейтов; `docs/deadcode.md` — журнал мёртвого кода;
 - `docs/PROJECT_LENS.md` — карта модулей; `docs/EXPERT_COUNCIL.md` — реестр экспертов.
 <!-- sticker:end -->
