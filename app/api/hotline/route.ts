@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { clientIp } from '@/lib/api/client-ip';
 import { machineChannelGuard } from '@/lib/api/machine-channel';
+import { NO_STORE } from '@/lib/api/no-store';
 import { hotlineLint } from '@/lib/hotline/lint';
 import { rateLimit } from '@/lib/secrets/rate-limit';
 import { postHotlineMessage, readHotlineMessages } from '@/lib/hotline/service';
@@ -12,8 +13,6 @@ import { hotlinePostSchema, hotlineReadSchema } from '@/lib/hotline/validation';
 // Вход целиком — в одном месте (`lib/api/machine-channel.ts`).
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-const NO_STORE = { headers: { 'Cache-Control': 'no-store' } };
 
 export async function GET(req: Request) {
   const denied = await machineChannelGuard(req.headers.get('authorization'), 'hotline');

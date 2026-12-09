@@ -3,6 +3,7 @@ import { openSession, revokeSession } from '@/lib/services/passport';
 import { rateLimit } from '@/lib/secrets/rate-limit';
 import { clientIp } from '@/lib/api/client-ip';
 import { bearerToken } from '@/lib/api/request';
+import { NO_STORE } from '@/lib/api/no-store';
 
 // Проверка подписи и генерация токена (jose + node:crypto) требуют Node runtime.
 export const runtime = 'nodejs';
@@ -47,7 +48,7 @@ export async function POST(req: Request) {
       // Клиент вправе знать, что подпись проверена по устаревшему снимку ключей.
       jwksStale: result.jwksStale,
     },
-    { status: 201, headers: { 'Cache-Control': 'no-store' } },
+    { status: 201, ...NO_STORE },
   );
 }
 
@@ -67,5 +68,5 @@ export async function DELETE(req: Request) {
   if (!revoked) {
     return NextResponse.json({ error: 'Недействительный токен' }, { status: 401 });
   }
-  return NextResponse.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } });
+  return NextResponse.json({ ok: true }, NO_STORE);
 }

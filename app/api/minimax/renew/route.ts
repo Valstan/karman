@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { bearerToken } from '@/lib/api/request';
 import { clientIp } from '@/lib/api/client-ip';
 import { rateLimit } from '@/lib/secrets/rate-limit';
+import { NO_STORE } from '@/lib/api/no-store';
 import { minimaxRenewSchema } from '@/lib/validation/account';
 import { renewAccountAccess } from '@/lib/services/minimax';
 
@@ -67,5 +68,5 @@ export async function POST(req: Request) {
   if (!result.ok) {
     return NextResponse.json({ error: result.error.error }, { status: result.error.status });
   }
-  return NextResponse.json(result.renewal, { headers: { 'Cache-Control': 'no-store' } });
+  return NextResponse.json(result.renewal, NO_STORE);
 }

@@ -27,7 +27,16 @@ import { bearerToken } from '@/lib/api/request';
  * (nginx перезаписывает его из `$remote_addr`, клиент подменить не может) и
  * проверяется на форму: мусор → null, а не «какая-то строка» в бакете и в аудите.
  */
-export const GRANTS_NO_STORE = { headers: { 'Cache-Control': 'no-store' } };
+/**
+ * Заголовок «не кэшировать» для ответов выдач.
+ *
+ * Значение — каноническое, из `lib/api/no-store.ts`: раньше здесь была своя
+ * копия (`{ headers: { 'Cache-Control': 'no-store' } }`), а в проекте тот же
+ * заголовок был написан ещё четырнадцать раз — в машинных каналах и в
+ * остальных роутах vault. Имя `GRANTS_NO_STORE` оставлено, чтобы адреса
+ * импортов не менялись; правило — одно.
+ */
+export { NO_STORE as GRANTS_NO_STORE } from '@/lib/api/no-store';
 
 /** NextResponse — отказ уже сформирован; иначе токен и IP для сервиса. */
 export function grantsGate(req: Request): { token: string; ip: string | null } | NextResponse {

@@ -3,6 +3,7 @@ import { claimBootstrap } from '@/lib/services/bootstrap';
 import { rateLimit } from '@/lib/secrets/rate-limit';
 import { clientIp } from '@/lib/api/client-ip';
 import { bearerToken } from '@/lib/api/request';
+import { NO_STORE } from '@/lib/api/no-store';
 
 // hashBootstrapCode + генерация токена (node:crypto) требуют Node runtime.
 export const runtime = 'nodejs';
@@ -45,6 +46,6 @@ export async function POST(req: Request) {
       projectId: result.projectId,
       canWrite: result.canWrite,
     },
-    { status: 201, headers: { 'Cache-Control': 'no-store' } },
+    { status: 201, ...NO_STORE },
   );
 }

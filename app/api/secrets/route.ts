@@ -4,6 +4,7 @@ import { rateLimit } from '@/lib/secrets/rate-limit';
 import { parsePullKeys } from '@/lib/secrets/pull-keys';
 import { clientIp } from '@/lib/api/client-ip';
 import { bearerToken } from '@/lib/api/request';
+import { NO_STORE } from '@/lib/api/no-store';
 import { secretPushSchema } from '@/lib/validation/secret';
 
 // Шифрование/расшифровка (node:crypto) требует Node runtime.
@@ -40,7 +41,7 @@ export async function GET(req: Request) {
     const body = result.status === 404 ? { error: result.error, missing: result.missing } : { error: result.error };
     return NextResponse.json(body, { status: result.status });
   }
-  return NextResponse.json({ secrets: result.secrets }, { headers: { 'Cache-Control': 'no-store' } });
+  return NextResponse.json({ secrets: result.secrets }, NO_STORE);
 }
 
 export async function POST(req: Request) {
@@ -67,5 +68,5 @@ export async function POST(req: Request) {
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: result.status });
   }
-  return NextResponse.json({ ok: true, written: result.written }, { headers: { 'Cache-Control': 'no-store' } });
+  return NextResponse.json({ ok: true, written: result.written }, NO_STORE);
 }

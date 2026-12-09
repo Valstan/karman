@@ -4,6 +4,7 @@ import { rateLimit } from '@/lib/secrets/rate-limit';
 import { checkProvisionKey, provisionKeyConfigured } from '@/lib/secrets/provision-key';
 import { clientIp } from '@/lib/api/client-ip';
 import { bearerToken } from '@/lib/api/request';
+import { NO_STORE } from '@/lib/api/no-store';
 import { secretProvisionSchema } from '@/lib/validation/secret';
 
 // node:crypto (timingSafeEqual, генерация токена) требует Node runtime.
@@ -55,6 +56,6 @@ export async function POST(req: Request) {
       token: result.token,
       tokenPrefix: result.tokenPrefix,
     },
-    { status: 201, headers: { 'Cache-Control': 'no-store' } },
+    { status: 201, ...NO_STORE },
   );
 }

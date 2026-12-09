@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { timingSafeEqual } from 'node:crypto';
 import { toDataURL } from 'qrcode';
 import { db } from '@/lib/db/client';
@@ -59,6 +59,26 @@ export async function totpEnabled(userId: number): Promise<boolean> {
 }
 
 /**
+ * SQL-выражение «поколение сессии +1» — единственное место, где оно написано.
+ *
+ * Правило «операция меняет безопасность учётки → растёт поколение сессии →
+ * все ранее выданные сессии этой учётки перестают проходить сверку» было
+ * написано в проекте В ЧЕТЫРЁХ местах: здесь (в `bumpSessionEpoch`) и ещё три
+ * раза — инлайном в `lib/services/users.ts` (блокировка/разблокировка учётки,
+ * сброс пароля, смена своего пароля). Три копии обходили канон: правило
+ * «сброс пароля убивает висящие сессии» — часть безопасности смены пароля, и
+ * его правка в одном месте не трогала три других.
+ *
+ * Выражение — то же, что было: `session_epoch + 1`. Обёртка нужна, чтобы
+ * ПРАВИЛО было одно, а не чтобы изменить SQL: сам SQL не меняется, и операция
+ * по-прежнему может выполняться в одном `UPDATE` вместе с другими полями
+ * (так и в `users.ts`) — одна транзакция, одна запись.
+ */
+export function nextSessionEpoch(): SQL {
+  return sql`${authUser.sessionEpoch} + 1`;
+}
+
+/**
  * Растить поколение сессии (аудит #057 R2, миграция 0019).
  *
  * Вызывается из операций, меняющих безопасность учётки. Рост означает, что ВСЕ ранее выданные
@@ -71,7 +91,7 @@ export async function totpEnabled(userId: number): Promise<boolean> {
 export async function bumpSessionEpoch(userId: number): Promise<void> {
   await db
     .update(authUser)
-    .set({ sessionEpoch: sql`${authUser.sessionEpoch} + 1` })
+    .set({ sessionEpoch: nextSessionEpoch() })
     .where(eq(authUser.id, userId));
 }
 

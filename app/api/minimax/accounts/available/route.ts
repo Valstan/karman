@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { bearerToken } from '@/lib/api/request';
 import { clientIp } from '@/lib/api/client-ip';
 import { rateLimit } from '@/lib/secrets/rate-limit';
+import { NO_STORE } from '@/lib/api/no-store';
 import { issueAccount } from '@/lib/services/minimax';
 
 // Расшифровка пароля аккаунта (node:crypto) требует Node runtime.
@@ -71,7 +72,7 @@ export async function GET(req: Request) {
   if (!result.ok) {
     return NextResponse.json({ error: result.error.error }, { status: result.error.status });
   }
-  return NextResponse.json(result.offer, { headers: { 'Cache-Control': 'no-store' } });
+  return NextResponse.json(result.offer, NO_STORE);
 }
 
 /** Список id из строки «67,68» — только целые положительные, мусор молча пропускаем. */

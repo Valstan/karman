@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import {
   accountsAccount,
@@ -9,6 +9,7 @@ import {
   secretsProject,
 } from '@/lib/db/schema';
 import type { SessionUser } from '@/lib/auth/rbac';
+import { ciEq } from '@/lib/db/case-insensitive';
 import { resolveApiToken } from '@/lib/services/secrets/token';
 import { logAudit } from '@/lib/services/secrets/internal';
 import { activateAccount, listAccounts } from '@/lib/services/accounts';
@@ -158,7 +159,7 @@ async function ensureJournalProject(ownerId: number, name: string): Promise<{ id
     const [existing] = await tx
       .select({ id: accountsProject.id, name: accountsProject.name })
       .from(accountsProject)
-      .where(and(eq(accountsProject.userId, ownerId), sql`lower(${accountsProject.name}) = lower(${name})`))
+      .where(and(eq(accountsProject.userId, ownerId), ciEq(accountsProject.name, name)))
       // Порядок обязателен: при одноимённых строках (их могли завести и руками,
       // и гонкой) выбор без порядка ПРОИЗВОЛЕН — и очки уезжали то в один
       // проект, то в другой.
@@ -300,7 +301,7 @@ export async function recordObservation(
           .from(accountsAccount)
           .where(
             and(
-              sql`lower(${accountsAccount.email}) = lower(${input.email})`,
+              ciEq(accountsAccount.email, input.email),
               eq(accountsAccount.userId, caller.owner.id),
             ),
           )

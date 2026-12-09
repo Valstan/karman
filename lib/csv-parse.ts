@@ -26,11 +26,18 @@ function stripBom(text: string): string {
 
 /**
  * Разбирает CSV в массив записей (каждая — массив полей). Пустые строки
- * пропускаются. Разделитель — переданный или авто-детект.
+ * пропускаются. Разделитель определяется авто-детектом по первой строке.
+ *
+ * Раньше здесь был ещё параметр `delimiter` — «передать свой разделитель».
+ * Мёртвый код: НИ ОДИН вызов в проекте его не передавал (ни сервис импорта
+ * карточек, ни тесты) — то есть ручной разделитель был недостижим, а
+ * разветвление `delimiter ?? detectDelimiter(input)` срабатывало только по
+ * правой ветке. Параметр убран: поведение разбора не меняется (детект и был
+ * единственным живым путём), а недостижимая ветка не остаётся в коде.
  */
-export function parseCsv(input: string, delimiter?: Delimiter): string[][] {
+export function parseCsv(input: string): string[][] {
   const text = stripBom(input);
-  const delim = delimiter ?? detectDelimiter(input);
+  const delim = detectDelimiter(input);
   const rows: string[][] = [];
   let field = '';
   let row: string[] = [];

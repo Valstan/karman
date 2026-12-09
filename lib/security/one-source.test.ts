@@ -214,6 +214,26 @@ const RULES: Rule[] = [
     what: 'отказ внешнего ключа (человек исчез гонкой между проверкой владения и записью)',
     expected: 'lib/db/pg-error.ts',
   },
+  {
+    name: 'ciEq',
+    what: 'сравнение строк без учёта регистра (lower(колонка) = lower(значение))',
+    expected: 'lib/db/case-insensitive.ts',
+  },
+  {
+    name: 'nextSessionEpoch',
+    what: 'рост поколения сессии (session_epoch + 1)',
+    expected: 'lib/services/twofactor.ts',
+  },
+  {
+    name: 'promptChannelGuard',
+    what: 'вход в машинный канал промтов (секрет → лимит → живой владелец)',
+    expected: 'lib/prompts/channel.ts',
+  },
+  {
+    name: 'NO_STORE',
+    what: 'заголовок «ответ не кэшируется»',
+    expected: 'lib/api/no-store.ts',
+  },
 ];
 
 /**
@@ -1662,5 +1682,100 @@ describe('гейт пути записи видит прежнюю форму', 
     const declaration = pushDeclaration(withoutComments(responseShape.source));
     expect(declaration, 'объявление pushByToken не найдено').not.toBe('');
     expect(OLD_WRITE_PARAM.test(declaration)).toBe(false);
+  });
+});
+
+/**
+ * Правила, сведённые в одно место в раунде «промт КАРМАНА #0» (08-09.12.2026).
+ *
+ * ## Что ловит
+ *
+ * Четыре правила, которые были написаны в проекте копиями:
+ *
+ * - **регистронезависимое сравнение строк** — восемь строк `lower(…) = lower(…)`
+ *   в пяти модулях (`ciEq`, `lib/db/case-insensitive.ts`);
+ * - **рост поколения сессии** — четыре копии, из которых три обходили канон
+ *   (`nextSessionEpoch`, `lib/services/twofactor.ts`);
+ * - **вход в машинный канал промтов** — три роута с одинаковой цепочкой
+ *   проверок (`promptChannelGuard`, `lib/prompts/channel.ts`);
+ * - **заголовок «ответ не кэшируется»** — семнадцать написаний
+ *   (`NO_STORE`, `lib/api/no-store.ts`).
+ *
+ * ## Почему это структурный гейт
+ *
+ * Поведением дубли не поймать: пока все копии дают один результат, код
+ * «правильный» — ровно тот аргумент, что и у всего этого файла. Поэтому
+ * ловится ТЕКСТ правила в исходниках — сравнением с каноном.
+ *
+ * ## Почему отдельно, а не в списке `RULES` выше
+ *
+ * Список `RULES` ловит копию ОБЪЯВЛЕНИЯ (`const`/`function` с тем же именем).
+ * Копия правила, написанная строкой, объявлением не является — и такой гейт
+ * её пропустил бы: так выглядели все четыре находки этого раунда, кроме
+ * `NO_STORE`, где были и объявления, и инлайны.
+ */
+describe('правила раунда #0 написаны в проекте один раз', () => {
+  const sources = projectSources();
+
+  /** Файлы, где встречается текст правила (без комментариев). */
+  function filesWithText(text: string): string[] {
+    return sources
+      .filter((mod) => withoutComments(mod.source).includes(text))
+      .map((mod) => mod.file);
+  }
+
+  /** Текст, который должен встретиться РОВНО в одном файле — в каноне. */
+  const ONCE: { text: string; what: string; expected: string }[] = [
+    {
+      text: 'lower(${',
+      what: 'регистронезависимое сравнение строк',
+      expected: 'lib/db/case-insensitive.ts',
+    },
+    {
+      text: "'Cache-Control': 'no-store'",
+      what: 'заголовок «ответ не кэшируется»',
+      expected: 'lib/api/no-store.ts',
+    },
+    {
+      text: "machineChannelGuard(req.headers.get('authorization'), 'prompts')",
+      what: 'вход в машинный канал промтов',
+      expected: 'lib/prompts/channel.ts',
+    },
+  ];
+
+  /** Текст, который не должен встретиться НИГДЕ: копии правила убраны. */
+  const NOWHERE: { text: string; what: string }[] = [
+    {
+      text: 'sessionEpoch: sql`',
+      what: 'инлайн-рост поколения сессии (правило живёт в `nextSessionEpoch`)',
+    },
+  ];
+
+  for (const rule of ONCE) {
+    it(`${rule.what} — одно место`, () => {
+      expect(
+        filesWithText(rule.text),
+        `${rule.what} написан в нескольких местах — правило должно жить в ${rule.expected}`,
+      ).toEqual([rule.expected]);
+    });
+  }
+
+  for (const rule of NOWHERE) {
+    it(`${rule.what} — копий не осталось`, () => {
+      expect(
+        filesWithText(rule.text),
+        `${rule.what}: копия правила вернулась в код`,
+      ).toEqual([]);
+    });
+  }
+
+  it('негативный контроль: гейт видит копию правила', () => {
+    const copy = [
+      { file: 'lib/dupe.ts', source: 'const q = sql`lower(${col}) = lower(${val})`;' },
+    ];
+    const hits = copy
+      .filter((mod) => withoutComments(mod.source).includes('lower(${'))
+      .map((mod) => mod.file);
+    expect(hits, 'гейт потерял копию правила — он перестал бы быть гейтом').toEqual(['lib/dupe.ts']);
   });
 });

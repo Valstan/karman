@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server';
-import { clientIp } from '@/lib/api/client-ip';
-import { machineChannelGuard } from '@/lib/api/machine-channel';
-import { rateLimit } from '@/lib/secrets/rate-limit';
-import { ownerAccount } from '@/lib/prompts/owner';
+import { promptChannelGuard } from '@/lib/prompts/channel';
+import { NO_STORE } from '@/lib/api/no-store';
 import { listPromptSections, syncPromptProjects } from '@/lib/services/prompts';
 
 /**
@@ -20,29 +18,18 @@ import { listPromptSections, syncPromptProjects } from '@/lib/services/prompts';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const NO_STORE = { headers: { 'Cache-Control': 'no-store' } };
-
 export async function GET(req: Request) {
-  const denied = await machineChannelGuard(req.headers.get('authorization'), 'prompts');
-  if (denied) return denied;
-  const owner = await ownerAccount();
-  if (!owner) {
-    return NextResponse.json({ error: 'нет живого аккаунта владельца' }, { status: 503 });
-  }
+  const entry = await promptChannelGuard(req);
+  if (!entry.ok) return entry.response;
+  const owner = entry.owner;
   const sections = await listPromptSections(owner, { archived: false });
   return NextResponse.json({ sections }, NO_STORE);
 }
 
 export async function POST(req: Request) {
-  const denied = await machineChannelGuard(req.headers.get('authorization'), 'prompts');
-  if (denied) return denied;
-  if (!rateLimit(`prompts|${clientIp(req) ?? '-'}`)) {
-    return NextResponse.json({ error: 'Слишком много запросов' }, { status: 429 });
-  }
-  const owner = await ownerAccount();
-  if (!owner) {
-    return NextResponse.json({ error: 'нет живого аккаунта владельца' }, { status: 503 });
-  }
+  const entry = await promptChannelGuard(req, { write: true });
+  if (!entry.ok) return entry.response;
+  const owner = entry.owner;
   const body: unknown = await req.json().catch(() => null);
   const projects =
     body && typeof body === 'object' && Array.isArray((body as { projects?: unknown }).projects)
