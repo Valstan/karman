@@ -6,6 +6,7 @@ import {
   unauthorizedResponse,
 } from '@/lib/api/machine-channel';
 import { rateLimit } from '@/lib/secrets/rate-limit';
+import { NO_STORE } from '@/lib/api/no-store';
 import { resolveSectionByToken } from '@/lib/prompts/section-auth';
 import { ownerAccount } from '@/lib/prompts/owner';
 import { listSectionPrompts, setPromptArchivedInSection } from '@/lib/services/prompts';
@@ -39,8 +40,6 @@ import { idValue } from '@/lib/validation/common';
  */
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-const NO_STORE = { headers: { 'Cache-Control': 'no-store' } };
 
 function denied(reason: 'not_configured' | 'unauthorized'): Response {
   if (reason === 'not_configured') {

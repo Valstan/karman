@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { describeSession } from '@/lib/services/passport';
 import { rateLimit } from '@/lib/secrets/rate-limit';
 import { bearerToken } from '@/lib/api/request';
+import { NO_STORE } from '@/lib/api/no-store';
 
 // hashToken (node:crypto) требует Node runtime.
 export const runtime = 'nodejs';
@@ -38,6 +39,6 @@ export async function GET(req: Request) {
       createdAt: info.createdAt,
       lastUsedAt: info.lastUsedAt,
     },
-    { headers: { 'Cache-Control': 'no-store' } },
+    NO_STORE,
   );
 }

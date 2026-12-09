@@ -1,8 +1,6 @@
 import { NextResponse } from 'next/server';
-import { clientIp } from '@/lib/api/client-ip';
-import { machineChannelGuard } from '@/lib/api/machine-channel';
-import { rateLimit } from '@/lib/secrets/rate-limit';
-import { ownerAccount } from '@/lib/prompts/owner';
+import { promptChannelGuard } from '@/lib/prompts/channel';
+import { NO_STORE } from '@/lib/api/no-store';
 import { createPrompt, listPrompts } from '@/lib/services/prompts';
 import { promptCreateSchema } from '@/lib/validation/prompt';
 
@@ -24,20 +22,16 @@ import { promptCreateSchema } from '@/lib/validation/prompt';
  *
  * proxy.ts не трогает /api/* → защищаемся сами общим секретом канала
  * (PROMPTS_INGEST_SECRET). Fail-closed: секрет не задан — 503 (не настроено),
- * чужой токен — 401. Вход целиком — в одном месте (`lib/api/machine-channel.ts`).
+ * чужой токен — 401. Вход целиком — в одном месте
+ * (`lib/api/machine-channel.ts` + `lib/prompts/channel.ts`).
  */
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const NO_STORE = { headers: { 'Cache-Control': 'no-store' } };
-
 export async function GET(req: Request) {
-  const denied = await machineChannelGuard(req.headers.get('authorization'), 'prompts');
-  if (denied) return denied;
-  const owner = await ownerAccount();
-  if (!owner) {
-    return NextResponse.json({ error: 'нет живого аккаунта владельца' }, { status: 503 });
-  }
+  const entry = await promptChannelGuard(req);
+  if (!entry.ok) return entry.response;
+  const owner = entry.owner;
   const url = new URL(req.url);
   const project = url.searchParams.get('project') ?? undefined;
   const archived = url.searchParams.get('archived') === '1';
@@ -46,15 +40,9 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const denied = await machineChannelGuard(req.headers.get('authorization'), 'prompts');
-  if (denied) return denied;
-  if (!rateLimit(`prompts|${clientIp(req) ?? '-'}`)) {
-    return NextResponse.json({ error: 'Слишком много запросов' }, { status: 429 });
-  }
-  const owner = await ownerAccount();
-  if (!owner) {
-    return NextResponse.json({ error: 'нет живого аккаунта владельца' }, { status: 503 });
-  }
+  const entry = await promptChannelGuard(req, { write: true });
+  if (!entry.ok) return entry.response;
+  const owner = entry.owner;
   const body: unknown = await req.json().catch(() => null);
   const parsed = promptCreateSchema.safeParse(body);
   if (!parsed.success) {

@@ -1,8 +1,9 @@
 import 'server-only';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { authOidcIdentity, authUser } from '@/lib/db/schema';
 import { isUniqueViolation } from '@/lib/db/pg-error';
+import { ciEq } from '@/lib/db/case-insensitive';
 import type { OidcClaims } from '@/lib/auth/oidc';
 
 /**
@@ -136,7 +137,7 @@ export async function resolveOidcLogin(
       .from(authUser)
       .where(
         and(
-          sql`lower(${authUser.email}) = lower(${claims.email})`,
+          ciEq(authUser.email, claims.email),
           // Только ЖИВЫЕ: правило говорит «ровно одна живая учётка на почту».
           // Отбор живых обязан быть В ЗАПРОСЕ, а не после него: лимит режет
           // нефильтрованную выборку, и при трёх и более учётках с одной почтой

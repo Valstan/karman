@@ -12,6 +12,7 @@ import {
 import { memberIsActive, memberState, type MemberState } from '@/lib/circle/state';
 import { displayName, emptyProfile, type ProfileValues } from '@/lib/profile/fields';
 import { isUniqueViolation } from '@/lib/db/pg-error';
+import { ciEq } from '@/lib/db/case-insensitive';
 import { loadDocumentParts, groupFieldsByDocument, groupFilesByDocument } from './documents/parts';
 import type { SessionUser } from '@/lib/auth/rbac';
 
@@ -359,7 +360,7 @@ export async function inviteToCircle(
   const [target] = await db
     .select({ id: authUser.id, isActive: authUser.isActive })
     .from(authUser)
-    .where(sql`lower(${authUser.username}) = lower(${username})`)
+    .where(ciEq(authUser.username, username))
     .limit(1);
   if (!target || !target.isActive) {
     return { ok: false, error: `Пользователь «${username}» не найден` };

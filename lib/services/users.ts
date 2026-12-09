@@ -1,11 +1,12 @@
 import 'server-only';
 import { randomInt } from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { authUser } from '@/lib/db/schema';
 import { hashDjangoPassword, verifyDjangoPassword } from '@/lib/auth/password';
-import { logAuthAudit } from '@/lib/services/twofactor';
+import { logAuthAudit, nextSessionEpoch } from '@/lib/services/twofactor';
 import { isUniqueViolation } from '@/lib/db/pg-error';
+import { ciEq } from '@/lib/db/case-insensitive';
 import type { SessionUser } from '@/lib/auth/rbac';
 
 /**
@@ -97,7 +98,7 @@ export async function createAccount(
   const [takenName] = await db
     .select({ id: authUser.id })
     .from(authUser)
-    .where(sql`lower(${authUser.username}) = lower(${input.username})`)
+    .where(ciEq(authUser.username, input.username))
     .limit(1);
   if (takenName) return { ok: false, error: `Логин «${input.username}» уже занят` };
 
@@ -108,7 +109,7 @@ export async function createAccount(
     const [takenEmail] = await db
       .select({ id: authUser.id })
       .from(authUser)
-      .where(sql`lower(${authUser.email}) = lower(${input.email})`)
+      .where(ciEq(authUser.email, input.email))
       .limit(1);
     if (takenEmail) return { ok: false, error: `Почта «${input.email}» уже занята` };
   }
@@ -173,7 +174,7 @@ export async function setAccountActive(
   // учётки, и висящая сессия не должна переживать ни то, ни другое (аудит #057 R2).
   await db
     .update(authUser)
-    .set({ isActive, sessionEpoch: sql`${authUser.sessionEpoch} + 1` })
+    .set({ isActive, sessionEpoch: nextSessionEpoch() })
     .where(eq(authUser.id, targetId));
   await logAuthAudit(target.id, target.username, isActive ? 'account_enabled' : 'account_disabled', null);
   await logAuthAudit(user.id, user.username, 'account_state_changed_by', null);
@@ -206,7 +207,7 @@ export async function resetAccountPassword(
     .update(authUser)
     .set({
       password: hashDjangoPassword(tempPassword),
-      sessionEpoch: sql`${authUser.sessionEpoch} + 1`,
+      sessionEpoch: nextSessionEpoch(),
     })
     .where(eq(authUser.id, targetId));
   // Две записи: кому сброшен и кто сбросил (у auth_audit нет колонки detail).
@@ -231,7 +232,7 @@ export async function changeOwnPassword(
     .update(authUser)
     .set({
       password: hashDjangoPassword(nextPassword),
-      sessionEpoch: sql`${authUser.sessionEpoch} + 1`,
+      sessionEpoch: nextSessionEpoch(),
     })
     .where(eq(authUser.id, user.id));
   await logAuthAudit(user.id, user.username, 'password_changed', null);

@@ -5,6 +5,7 @@ import { db } from '@/lib/db/client';
 import { authUser, prompt, promptPart, promptProject } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import { derivePromptTitle, normalizePromptText } from '@/lib/prompts/normalize';
+import { ciAsc } from '@/lib/db/case-insensitive';
 import {
   citedIds,
   citedPlanIds,
@@ -72,7 +73,7 @@ export async function listPrompts(
     .select()
     .from(prompt)
     .where(and(state, ownership(user, prompt.userId), projectFilter))
-    .orderBy(asc(sql`lower(${prompt.project})`), desc(prompt.createdAt), desc(prompt.id));
+    .orderBy(ciAsc(prompt.project), desc(prompt.createdAt), desc(prompt.id));
   return rows.map(toItem);
 }
 
@@ -92,7 +93,7 @@ export async function summarizePromptProjects(user: SessionUser): Promise<Prompt
     .from(prompt)
     .where(and(isNull(prompt.archivedAt), ownership(user, prompt.userId)))
     .groupBy(prompt.project)
-    .orderBy(asc(sql`lower(${prompt.project})`));
+    .orderBy(ciAsc(prompt.project));
   return rows.map((row) => ({ project: row.project, count: row.count }));
 }
 
@@ -128,7 +129,7 @@ export async function listPromptSections(
     )
     .where(ownership(user, promptProject.userId))
     .groupBy(promptProject.name)
-    .orderBy(asc(sql`lower(${promptProject.name})`));
+    .orderBy(ciAsc(promptProject.name));
   return rows.map((row) => ({ name: row.name, count: row.count }));
 }
 

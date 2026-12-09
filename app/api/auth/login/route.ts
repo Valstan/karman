@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
-import { or, sql } from 'drizzle-orm';
+import { or } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { authUser } from '@/lib/db/schema';
+import { ciEq } from '@/lib/db/case-insensitive';
 import { verifyDjangoPassword } from '@/lib/auth/password';
 import { setSessionCookie, setTotpPendingCookie, currentSessionEpoch } from '@/lib/auth/session';
 import { loginGuardKey, loginAllowed, registerFailure, registerSuccess } from '@/lib/auth/login-guard';
@@ -66,8 +67,8 @@ export async function POST(req: Request) {
     .from(authUser)
     .where(
       or(
-        sql`lower(${authUser.username}) = lower(${username})`,
-        sql`lower(${authUser.email}) = lower(${username})`,
+        ciEq(authUser.username, username),
+        ciEq(authUser.email, username),
       ),
     )
     .orderBy(authUser.id)

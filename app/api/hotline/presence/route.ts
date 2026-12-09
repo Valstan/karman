@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { machineChannelGuard } from '@/lib/api/machine-channel';
+import { NO_STORE } from '@/lib/api/no-store';
 import { heartbeatPresence, readPresence, sweepStaleLines } from '@/lib/hotline/service';
 import { hotlinePresenceSchema } from '@/lib/hotline/validation';
 
@@ -11,8 +12,6 @@ import { hotlinePresenceSchema } from '@/lib/hotline/validation';
 // Вход целиком — в одном месте (`lib/api/machine-channel.ts`).
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-const NO_STORE = { headers: { 'Cache-Control': 'no-store' } };
 
 export async function GET(req: Request) {
   const denied = await machineChannelGuard(req.headers.get('authorization'), 'hotline');
