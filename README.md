@@ -55,7 +55,7 @@ npm run typecheck   # только типы
 См. [docs/OPERATIONS.md](docs/OPERATIONS.md). Кратко:
 
 ```bash
-bash scripts/deploy_remote.sh   # ручной перезапуск деплоя: триггерит deploy-prod.yml
+"C:\Program Files\Git\bin\bash.exe" scripts/deploy_remote.sh   # ручной перезапуск деплоя: триггерит deploy-prod.yml
                                 # и ждёт результата
 ```
 
