@@ -79,7 +79,9 @@ export const VENDOR_FAILURE_ABORT = 3;
 export type DailyBonusSweepReport = {
   /** Московская дата суток. */
   date: string;
-  /** Сколько аккаунтов прошли обход. */
+  /** Сколько аккаунтов ВСЕГО под обходом. */
+  total: number;
+  /** Сколько аккаунтов прошли обход (при досрочной остановке — меньше `total`). */
   accounts: number;
   /** Забрали сейчас (`claim_result = 1`). */
   claimed: number;
@@ -141,6 +143,7 @@ export async function sweepDailyBonus(
 
   const report: DailyBonusSweepReport = {
     date,
+    total: accounts.length,
     accounts: 0,
     claimed: 0,
     already: 0,

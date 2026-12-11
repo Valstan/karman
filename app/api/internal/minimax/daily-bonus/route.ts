@@ -46,7 +46,7 @@ export async function POST(req: Request) {
       });
       const stats = await dailyBonusStats(report.date);
       console.log(
-        '[minimax/daily-bonus] %s: аккаунтов %d, забрали %d, уже было %d (%d очк. у потребителя), пропущено %d, ошибок %d, очков в банке %d; отдано %d (%d очк.), сгорело %d (%d очк.), осталось %d',
+        '[minimax/daily-bonus] %s: аккаунтов %d, забрали %d, уже было %d (%d очк. у потребителя), пропущено %d, ошибок %d (из них сбой вендора %d), очков в банке %d; отдано %d (%d очк.), сгорело %d (%d очк.), осталось %d',
         report.date,
         report.accounts,
         report.claimed,
@@ -54,6 +54,7 @@ export async function POST(req: Request) {
         stats.alreadyPoints,
         report.skipped,
         report.failed,
+        report.vendorFailed,
         report.points,
         stats.handed,
         stats.handedPoints,
@@ -61,6 +62,18 @@ export async function POST(req: Request) {
         stats.spentPoints,
         stats.leftPoints,
       );
+      // Досрочная остановка — вендор лежит. Печатаем ОТДЕЛЬНО и с полным счётом:
+      // иначе в строке выше «аккаунтов 3» читается как «в пуле 3 аккаунта»,
+      // хотя под обходом их 179.
+      if (report.aborted) {
+        console.error(
+          '[minimax/daily-bonus] %s: обход остановлен — вендор MiniMax недоступен (%d сбоев подряд), обработано %d аккаунтов из %d',
+          report.date,
+          report.vendorFailed,
+          report.accounts,
+          report.total,
+        );
+      }
       // МАРКЕР — ПО ФАКТУ ЗАВЕРШЕНИЯ (и только если ошибок нет). Раньше его писал воркер
       // сразу по ответу роута, а ответ уходит мгновенно: обход, который начался и умер
       // (деплой убил процесс), считался сделанным — и сутки терялись: у части аккаунтов не
