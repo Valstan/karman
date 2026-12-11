@@ -9,11 +9,22 @@ import {
   CLAIM_RESULT_ALREADY,
   CLAIM_RESULT_CLAIMED,
   claimDailyBonus,
+  type ClaimError,
 } from '@/lib/minimax/claim';
 import { liveAccessToken } from './account-tokens';
 import { accountingView, accountingViewAll } from './accounting';
 import { formatShortDate } from '@/lib/format';
 import type { SessionUser } from '@/lib/auth/rbac';
+
+/**
+ * Сколько сбоев вендора подряд обрывают обход.
+ *
+ * Обход повторяется каждые 5 минут. Если вендор лежит (живой случай 11.12.2026:
+ * HTTP 500 на `signin/claim` в 92% запросов), обход не должен стучаться в него по
+ * всем аккаунтам подряд: толку нет, а вендор только сильнее ляжет. Три отказа
+ * подряд ⇒ вендор недоступен, обход останавливается и ждёт следующего прогона.
+ */
+export const VENDOR_FAILURE_ABORT = 3;
 
 /**
  * Ежесуточный забор бонусов MiniMax + забор в момент выдачи.
@@ -78,6 +89,17 @@ export type DailyBonusSweepReport = {
   skipped: number;
   /** Вендор не ответил или ответил отказом. */
   failed: number;
+  /**
+   * Из них — сбой ВЕНДОРА (5xx или сеть), а не ошибка по аккаунту.
+   *
+   * Разница принципиальная: сбой вендора не говорит ничего об аккаунтах, и
+   * обход не должен ни выбрасывать аккаунты, ни долбить вендор (живой случай
+   * 11.12.2026: HTTP 500 на `signin/claim` в 92% запросов, обход повторялся
+   * каждые 5 минут по всем аккаунтам).
+   */
+  vendorFailed: number;
+  /** Обход остановлен досрочно: вендор лежит, дальше идти бессмысленно. */
+  aborted: boolean;
   /** Сколько очков в банке по итогу обхода (номинал сегодняшних клеток). */
   points: number;
   /** Клетка → сколько аккаунтов. */
@@ -124,6 +146,8 @@ export async function sweepDailyBonus(
     already: 0,
     skipped: 0,
     failed: 0,
+    vendorFailed: 0,
+    aborted: false,
     points: 0,
     byCell: {},
     ids: [],
@@ -150,6 +174,19 @@ export async function sweepDailyBonus(
       const claim = await claimDailyBonus(access, OWNER_TIMEZONE);
       if (!claim.ok) {
         report.failed += 1;
+        // Сбой ВЕНДОРА — не ошибка по аккаунту. Факт забора не теряем: пишем в
+        // леджер строку «забора не было» (иначе у полутора сотен аккаунтов запись
+        // за сутки просто выпадала, и учёт считал их «не обойдёнными»).
+        if (claim.error === 'vendor_unavailable') {
+          report.vendorFailed += 1;
+          await markBonusVendorFailure(account.userId, account.id, date, now);
+          // Вендор лежит — не долбим его по всем аккаунтам: после трёх подряд
+          // таких отказов обход останавливаем (следующий прогон — по расписанию).
+          if (report.vendorFailed >= VENDOR_FAILURE_ABORT) {
+            report.aborted = true;
+            break;
+          }
+        }
         continue;
       }
 
@@ -349,6 +386,59 @@ async function writeBonusRow(row: BonusRowWrite): Promise<void> {
 }
 
 /**
+ * Отметить: забор не состоялся из-за вендора.
+ *
+ * Факт забора не теряется: у аккаунта появляется строка леджера с признаком
+ * «забора не было» (`claim_result = 0`, остаток не знаем). Раньше сбой вендора
+ * просто не писал ничего, и за сутки у полутора сотен аккаунтов запись выпадала
+ * целиком — учёт считал их «не обойдёнными», хотя вендор просто лежал.
+ *
+ * Хорошая строка (забор состоялся, клетка отдана) НЕ затирается: сбой вендора не
+ * должен стирать факт забора. Поэтому здесь только вставка, если строки нет.
+ */
+export async function markBonusVendorFailure(
+  userId: number,
+  accountId: number,
+  date: string,
+  now: Date = new Date(),
+): Promise<void> {
+  const [existing] = await db
+    .select({ id: accountsDailyBonus.id })
+    .from(accountsDailyBonus)
+    .where(
+      and(
+        eq(accountsDailyBonus.accountId, accountId),
+        eq(accountsDailyBonus.usedOn, date),
+      ),
+    )
+    .limit(1);
+  if (existing) {
+    // Строка есть — факт забора важнее сбоя; трогаем только отметку «когда видели».
+    await db
+      .update(accountsDailyBonus)
+      .set({ checkedAt: now.toISOString() })
+      .where(eq(accountsDailyBonus.id, existing.id));
+    return;
+  }
+  await db.insert(accountsDailyBonus).values({
+    userId,
+    accountId,
+    usedOn: date,
+    dayNo: 0,
+    points: 0,
+    // Остаток не знаем: вендор не ответил, а не «очков нет».
+    remaining: null,
+    status: 0,
+    // 0 — забора не было (в отличие от 1 «забрали мы» и 2 «забрали до нас»).
+    claimResult: 0,
+    claimId: null,
+    expireAt: null,
+    claimedAt: now.toISOString(),
+    checkedAt: now.toISOString(),
+  });
+}
+
+/**
  * Кому принадлежит клетка по идентификатору забора вендора.
  *
  * `ours` — клетку забрали мы (утренний обход или забор при выдаче): очки наши, и если
@@ -404,6 +494,20 @@ export type IssueClaim = {
   expireAt: string | null;
 };
 
+/** Итог забора при выдаче — с честной причиной, если забора не было. */
+export type ClaimForIssueResult =
+  | { ok: true; claim: IssueClaim }
+  | {
+      ok: false;
+      /** Что именно сломалось: `vendor_unavailable` — вендор не ответил (5xx/сеть). */
+      error: ClaimError;
+      message?: string;
+      /** HTTP-статус ответа вендора — в аудит и в разбор причин. */
+      status?: number;
+      /** Код вендора из `base_resp.status_code` (например 1406011050). */
+      vendorCode?: number;
+    };
+
 /**
  * Забрать бонус аккаунта В МОМЕНТ ВЫДАЧИ и понять, чья это клетка.
  *
@@ -415,7 +519,9 @@ export type IssueClaim = {
  * Возвращает `ours: false`, когда клетку забрали не мы (очки у потребителя и потрачены)
  * или когда её уже отдавали: такой аккаунт уходит в конец очереди, а мы берём следующий.
  *
- * Отказ вендора — это «не знаю», а не «очков нет»: вызывающий решает сам.
+ * Отказ вендора — это «не знаю», а не «очков нет»: вызывающий решает сам. Поэтому в
+ * отказе остаются HTTP-статус и код вендора — по ним видно, чей сбой стоит за
+ * отказом (живой случай 11.12: HTTP 500 и код 1406011050).
  */
 export async function claimForIssue(params: {
   userId: number;
@@ -425,10 +531,18 @@ export async function claimForIssue(params: {
   /** Московская дата (ключ строки леджера). */
   date: string;
   now?: Date;
-}): Promise<{ ok: true; claim: IssueClaim } | { ok: false; error: 'vendor' }> {
+}): Promise<ClaimForIssueResult> {
   const now = params.now ?? new Date();
   const claim = await claimDailyBonus(params.access, params.timezoneId);
-  if (!claim.ok) return { ok: false, error: 'vendor' };
+  if (!claim.ok) {
+    return {
+      ok: false,
+      error: claim.error,
+      message: claim.message,
+      status: claim.status,
+      vendorCode: claim.vendorCode,
+    };
+  }
 
   const { claim_result, claim_id, day_no, points, expire_at_ms, panel } = claim.data;
   const today = panel?.days.find((day) => day.is_today) ?? null;
@@ -524,6 +638,46 @@ export async function markBonusHanded(
       handedPoints: points,
       // Остаток НЕ трогаем: это «сколько очков лежит по нашим данным», а не
       // «сколько отдали». Помечать аккаунт пустым (остаток = 0) — дело сторожа.
+    })
+    .where(eq(accountsDailyBonus.id, row.id));
+}
+
+/**
+ * Записать настоящий остаток очков аккаунта (панель `credit/details`).
+ *
+ * `remaining` в леджере — это «остаток по панели (сколько ещё не потрачено);
+ * null — не знаем» (так и написано в схеме миграции 0035). Номинал клетки
+ * (400/1000) — другое число: это сколько даёт клетка, а не сколько осталось.
+ *
+ * Поэтому остаток пишет ТОТ, кто его знает: выдача (она читает панель). Обход в
+ * 05:00 МСК остаток не знает и не выдумывает его.
+ *
+ * Ноль в остатке — честный факт панели: аккаунт без очков (он не «мёртвый», просто
+ * сегодняшние очки потрачены, а завтра придёт новый грант).
+ */
+export async function markBonusRemaining(
+  accountId: number,
+  date: string,
+  remaining: number | null,
+  now: Date = new Date(),
+): Promise<void> {
+  const [row] = await db
+    .select({ id: accountsDailyBonus.id })
+    .from(accountsDailyBonus)
+    .where(
+      and(
+        eq(accountsDailyBonus.accountId, accountId),
+        eq(accountsDailyBonus.usedOn, date),
+      ),
+    )
+    .limit(1);
+  if (!row) return;
+  await db
+    .update(accountsDailyBonus)
+    .set({
+      remaining: remaining === null ? null : Math.round(remaining),
+      // Отметка «когда последний раз видели состояние по панели» — сейчас.
+      checkedAt: now.toISOString(),
     })
     .where(eq(accountsDailyBonus.id, row.id));
 }

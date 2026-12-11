@@ -59,13 +59,27 @@ export type ClaimResult = {
   } | null;
 };
 
-/** Коды ответа вендора на неудачный забор. */
-export type ClaimError = 'invalid_token' | 'http_error' | 'bad_response';
+/**
+ * Коды ответа вендора на неудачный забор.
+ *
+ * `vendor_unavailable` — вендор не ответил по существу (5xx) или сеть отвалилась.
+ * Это «НЕ ЗНАЕМ», а не «очков нет»: аккаунт остаётся в пуле, и выдача не должна
+ * выглядеть так, будто пул пуст (живой случай 11.12: вендор отдавал 500 на `claim`).
+ */
+export type ClaimError = 'invalid_token' | 'http_error' | 'vendor_unavailable' | 'bad_response';
 
 /** Итог забора: успех или честный отказ. */
 export type ClaimOutcome =
   | { ok: true; data: ClaimResult }
-  | { ok: false; error: ClaimError; message?: string };
+  | {
+      ok: false;
+      error: ClaimError;
+      message?: string;
+      /** HTTP-статус ответа вендора — в аудит и в разбор причин. */
+      status?: number;
+      /** Код вендора из `base_resp.status_code` (например 1406011050). */
+      vendorCode?: number;
+    };
 
 /** Тело ответа вендора на забор. */
 type ClaimPayload = {
@@ -106,7 +120,8 @@ export async function claimDailyBonus(
       signal,
     });
   } catch {
-    return { ok: false, error: 'http_error', message: 'вендор недоступен' };
+    // Сеть отвалилась — вендор не ответил. Это «не знаем», а не «очков нет».
+    return { ok: false, error: 'vendor_unavailable', message: 'вендор недоступен' };
   }
 
   // Значение не инициализируется заранее: `payload` присваивается либо
@@ -122,10 +137,34 @@ export async function claimDailyBonus(
 
   if (!response.ok) {
     const code = payload?.base_resp?.status_code;
+    const vendorCode = typeof code === 'number' ? code : undefined;
+    const vendorMessage = payload?.base_resp?.status_msg;
+    if (code === 401 || code === 1004 || response.status === 401) {
+      return {
+        ok: false,
+        error: 'invalid_token',
+        message: vendorMessage ?? `HTTP ${response.status}`,
+        status: response.status,
+        vendorCode,
+      };
+    }
+    // 5xx — вендор сломался (живой случай 11.12: HTTP 500 и код 1406011050).
+    // Это НЕ «очков нет»: аккаунт остаётся в пуле, выдача повторяется позже.
+    if (response.status >= 500) {
+      return {
+        ok: false,
+        error: 'vendor_unavailable',
+        message: vendorMessage ?? `HTTP ${response.status}`,
+        status: response.status,
+        vendorCode,
+      };
+    }
     return {
       ok: false,
-      error: code === 401 || code === 1004 ? 'invalid_token' : 'http_error',
-      message: payload?.base_resp?.status_msg ?? `HTTP ${response.status}`,
+      error: 'http_error',
+      message: vendorMessage ?? `HTTP ${response.status}`,
+      status: response.status,
+      vendorCode,
     };
   }
 

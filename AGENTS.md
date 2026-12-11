@@ -71,7 +71,7 @@ Gemini CLI и будущих агентов (ADR-0011 мозга). Инстру�
 push ветки → PR → CI зелёный → авто-мерж → деплой запускается **сам** (workflow
 `deploy-prod.yml` на push в main: сборка standalone-артефакта в Actions → SSH-доставка →
 restart → smoke). Дождаться зелёного run'а (`gh run watch`); ручной перезапуск —
-`bash scripts/deploy_remote.sh`. On-box `next build` запрещён (мандат brain 2026-06-11).
+`"C:\Program Files\Git\bin\bash.exe" scripts/deploy_remote.sh`. On-box `next build` запрещён (мандат brain 2026-06-11).
 
 `main` защищён **технически** (с 2026-08-03): required check `gates`, PR обязателен,
 `enforce_admins: true`, force-push и удаление ветки запрещены. Прямой push отклоняется

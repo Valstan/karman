@@ -76,11 +76,28 @@ export type PoolHandout = {
 };
 
 /** Ответ на «дай аккаунт»: аккаунт (или честная пустота) + состояние пула. */
+/**
+ * Почему аккаунта нет.
+ *
+ * - `no_free_accounts` — в пуле нет свободных аккаунтов (честная пустота);
+ * - `no_tokens_ready` — аккаунты есть, но без добытой пары токенов;
+ * - `no_handable_accounts` — пул полон, но выдавать некому (кандидаты отсеклись);
+ * - `vendor_unavailable` — **вендор не ответил** (5xx или сеть). Это НЕ «пул пуст»:
+ *   аккаунты в пуле есть, сломался внешний сервис. Отдельная причина нужна, чтобы
+ *   чужой сбой не выглядел для потребителя как «аккаунтов нет» (живой случай
+ *   11.12.2026: вендор отдавал HTTP 500 на `signin/claim`).
+ */
+export type PoolReason =
+  | 'no_free_accounts'
+  | 'no_tokens_ready'
+  | 'no_handable_accounts'
+  | 'vendor_unavailable';
+
 export type PoolOffer = {
   /** Аккаунт к активации или null — сегодня брать нечего. */
   account: PoolHandout | null;
   /** Почему аккаунта нет (когда account === null). */
-  reason: 'no_free_accounts' | 'no_tokens_ready' | 'no_handable_accounts' | null;
+  reason: PoolReason | null;
   /** Очковый класс отданного аккаунта — по ФАКТУ забора, а не по модели. */
   tier: PoolTier | null;
   /** Аккаунт первый — его и предлагаем активировать сейчас. */
@@ -204,7 +221,7 @@ export function pickPoolAccount<T extends PoolRow>(
   free: number;
   soon: number;
   tier: PoolTier | null;
-  reason: 'no_free_accounts' | 'no_tokens_ready' | 'no_handable_accounts' | null;
+  reason: PoolReason | null;
 } {
   // Счётчик свободных — по карусели: очки здесь не проверяются (см. выше).
   const summary = accountPoolSummary(accounts, now, { pointsMatter: false });
@@ -358,13 +375,20 @@ export function buildOffer(
     free: number;
     soon: number;
     tier: PoolTier | null;
-    reason?: 'no_free_accounts' | 'no_tokens_ready' | 'no_handable_accounts' | null;
+    reason?: PoolReason | null;
   },
   context: {
     project: string;
     today: string;
     /** Факт забора в момент выдачи: клетка и номинал — из ответа вендора. */
     fact?: ClaimFact | null;
+    /**
+     * Человеческое объяснение пустоты — когда аккаунта нет.
+     *
+     * Для сбоя вендора это особенно важно: «вендор MiniMax не ответил» и
+     * «аккаунтов нет» — разные вещи, и потребитель должен видеть, что пул цел.
+     */
+    why?: string | null;
     /** Момент, на котором считаем «занят ли аккаунт»; по умолчанию — сейчас. */
     now?: Date;
   },
@@ -376,7 +400,7 @@ export function buildOffer(
       reason: picked.reason ?? 'no_free_accounts',
       tier: null,
       recommended: false,
-      why: null,
+      why: context.why ?? null,
       free: picked.free,
       soon: picked.soon,
       project: context.project,

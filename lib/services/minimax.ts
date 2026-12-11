@@ -21,7 +21,13 @@ import {
   type AccessHandover,
 } from '@/lib/services/account-tokens';
 import { moscowToday } from '@/lib/accounts/rotation';
-import { claimForIssue, markBonusHanded } from '@/lib/services/minimax-daily-bonus';
+import {
+  claimForIssue,
+  markBonusHanded,
+  markBonusRemaining,
+  type ClaimForIssueResult,
+} from '@/lib/services/minimax-daily-bonus';
+import { readBalance } from '@/lib/minimax/balance';
 import { markCellSpent } from '@/lib/services/accounting';
 import { timezoneForRoom } from '@/lib/services/minimax-daily';
 import { pointsForIndex, weeklyQuota } from '@/lib/accounts/weekly';
@@ -461,6 +467,60 @@ export type ObservationRecord = {
 };
 
 /**
+ * Забор бонуса с повторами — только на сбой ВЕНДОРА.
+ *
+ * Живой случай 11.12.2026, 04:53–06:35 МСК: вендор отдавал HTTP 500 на
+ * `signin/claim` примерно в 92% запросов (код вендора 1406011050). Прокси и сеть
+ * были целы, 12 запросов подряд дали 11×500 и 1×200 — то есть это была поломка
+ * вендора, а не наша.
+ *
+ * Одна попытка на кандидата давала провал выдачи: (0,92)^25 ≈ 12,6%. Три попытки на
+ * кандидата — ≈ 0,2%. Поэтому повторяем, но ТОЛЬКО сбой вендора (5xx или сеть):
+ * отказ по токену повтором не лечится, и ждать тут нечего.
+ */
+const CLAIM_ATTEMPTS = 3;
+const CLAIM_RETRY_DELAYS_MS = [250, 750];
+
+/** Хвост причины: HTTP-статус и код вендора — чтобы в аудите было видно, ЧТО сломалось. */
+function vendorDetail(claim: {
+  status?: number;
+  vendorCode?: number;
+}): string {
+  if (!claim.status && !claim.vendorCode) return '';
+  const parts: string[] = [];
+  if (claim.status) parts.push(`HTTP ${claim.status}`);
+  if (claim.vendorCode) parts.push(`код ${claim.vendorCode}`);
+  return ` (${parts.join(' / ')})`;
+}
+
+async function claimForIssueWithRetry(
+  params: {
+    userId: number;
+    accountId: number;
+    access: string;
+    timezoneId: string;
+    date: string;
+    now?: Date;
+  },
+): Promise<ClaimForIssueResult> {
+  let last: ClaimForIssueResult = {
+    ok: false,
+    error: 'http_error',
+    message: 'забор не выполнялся',
+  };
+  for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt += 1) {
+    const result = await claimForIssue(params);
+    if (result.ok) return result;
+    last = result;
+    if (result.error !== 'vendor_unavailable') return result;
+    const delay = CLAIM_RETRY_DELAYS_MS[attempt];
+    if (delay === undefined) break;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+  return last;
+}
+
+/**
  * «Дай аккаунт» — один лучший по нашим правилам, с подсказкой по очкам.
  *
  * **Пароля в ответе нет.** Сарафан (13.11, линия «Телефона»): «мы берём аккаунт по
@@ -526,6 +586,14 @@ export async function issueAccount(
   let handover: AccessHandover | null = null;
   let fact: ClaimFact | null = null;
   const skipped: { id: number; why: string }[] = [];
+  // Счётчики причин — в аудит: по ним видно, ЧЕЙ сбой стоит за отказом. Раньше
+  // писались только первые пять пропущенных кандидатов, и вклад вендора (903 из 954
+  // пропусков — «вендор не ответил на забор») в цифрах не был виден.
+  const reasonCounts = new Map<string, number>();
+  const countReason = (why: string) => reasonCounts.set(why, (reasonCounts.get(why) ?? 0) + 1);
+  // Сбой ВЕНДОРА (5xx или сеть) — не свойство аккаунта: кандидата не исключаем,
+  // в «умершие» он не попадает, а выдача получает отдельную причину.
+  let vendorFailure: { status?: number; vendorCode?: number; message?: string } | null = null;
   for (let attempt = 0; attempt < 25 && picked.account; attempt += 1) {
     const candidate = picked.account;
     // 1) Токен: протухший access оживляем по refresh; оборванная цепочка — кандидат
@@ -533,6 +601,7 @@ export async function issueAccount(
     const token = await ensureLiveAccessToken(candidate.id, now);
     if (!token) {
       skipped.push({ id: candidate.id, why: 'цепочка токенов не оживает' });
+      countReason('цепочка токенов не оживает');
       excluded.add(candidate.id);
       picked = pick();
       continue;
@@ -546,7 +615,7 @@ export async function issueAccount(
     //        леджеру (идентификатор забора один на вендорские сутки): наша и не
     //        отданная — очки наши, отдаём; чужая или уже отданная — очки потрачены,
     //        аккаунт уходит в конец очереди, берём следующий.
-    const claim = await claimForIssue({
+    const claim = await claimForIssueWithRetry({
       userId: caller.owner.id,
       accountId: candidate.id,
       access: token.access_token,
@@ -555,22 +624,69 @@ export async function issueAccount(
       now,
     });
     if (!claim.ok) {
-      skipped.push({ id: candidate.id, why: 'вендор не ответил на забор' });
+      // ⚠️ СБОЙ ВЕНДОРА — НЕ свойство аккаунта (живой случай 11.12.2026: вендор
+      // отдавал HTTP 500 на `signin/claim` примерно в 92% запросов, код 1406011050).
+      // Кандидата НЕ исключаем: он остаётся в пуле и «мёртвым» не считается.
+      // И обход прекращаем: пока вендор лежит, остальные попытки тоже упадут, а пул
+      // мы только зря выжигаем. Потребитель получает отдельную причину
+      // «вендор недоступен» — это НЕ «аккаунтов нет».
+      if (claim.error === 'vendor_unavailable') {
+        vendorFailure = {
+          status: claim.status,
+          vendorCode: claim.vendorCode,
+          message: claim.message,
+        };
+        countReason(`вендор не ответил на забор${vendorDetail(claim)}`);
+        skipped.push({ id: candidate.id, why: 'вендор не ответил на забор' });
+        break;
+      }
+      // Отказ не вендора (например, access недействителен) — свойство аккаунта:
+      // идём к следующему кандидату.
+      const why =
+        claim.error === 'invalid_token'
+          ? `access недействителен${vendorDetail(claim)}`
+          : `забор не удался${vendorDetail(claim)}`;
+      skipped.push({ id: candidate.id, why });
+      countReason(why);
       excluded.add(candidate.id);
       picked = pick();
       continue;
     }
     if (!claim.claim.ours) {
+      // Клетку забрал потребитель (claim_result = 2). Очки этой клетки потрачены, но
+      // аккаунт НЕ мёртвый: он уходит в конец очереди (bonusOurs = false в порядке
+      // карусели) и завтра снова получит грант.
       skipped.push({ id: candidate.id, why: 'клетку забрал потребитель — очки потрачены' });
+      countReason('клетку забрал потребитель — очки потрачены');
       excluded.add(candidate.id);
       picked = pick();
       continue;
     }
     if (claim.claim.handed) {
       skipped.push({ id: candidate.id, why: 'эту клетку уже отдавали — очки могли потратить' });
+      countReason('эту клетку уже отдавали — очки могли потратить');
       excluded.add(candidate.id);
       picked = pick();
       continue;
+    }
+    // 2a) ОСТАТОК ОЧКОВ С ПАНЕЛИ (`credit/details`) — единственный источник правды
+    //     о том, сколько очков на аккаунте ещё можно потратить. Номинал клетки
+    //     (400/1000) — это сколько даёт клетка, а не остаток (решение владельца
+    //     11.12.2026). Панель не ответила ⇒ остаток НЕИЗВЕСТЕН («не знаем»): это
+    //     не повод отказывать в выдаче и не повод считать аккаунт мёртвым.
+    const balance = await readBalance(token.access_token);
+    if (balance.ok) {
+      // Остаток — в леджер: по нему «смена аккаунта» и решает, жив ли аккаунт.
+      await markBonusRemaining(candidate.id, today, balance.balance.remaining, now);
+      if (balance.balance.state === 'empty') {
+        // Панель ответила: очек нет. Отдавать такой аккаунт нельзя — потребитель
+        // сразу упрётся в «insufficient balance». Он НЕ мёртвый: завтра придёт грант.
+        skipped.push({ id: candidate.id, why: 'панель: остаток 0 — очек нет' });
+        countReason('панель: остаток 0 — очек нет');
+        excluded.add(candidate.id);
+        picked = pick();
+        continue;
+      }
     }
     // 3) Захват аккаунта: если его только что забрал другой проект — тоже идём к
     //    следующему (гонка закрыта на уровне БД, `onlyIfFree`).
@@ -591,6 +707,7 @@ export async function issueAccount(
     );
     if (!claimed) {
       skipped.push({ id: candidate.id, why: 'только что забрал другой проект' });
+      countReason('только что забрал другой проект');
       excluded.add(candidate.id);
       picked = pick();
       continue;
@@ -607,24 +724,42 @@ export async function issueAccount(
   }
 
   if (!picked.account || !handover) {
-    // ПРИЧИНА ЧЕСТНО (живая находка 18.11, 21:00 МСК): раньше отказ всегда
+    // ПРИЧИНА ЧЕСТНАЯ (живая находка 18.11, 21:00 МСК): раньше отказ всегда
     // выглядел как «свободных аккаунтов нет», даже когда пул был полон, а
     // невыдаваемыми оказывались первые кандидаты. Потребитель видел
     // «no_free_accounts» и думал, что пул пуст. Теперь различаем: пул пуст —
     // `no_free_accounts`; пул полон, но выдавать некому — `no_handable_accounts`.
-    const reason: PoolOffer['reason'] =
-      skipped.length > 0 ? 'no_handable_accounts' : (picked.reason ?? 'no_free_accounts');
+    //
+    // И третья причина — `vendor_unavailable`: вендор не ответил (живой случай
+    // 11.12.2026: HTTP 500 на `signin/claim` в 92% запросов). Пул полон, аккаунты
+    // целы, сломалась чужая сторона — это НЕ «аккаунтов нет».
+    const reason: PoolOffer['reason'] = vendorFailure
+      ? 'vendor_unavailable'
+      : skipped.length > 0
+        ? 'no_handable_accounts'
+        : (picked.reason ?? 'no_free_accounts');
     const whyList = skipped
       .slice(0, 5)
       .map((s) => `#${s.id} ${s.why}`)
       .join(', ');
+    // Счётчики причин — по видам: сразу видно, чья это поломка.
+    const counts = [...reasonCounts.entries()]
+      .map(([why, count]) => `${why} — ${count}`)
+      .join(', ');
+    const vendorText = vendorFailure
+      ? `; вендор недоступен${
+          vendorFailure.status ? ` (HTTP ${vendorFailure.status}` : ' ('
+        }${vendorFailure.vendorCode ? ` / код ${vendorFailure.vendorCode}` : ''}${
+          vendorFailure.message ? `: ${vendorFailure.message}` : ''
+        })`
+      : '';
     await logAudit(
       caller.roomId,
       caller.tokenId,
-      'minimax_no_accounts',
-      `свободных аккаунтов нет (свободно ${picked.free}, скоро освободятся ${picked.soon}${
+      vendorFailure ? 'minimax_vendor_unavailable' : 'minimax_no_accounts',
+      `${vendorFailure ? 'вендор недоступен — аккаунты не выданы' : 'свободных аккаунтов нет'} (свободно ${picked.free}, скоро освободятся ${picked.soon}${
         filters.excludeIds?.length ? `, исключено ${filters.excludeIds.length}` : ''
-      }${whyList ? `; пропущено кандидатов: ${whyList}` : ''})`,
+      }${counts ? `; причины: ${counts}` : ''}${whyList ? `; пропущено кандидатов: ${whyList}` : ''}${vendorText})`,
       ip,
       caller.actor,
     );
@@ -632,7 +767,18 @@ export async function issueAccount(
       ok: true,
       offer: buildOffer(
         { ...picked, account: null, tier: null, reason },
-        { project: caller.projectName, today, now },
+        {
+          project: caller.projectName,
+          today,
+          now,
+          why: vendorFailure
+            ? `вендор MiniMax не ответил на забор${
+                vendorFailure.status ? ` (HTTP ${vendorFailure.status}` : ''
+              }${vendorFailure.vendorCode ? `, код ${vendorFailure.vendorCode}` : ''}${
+                vendorFailure.message ? `: ${vendorFailure.message}` : ''
+              } — аккаунты в пуле целы, повторим позже`
+            : null,
+        },
       ),
     };
   }
