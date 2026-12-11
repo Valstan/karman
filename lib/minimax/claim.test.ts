@@ -83,14 +83,29 @@ describe('забор суточного бонуса', () => {
     expect(result.message).toBe('token invalid');
   });
 
-  it('вендор ответил ошибкой без разбора — отказ «вендор недоступен», а не «не знаю»', async () => {
+  it('вендор ответил ошибкой без разбора — 5xx это «вендор недоступен», а не «очков нет»', async () => {
     mockFetch(new Response('boom', { status: 500 }));
 
     const result = await claimDailyBonus('tok', 'Europe/Moscow');
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.error).toBe('http_error');
+    // 5xx — сбой вендора: аккаунт остаётся в пуле, выдача повторяется позже.
+    expect(result.error).toBe('vendor_unavailable');
     expect(result.message).toContain('500');
+    expect(result.status).toBe(500);
+  });
+
+  it('вендор ответил 402 — это ответ по существу, а не сбой вендора', async () => {
+    mockFetch(
+      jsonResponse({ base_resp: { status_code: 1008, status_msg: 'insufficient balance' } }, 402),
+    );
+
+    const result = await claimDailyBonus('tok', 'Europe/Moscow');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('http_error');
+    expect(result.status).toBe(402);
+    expect(result.vendorCode).toBe(1008);
   });
 
   it('сеть недоступна — вендор недоступен, а не «очков нет»', async () => {
@@ -101,7 +116,7 @@ describe('забор суточного бонуса', () => {
     const result = await claimDailyBonus('tok', 'Europe/Moscow');
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.error).toBe('http_error');
+    expect(result.error).toBe('vendor_unavailable');
     expect(result.message).toBe('вендор недоступен');
   });
 });

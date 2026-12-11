@@ -225,7 +225,10 @@ describe('ежесуточный забор бонусов (D-191-бис)', () =
     expect(report.claimed).toBe(1);
   });
 
-  it('отказ вендора — честный отказ: в леджер ничего не пишется', async () => {
+  it('отказ по существу (не сбой вендора) — в леджер ничего не пишется', async () => {
+    // Отличие от сбоя вендора (5xx/сеть): тут вендор ответил, и отказ относится к
+    // конкретному забору. Факт «забора не было» в этом случае не пишется — строка
+    // появится, когда забор удастся.
     await makeAccount('Первый', 'one@example.test');
     claim.claimDailyBonus.mockResolvedValue({ ok: false, error: 'http_error', message: 'вендер молчит' });
 
@@ -588,5 +591,90 @@ describe('правда о бонусах: остаток по суткам и н
 
     expect(stats.seriesBroken).toBe(1);
     expect(stats.cells).toEqual([{ cell: 1, points: 400, accounts: 1 }]);
+  });
+});
+
+/**
+ * Сбой ВЕНДОРА в обходе (живой случай 11.12.2026, 04:53–06:35 МСК).
+ *
+ * Вендор отдавал HTTP 500 на `signin/claim` примерно в 92% запросов (код 1406011050),
+ * а обход повторялся каждые 5 минут по всем аккаунтам. Два последствия:
+ *
+ * 1. **Факт забора выпадал из учёта**: сбой считался «ошибкой по аккаунту», строка
+ *    леджера не писалась вовсе, и за сутки у полутора сотен аккаунтов запись просто
+ *    не появлялась — учёт считал их «не обойдёнными», хотя вендор просто лежал.
+ * 2. **Обход долбил лежащий вендор** по всем аккаунтам подряд.
+ */
+describe('обход при сбое вендора', () => {
+  it('факт забора не теряется: строка леджера есть, «забора не было»', async () => {
+    const accountId = await makeAccount('Целый', 'alive@example.test');
+    claim.claimDailyBonus.mockResolvedValue({
+      ok: false,
+      error: 'vendor_unavailable',
+      message: 'HTTP 500',
+      status: 500,
+      vendorCode: 1406011050,
+    });
+
+    const report = await sweepDailyBonus({ now: NOW });
+
+    expect(report.failed).toBe(1);
+    expect(report.vendorFailed).toBe(1);
+    // Строка леджера есть: забор не состоялся, но это НЕ «очков нет».
+    const rows = await refs.current!
+      .select({
+        claimResult: accountsDailyBonus.claimResult,
+        remaining: accountsDailyBonus.remaining,
+        points: accountsDailyBonus.points,
+      })
+      .from(accountsDailyBonus)
+      .where(eq(accountsDailyBonus.accountId, accountId));
+    expect(rows.length).toBe(1);
+    expect(rows[0]!.claimResult).toBe(0);
+    expect(rows[0]!.remaining).toBeNull();
+    expect(rows[0]!.points).toBe(0);
+  });
+
+  it('вендор лежит — обход останавливается, а не стучится по всем аккаунтам', async () => {
+    await makeAccount('Первый', 'one@example.test');
+    await makeAccount('Второй', 'two@example.test');
+    await makeAccount('Третий', 'three@example.test');
+    await makeAccount('Четвёртый', 'four@example.test');
+    claim.claimDailyBonus.mockResolvedValue({
+      ok: false,
+      error: 'vendor_unavailable',
+      message: 'HTTP 500',
+      status: 500,
+      vendorCode: 1406011050,
+    });
+
+    const report = await sweepDailyBonus({ now: NOW });
+
+    expect(report.aborted).toBe(true);
+    expect(report.vendorFailed).toBe(3);
+    // Долбить лежащий вендор по всем аккаунтам смысла нет.
+    expect(claim.claimDailyBonus).toHaveBeenCalledTimes(3);
+  });
+
+  it('сбой по конкретному аккаунту (не вендор) обход не прерывает', async () => {
+    await makeAccount('Первый', 'one@example.test');
+    await makeAccount('Второй', 'two@example.test');
+    claim.claimDailyBonus.mockImplementation(async (access: string) =>
+      access === 'ACCESS-1'
+        ? {
+            ok: false as const,
+            error: 'http_error' as const,
+            message: 'HTTP 400',
+            status: 400,
+          }
+        : claimAnswer(),
+    );
+
+    const report = await sweepDailyBonus({ now: NOW });
+
+    expect(report.aborted).toBe(false);
+    expect(report.vendorFailed).toBe(0);
+    expect(report.failed).toBe(1);
+    expect(report.claimed).toBe(1);
   });
 });
