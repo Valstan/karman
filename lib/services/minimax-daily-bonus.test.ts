@@ -652,6 +652,10 @@ describe('обход при сбое вендора', () => {
 
     expect(report.aborted).toBe(true);
     expect(report.vendorFailed).toBe(3);
+    // Обработано 3 аккаунта из 4 — и в журнале это видно раздельно, чтобы «аккаунтов 3»
+    // не читалось как «в пуле 3 аккаунта».
+    expect(report.accounts).toBe(3);
+    expect(report.total).toBe(4);
     // Долбить лежащий вендор по всем аккаунтам смысла нет.
     expect(claim.claimDailyBonus).toHaveBeenCalledTimes(3);
   });
