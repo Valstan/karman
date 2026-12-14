@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, desc, eq, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db } from '@/lib/db/client';
 import {
@@ -115,6 +115,7 @@ const accountColumns = {
   email: accountsAccount.email,
   usedOn: accountsAccount.usedOn,
   usedAt: accountsAccount.usedAt,
+  releasedAt: accountsAccount.releasedAt,
   projectId: accountsAccount.usedProjectId,
   projectName: accountsProject.name,
   lastTokens: accountsAccount.lastTokens,
@@ -130,7 +131,7 @@ function toListItem(
   week?: WeeklyQuota,
   weekTodayIndex: number | null = null,
 ): AccountListItem {
-  const free = availableAt(row.usedAt);
+  const free = availableAt(row.usedAt, row.releasedAt);
   return {
     ...row,
     spent: isSpent(row, now),
@@ -755,6 +756,7 @@ export async function activateAccount(
         id: accountsAccount.id,
         usedOn: accountsAccount.usedOn,
         usedAt: accountsAccount.usedAt,
+        releasedAt: accountsAccount.releasedAt,
       })
       .from(accountsAccount)
       .where(and(eq(accountsAccount.id, input.id), ownership(user, accountsAccount.userId)))
@@ -764,8 +766,14 @@ export async function activateAccount(
     // Окно ещё открыто → продолжение той же сессии: окно не сдвигается, строка
     // Сессия ещё открыта → продолжение той же сессии: окно не сдвигается,
     // строка журнала та же. Сессия истекла (или активации не было) → новая.
+    //
+    // ⚠️ Отменённая выдача (`released_at`) — это НЕ продолжение сессии, а новая
+    // сессия: прошлую отменили (очки целы, сессия сорвалась), теперь аккаунт
+    // отдают заново. Без этой оговорки «продолжение» держало бы журнал и окно
+    // старой выдачи, и второй раз тот же аккаунт ушёл бы «продолжением».
     const sessionOpen =
       account.usedAt !== null &&
+      account.releasedAt === null &&
       dailyResetAfter(new Date(account.usedAt)).getTime() > now.getTime();
     // Сожжён ли суточный бонус: пока сессия открыта — сброс не наступил, значит
     // повторная активация очков не даёт (чек-ин в сутки один).
@@ -879,6 +887,8 @@ export async function activateAccount(
       .set({
         usedOn: sessionUsedOn,
         usedAt: sessionUsedAt,
+        // Новая выдача — метка «выдачу отменили» снимается: аккаунт снова в работе.
+        releasedAt: null,
         lastTokens: rowTokens,
         ...(projectPatch !== undefined ? { usedProjectId: projectPatch } : {}),
         updatedAt: usedAt,
@@ -887,7 +897,14 @@ export async function activateAccount(
         options?.onlyIfFree
           ? and(
               myAccount(user, input.id),
-              or(isNull(accountsAccount.usedAt), lt(accountsAccount.usedAt, cutoff)),
+              or(
+                isNull(accountsAccount.usedAt),
+                lt(accountsAccount.usedAt, cutoff),
+                // ⚠️ Отменённая выдача (`released_at`): аккаунт свободен, даже если
+                // `used_at` свежий. Без этой оговорки освобождённый аккаунт нельзя
+                // было бы отдать снова — гвард «только свободные» его отсекал.
+                isNotNull(accountsAccount.releasedAt),
+              ),
             )
           : myAccount(user, input.id),
       )

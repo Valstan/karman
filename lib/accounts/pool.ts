@@ -91,7 +91,13 @@ export type PoolReason =
   | 'no_free_accounts'
   | 'no_tokens_ready'
   | 'no_handable_accounts'
-  | 'vendor_unavailable';
+  | 'vendor_unavailable'
+  /**
+   * Сеть не дошла до вендора (таймаут, разрыв, Connection error) — отдельный
+   * класс отказа (решение владельца 11.12.2026). Это НЕ «аккаунт потрачен» и не
+   * «вендор сломался из-за аккаунта»: кандидат остаётся в обороте.
+   */
+  | 'network_unavailable';
 
 export type PoolOffer = {
   /** Аккаунт к активации или null — сегодня брать нечего. */

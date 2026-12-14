@@ -862,6 +862,104 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
       .where(eq(accountsDailyBonus.accountId, empty));
     expect(ledger[0]!.remaining).toBe(0);
   });
+
+  /**
+   * Живой случай 11.12.2026: пул исчерпан, а аккаунты НЕ потрачены.
+   *
+   * Вендор лежал (HTTP 500 на `signin/claim`), потребитель брал аккаунт и сразу
+   * бросал — сессия рвалась. КАРМАН помечал аккаунт занятым при выдаче и не снимал
+   * метку: за ночь 180 аккаунтов из 181 ушли в «занятые» на сутки, и взять было
+   * нечего (`no_handable_accounts`).
+   *
+   * Теперь выдача сама освобождает аккаунт, чьи очки целы (судь — панель
+   * `credit/details`), и отдаёт его.
+   */
+  it('пул исчерпан, но аккаунты не потрачены — освобождаем и отдаём живой', async () => {
+    const busy = await makeAccount(
+      'Сорванная сессия',
+      'busy@example.test',
+      '2026-11-13',
+      new Date(NOW.getTime() - 30 * 60_000),
+    );
+    await makeTokenPair(busy, 'ACCESS-BUSY');
+    // Строка леджера: клетку забрали мы, очки отдали комнате — но потребитель их
+    // не тронул (остаток цел).
+    const [project] = await refs.current!
+      .insert(accountsProject)
+      .values({ userId: OWNER_ID, name: 'SARAFAN' })
+      .returning({ id: accountsProject.id });
+    await refs.current!.insert(accountsDailyBonus).values({
+      userId: OWNER_ID,
+      accountId: busy,
+      usedOn: '2026-11-13',
+      dayNo: 2,
+      points: 400,
+      remaining: 400,
+      status: 3,
+      claimResult: 1,
+      claimId: 'claim-1',
+      expireAt: new Date(NOW.getTime() + 30 * 86_400_000).toISOString(),
+      claimedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
+      checkedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
+      handedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
+      handedToProjectId: project!.id,
+      handedPoints: 400,
+    });
+    // Панель: очки целы (400 ≥ номинала клетки 400) ⇒ сессия сорвалась.
+    balance.readBalance.mockResolvedValue({
+      ok: true,
+      balance: {
+        state: 'has',
+        remaining: 400,
+        grants: 3,
+        expires_at_ms: NOW.getTime() + 30 * 86_400_000,
+        total_granted: 1200,
+        total_consumed: 800,
+      },
+    });
+
+    const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // Аккаунт выдан — и это тот самый, у которого очки целы.
+    expect(
+      result.offer.account?.id,
+      `причина отказа: ${result.offer.reason} / ${result.offer.why}`,
+    ).toBe(busy);
+    // Освобождение записано в аудит.
+    const audit = await refs.current!
+      .select({ action: secretsAudit.action })
+      .from(secretsAudit);
+    expect(audit.some((row) => row.action === 'minimax_account_released')).toBe(true);
+  });
+
+  /**
+   * Сетевая ошибка — ОТДЕЛЬНЫЙ класс отказа (решение владельца 11.12.2026:
+   * запросы только напрямую, без системного прокси и VPN ⇒ сетевой сбой наш,
+   * а не вендорский).
+   *
+   * Кандидат из оборота она выбивать не должна: ни «потрачен», ни «занят».
+   */
+  it('сетевая ошибка — отдельная причина, кандидат остаётся в пуле', async () => {
+    const accountId = await makeAccount('Целый аккаунт', 'alive@example.test', null, null);
+    await makeTokenPair(accountId, 'ACCESS-ALIVE');
+    claim.claimDailyBonus.mockResolvedValue({
+      ok: false,
+      error: 'network_error',
+      message: 'сеть не дошла до вендора',
+    });
+
+    const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.offer.reason).toBe('network_unavailable');
+    // Кандидат не вычеркнут: пул не тронут.
+    const rows = await refs.current!
+      .select({ id: accountsAccount.id })
+      .from(accountsAccount)
+      .where(eq(accountsAccount.id, accountId));
+    expect(rows.length).toBe(1);
+  });
 });
 
 
