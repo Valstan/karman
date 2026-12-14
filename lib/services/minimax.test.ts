@@ -16,7 +16,7 @@ import { hashToken } from '@/lib/secrets/token';
 import { encryptSecret } from '@/lib/secrets/crypto';
 import { accountPasswordAad } from '@/lib/services/accounts';
 import { accountTokenAad } from '@/lib/services/account-tokens';
-import { issueAccount, recordObservation } from '@/lib/services/minimax';
+import { issueAccount, recordObservation, releaseAccountForConsumer } from '@/lib/services/minimax';
 
 /**
  * Гейт машинного доступа к пулу MiniMax (заказ владельца 13.11).
@@ -959,6 +959,151 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
       .from(accountsAccount)
       .where(eq(accountsAccount.id, accountId));
     expect(rows.length).toBe(1);
+  });
+
+  /**
+   * Контракт для лайт-клиента: «освободи аккаунт» по требованию потребителя.
+   *
+   * Клиент знает, что его сессия сорвалась (или профиль не работает), — и говорит
+   * об этом КАРМАНУ. Судья — панель: очки целы ⇒ аккаунт в оборот; очки кончились ⇒
+   * из оборота до следующего гранта; панель не ответила ⇒ «не знаем» (и НЕ «занят»).
+   */
+  it('потребитель просит освободить аккаунт: очки целы ⇒ аккаунт в оборот', async () => {
+    const busy = await makeAccount(
+      'Сорванная сессия',
+      'busy@example.test',
+      '2026-11-13',
+      new Date(NOW.getTime() - 30 * 60_000),
+    );
+    await makeTokenPair(busy, 'ACCESS-BUSY');
+    const [project] = await refs.current!
+      .insert(accountsProject)
+      .values({ userId: OWNER_ID, name: 'SARAFAN' })
+      .returning({ id: accountsProject.id });
+    await refs.current!.insert(accountsDailyBonus).values({
+      userId: OWNER_ID,
+      accountId: busy,
+      usedOn: '2026-11-13',
+      dayNo: 2,
+      points: 400,
+      remaining: 400,
+      status: 3,
+      claimResult: 1,
+      claimId: 'claim-1',
+      expireAt: new Date(NOW.getTime() + 30 * 86_400_000).toISOString(),
+      claimedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
+      checkedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
+      handedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
+      handedToProjectId: project!.id,
+      handedPoints: 400,
+    });
+    balance.readBalance.mockResolvedValue({
+      ok: true,
+      balance: {
+        state: 'has',
+        remaining: 400,
+        grants: 3,
+        expires_at_ms: NOW.getTime() + 30 * 86_400_000,
+        total_granted: 1200,
+        total_consumed: 800,
+      },
+    });
+
+    const result = await releaseAccountForConsumer(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      { accountId: busy },
+      NOW,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.release.state, `причина: ${result.release.reason}`).toBe('released');
+    expect(result.release.released).toBe(true);
+    expect(result.release.remaining).toBe(400);
+    // Аккаунт вернулся в оборот — клиент может взять следующий (и не крутить этот же).
+    expect(result.release.take_next).toBe(false);
+  });
+
+  it('потребитель просит освободить аккаунт: очки кончились ⇒ «spent», бери следующий', async () => {
+    const busy = await makeAccount(
+      'Исчерпанный',
+      'empty@example.test',
+      '2026-11-13',
+      new Date(NOW.getTime() - 30 * 60_000),
+    );
+    await makeTokenPair(busy, 'ACCESS-EMPTY');
+    const [project] = await refs.current!
+      .insert(accountsProject)
+      .values({ userId: OWNER_ID, name: 'SARAFAN' })
+      .returning({ id: accountsProject.id });
+    await refs.current!.insert(accountsDailyBonus).values({
+      userId: OWNER_ID,
+      accountId: busy,
+      usedOn: '2026-11-13',
+      dayNo: 2,
+      points: 400,
+      remaining: 400,
+      status: 3,
+      claimResult: 1,
+      claimId: 'claim-1',
+      expireAt: new Date(NOW.getTime() + 30 * 86_400_000).toISOString(),
+      claimedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
+      checkedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
+      handedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
+      handedToProjectId: project!.id,
+      handedPoints: 400,
+    });
+    balance.readBalance.mockResolvedValue({
+      ok: true,
+      balance: {
+        state: 'empty',
+        remaining: 0,
+        grants: 3,
+        expires_at_ms: NOW.getTime() + 30 * 86_400_000,
+        total_granted: 1200,
+        total_consumed: 1200,
+      },
+    });
+
+    const result = await releaseAccountForConsumer(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      { accountId: busy },
+      NOW,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.release.state, `причина: ${result.release.reason}`).toBe('spent');
+    expect(result.release.released).toBe(false);
+    expect(result.release.take_next).toBe(true);
+  });
+
+  it('панель не ответила — «не знаем», а НЕ «аккаунт занят»', async () => {
+    const busy = await makeAccount(
+      'Непонятный',
+      'unknown@example.test',
+      '2026-11-13',
+      new Date(NOW.getTime() - 30 * 60_000),
+    );
+    await makeTokenPair(busy, 'ACCESS-UNKNOWN');
+    balance.readBalance.mockResolvedValue({
+      ok: false,
+      error: 'network_error',
+      message: 'сеть не дошла до вендора',
+    });
+
+    const result = await releaseAccountForConsumer(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      { accountId: busy },
+      NOW,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.release.state).toBe('unknown');
+    expect(result.release.released).toBe(false);
+    // Клиент не должен считать аккаунт занятым из-за недоступности панели.
+    expect(result.release.take_next).toBe(true);
   });
 });
 

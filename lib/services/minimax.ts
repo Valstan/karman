@@ -28,7 +28,7 @@ import {
   type ClaimForIssueResult,
 } from '@/lib/services/minimax-daily-bonus';
 import { readBalance } from '@/lib/minimax/balance';
-import { releaseCandidates, releaseUnspentCandidates } from '@/lib/services/minimax-release';
+import { releaseCandidates, releaseUnspentAccount, releaseUnspentCandidates } from '@/lib/services/minimax-release';
 import { markCellSpent } from '@/lib/services/accounting';
 import { timezoneForRoom } from '@/lib/services/minimax-daily';
 import { pointsForIndex, weeklyQuota } from '@/lib/accounts/weekly';
@@ -899,6 +899,131 @@ export async function issueAccount(
   );
 
   return { ok: true, offer };
+}
+
+/**
+ * Что сделано с аккаунтом по запросу потребителя — контракт для лайт-клиента.
+ *
+ * - `released` — сессия была отменена, очки целы ⇒ аккаунт **вернулся в оборот**;
+ * - `spent` — очки кончились ⇒ аккаунт из оборота до следующего гранта (забор 05:00 МСК);
+ * - `busy` — сессия живая (недавно отдали) ⇒ ничего не изменилось;
+ * - `unknown` — панель не ответила ⇒ **«не знаем»**: ничего не изменилось, и это НЕ
+ *   «аккаунт занят»;
+ * - `not_found` — такого аккаунта в пуле комнаты нет.
+ */
+export type ConsumerRelease = {
+  state: 'released' | 'spent' | 'busy' | 'unknown' | 'not_found';
+  /** Аккаунт вернулся в оборот (`state === 'released'`). */
+  released: boolean;
+  /** Остаток, который увидела панель; null — не знаем. */
+  remaining: number | null;
+  /** Человеческое объяснение. */
+  reason: string;
+  /** Потребителю пора брать другой аккаунт. */
+  take_next: boolean;
+};
+
+/**
+ * Освободить аккаунт по требованию потребителя (сорвалась сессия или профиль не
+ * работает) — контракт для лайт-клиента.
+ *
+ * ## Зачем
+ *
+ * КАРМАН помечает аккаунт занятым при выдаче, и до правки PR #519 метку было
+ * некому снять: аккаунт висел сутки. Клиент, у которого сессия сорвалась, знает
+ * об этом лучше сервера — и говорит: «этот аккаунт мне больше не нужен».
+ *
+ * ## Что проверяется
+ *
+ * Судья — панель (`credit/details`):
+ * - остаток ≥ номинала клетки ⇒ очки целы ⇒ выдачу отменяем, аккаунт в оборот;
+ * - остаток 0 ⇒ очки потрачены ⇒ аккаунт из оборота до следующего гранта;
+ * - остаток неизвестен ⇒ ничего не трогаем («не знаем» ⇒ не «занят»).
+ *
+ * ⚠️ Пауза (`RELEASE_GRACE_MINUTES`) здесь НЕ применяется: клиент — источник
+ * истины о своей сессии (фоновый сторож её не знает, поэтому у него пауза есть).
+ * Защита от гонки с живой сессией — проверка остатка по панели.
+ */
+export async function releaseAccountForConsumer(
+  rawToken: string,
+  ip: string | null,
+  input: { accountId?: number | null; email?: string | null },
+  now: Date = new Date(),
+): Promise<{ ok: true; release: ConsumerRelease } | { ok: false; error: PoolCallError }> {
+  const callerResult = await resolveCaller(rawToken, ip);
+  if (!callerResult.ok) return callerResult;
+  const caller = callerResult.caller;
+
+  if ((input.accountId === undefined || input.accountId === null) && !input.email) {
+    return {
+      ok: false,
+      error: { status: 400, error: 'Нужен account_id или email аккаунта' },
+    };
+  }
+
+  const [account] = input.accountId
+    ? await db
+        .select({ id: accountsAccount.id })
+        .from(accountsAccount)
+        .where(
+          and(
+            eq(accountsAccount.id, input.accountId),
+            eq(accountsAccount.userId, caller.owner.id),
+          ),
+        )
+        .limit(1)
+    : input.email
+      ? await db
+          .select({ id: accountsAccount.id })
+          .from(accountsAccount)
+          .where(
+            and(
+              ciEq(accountsAccount.email, input.email),
+              eq(accountsAccount.userId, caller.owner.id),
+            ),
+          )
+          .limit(1)
+      : [];
+  if (!account) {
+    return {
+      ok: true,
+      release: {
+        state: 'not_found',
+        released: false,
+        remaining: null,
+        reason: 'аккаунт в пуле комнаты не найден',
+        take_next: true,
+      },
+    };
+  }
+
+  // Паузы нет: клиент знает, что его сессия кончилась. Проверка остатка — да.
+  const outcome = await releaseUnspentAccount(account.id, { now, graceMinutes: 0 });
+  const state: ConsumerRelease['state'] =
+    outcome.kind === 'unspent'
+      ? 'released'
+      : outcome.kind === 'spent'
+        ? 'spent'
+        : 'unknown';
+  const release: ConsumerRelease = {
+    state,
+    released: state === 'released',
+    remaining: outcome.remaining,
+    reason: outcome.why,
+    take_next: state !== 'released',
+  };
+
+  await logAudit(
+    caller.roomId,
+    caller.tokenId,
+    'minimax_account_released',
+    `аккаунт #${account.id} по запросу потребителя: ${state} (${outcome.why}${
+      outcome.remaining === null ? '' : `, остаток ${outcome.remaining}`
+    })`,
+    ip,
+    caller.actor,
+  );
+  return { ok: true, release };
 }
 
 /** Что отдаём при продлении цепочки. */

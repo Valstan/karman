@@ -54,8 +54,15 @@ export const RELEASE_GRACE_MINUTES = 15;
 /** Что сделал освобождающий проход по аккаунту. */
 export type ReleaseOutcome = {
   accountId: number;
-  /** Аккаунт вернулся в оборот. */
+  /** Аккаунт больше не висит занятым (метка занятости снята). */
   released: boolean;
+  /**
+   * Чем закончилось освобождение:
+   * - `unspent` — очки целы, сессия сорвалась ⇒ аккаунт вернулся в оборот;
+   * - `spent` — очки кончились ⇒ аккаунт из оборота до следующего гранта;
+   * - не задано — освободить не удалось (см. `why`).
+   */
+  kind?: 'unspent' | 'spent';
   /** Почему — человеческим языком. */
   why: string;
   /** Остаток, который увидела панель (null — не знаем). */
@@ -194,6 +201,7 @@ export async function releaseUnspentAccount(
     return {
       accountId,
       released: true,
+      kind: 'spent',
       why: 'остаток 0 — очки потрачены, сессия кончилась: освобождаю аккаунт',
       remaining,
     };
@@ -225,6 +233,7 @@ export async function releaseUnspentAccount(
   return {
     accountId,
     released: true,
+    kind: 'unspent',
     why:
       `остаток ${remaining} ≥ номинала клетки ${nominal} — сессия сорвалась, ` +
       'возвращаю аккаунт в оборот',
