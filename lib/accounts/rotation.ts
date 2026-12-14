@@ -220,7 +220,10 @@ export { moscowToday };
  * Свободен он с ночного сброса, который случится после активации (см. шапку
  * модуля): суточный бонус MiniMax обновляется ночью.
  */
-export function availableAt(usedAt: string | null): string | null {
+export function availableAt(usedAt: string | null, releasedAt?: string | null): string | null {
+  // ⚠️ Отменённая выдача (`releasedAt`) — аккаунт свободен СЕЙЧАС: метка снята
+  // осознанно (очки целы, сессия сорвалась), ждать сброса незачем.
+  if (releasedAt) return null;
   return bonusRestoredAt(usedAt);
 }
 
@@ -233,9 +236,13 @@ export function availableAt(usedAt: string | null): string | null {
  * если по панели очки ещё лежат.
  */
 function isInSession(
-  account: { usedAt: string | null },
+  account: { usedAt: string | null; releasedAt?: string | null },
   now: Date = new Date(),
 ): boolean {
+  // ⚠️ Отменённая выдача — не сессия (живой случай 11.12.2026): аккаунт отдали,
+  // но очки потратить не успели (сессия сорвалась). Он СВОБОДЕН, хотя `used_at`
+  // стоит — иначе пул из 181 аккаунта за одну ночь уходил в «занятые» на сутки.
+  if (account.releasedAt) return false;
   if (!account.usedAt) return false;
   return dailyResetAfter(new Date(account.usedAt)).getTime() > now.getTime();
 }
@@ -282,6 +289,8 @@ function isInSession(
 export function isSpent(
   account: {
     usedAt: string | null;
+    /** Отменённая выдача (сессия сорвалась) — аккаунт свободен. */
+    releasedAt?: string | null;
     panelStatus?: number | null;
     panelPoints?: number | null;
     bonusRemaining?: number | null;
@@ -338,6 +347,8 @@ export function isSpent(
 export function isUnavailable(
   account: {
     usedAt: string | null;
+    /** Отменённая выдача (сессия сорвалась) — аккаунт свободен. */
+    releasedAt?: string | null;
     weekExhausted?: boolean;
     panelStatus?: number | null;
     panelPoints?: number | null;
@@ -452,6 +463,16 @@ export type AccountRotationRow = {
    * от него, поэтому при продолжении сессии он не меняется.
    */
   usedAt: string | null;
+  /**
+   * Когда выдачу ОТМЕНИЛИ (сессия сорвалась, очки целы) — ISO UTC или null.
+   *
+   * ⚠️ До 11.12.2026 такой метки не было: `used_at` ставился при выдаче и не
+   * снимался ничем, поэтому аккаунт, который отдали и сразу бросили, числился
+   * занятым сутки (живой случай: 180 аккаунтов из 181 за одну ночь). Теперь
+   * `used_at` — «когда последний раз отдавали» (история и порядок карусели), а
+   * `releasedAt` — «выдачу отменили» ⇒ аккаунт свободен, история цела.
+   */
+  releasedAt?: string | null;
   /** Проект последней активации (id / имя) — «на что ушли эти очки». */
   projectId: number | null;
   projectName: string | null;

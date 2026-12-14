@@ -108,7 +108,7 @@ describe('забор суточного бонуса', () => {
     expect(result.vendorCode).toBe(1008);
   });
 
-  it('сеть недоступна — вендор недоступен, а не «очков нет»', async () => {
+  it('сеть недоступна — отдельный класс отказа, а не «очков нет»', async () => {
     globalThis.fetch = vi.fn(async () => {
       throw new Error('ECONNREFUSED');
     }) as unknown as typeof fetch;
@@ -116,7 +116,9 @@ describe('забор суточного бонуса', () => {
     const result = await claimDailyBonus('tok', 'Europe/Moscow');
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.error).toBe('vendor_unavailable');
-    expect(result.message).toBe('вендор недоступен');
+    // Сетевой сбой — ОТДЕЛЬНЫЙ класс (решение владельца 11.12.2026): не
+    // «очки кончились», не «вендор сломался из-за аккаунта».
+    expect(result.error).toBe('network_error');
+    expect(result.message).toBe('сеть не дошла до вендора');
   });
 });

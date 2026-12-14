@@ -128,7 +128,7 @@ describe('остаток очков MiniMax (credit/details)', () => {
     expect(result.vendorCode).toBe(1406011050);
   });
 
-  it('сеть отвалилась — тоже «не знаем»', async () => {
+  it('сеть отвалилась — тоже «не знаем», но отдельным классом', async () => {
     globalThis.fetch = vi.fn(async () => {
       throw new Error('ECONNRESET');
     }) as unknown as typeof fetch;
@@ -136,7 +136,9 @@ describe('остаток очков MiniMax (credit/details)', () => {
     const result = await readBalance('tok');
     expect(result.ok).toBe(false);
     if (result.ok) return;
-    expect(result.error).toBe('vendor_unavailable');
+    // Сетевой сбой — ОТДЕЛЬНЫЙ класс (решение владельца 11.12.2026: запросы
+    // только напрямую, без прокси и VPN ⇒ сетевой сбой наш, а не вендорский).
+    expect(result.error).toBe('network_error');
   });
 
   it('401 — токен недействителен (это честная смерть пары, а не «очки кончились»)', async () => {
