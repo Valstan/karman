@@ -14,7 +14,7 @@ import { resolveApiToken } from '@/lib/services/secrets/token';
 import { logAudit } from '@/lib/services/secrets/internal';
 import { activateAccount, listAccounts } from '@/lib/services/accounts';
 import {
-  ensureLiveAccessToken,
+  liveAccessForIssue,
   markAccessHandedOver,
   renewAccountToken,
   tokenBackedAccountIds,
@@ -599,7 +599,7 @@ export async function issueAccount(
     });
   let picked = pick();
   let handover: AccessHandover | null = null;
-  const skipped: { id: number; why: string }[] = [];
+  const skipped: { id: number; why: string; tokenBlocked?: boolean }[] = [];
   // Кандидатов перебираем: у аккаунта может оказаться оборванная цепочка токенов —
   // тогда отдавать нечего, идём к следующему.
   //
@@ -614,11 +614,14 @@ export async function issueAccount(
   // говорим ЧЕСТНО, почему не выдали (счётчики причин — в аудите).
   for (let attempt = 0; attempt < 25 && picked.account && !handover; attempt += 1) {
     const candidate = picked.account;
-    // 1) Токен: протухший access оживляем по refresh; оборванная цепочка — кандидат
-    //    негоден, идём к следующему.
-    const token = await ensureLiveAccessToken(candidate.id, now);
-    if (!token) {
-      skipped.push({ id: candidate.id, why: 'цепочка токенов не оживает' });
+    // 1) Токен — ЛОКАЛЬНО, без refresh (решение владельца 15.12.2026: «никаких
+    //    продлений и никаких refresh»). Истёкший access отдавать нельзя: потребитель
+    //    получил бы 401 и сжёг бы вход. Свежая пара приходит только вместе с
+    //    выдачей — локальная сторона входит по паролю и кладёт пару в пул через
+    //    приём (`POST /api/minimax/accounts/intake`).
+    const access = await liveAccessForIssue(candidate.id, now);
+    if (!access.ok) {
+      skipped.push({ id: candidate.id, why: access.message, tokenBlocked: true });
       excluded.add(candidate.id);
       picked = pick();
       continue;
@@ -644,7 +647,7 @@ export async function issueAccount(
       picked = pick();
       continue;
     }
-    handover = token;
+    handover = access.handover;
     break;
   }
 
@@ -660,7 +663,10 @@ export async function issueAccount(
     //   токенов: отдавать нечего;
     // - `no_handable_accounts` — аккаунты есть, но ни один не годится: неделя
     //   исчерпана или всё отсечено фильтрами запроса.
-    const reason: PoolOffer['reason'] = picked.reason ?? 'accounts_exhausted';
+    const reason: PoolOffer['reason'] =
+      skipped.length > 0 && skipped.every((item) => item.tokenBlocked)
+        ? 'no_tokens_ready'
+        : (picked.reason ?? 'accounts_exhausted');
     const whyList = skipped
       .slice(0, 5)
       .map((s) => `#${s.id} ${s.why}`)
@@ -697,6 +703,8 @@ export async function issueAccount(
     // Факта по клетке нет: забора в выдаче не делаем (решение владельца
     // 15.12.2026) — потребитель узнаёт очки у себя, в своей сети.
     fact: null,
+    // Срок жизни access — честные данные для потребителя.
+    tokenExpiresAt: new Date(handover.expires_at_ms).toISOString(),
     now,
   });
   // Аккаунт только что отдан — в счётчике свободных он больше не числится.

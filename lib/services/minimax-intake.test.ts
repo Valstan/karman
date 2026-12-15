@@ -330,7 +330,7 @@ describe('приём аккаунта в пул КАРМАНА', () => {
     expect(rows).toHaveLength(0);
   });
 
-  it('протухшая пара с refresh ложится: цепочку оживим при выдаче', async () => {
+  it('протухшая пара ложится: в выдаче она не годна, refresh не тратится', async () => {
     await makeRoom('pool-feed', 'Подача пула', ROOM_TOKEN, true);
     const id = await makeAccount('015@id45d.myjino.ru', null, null);
     const expiredAt = NOW.getTime() - 60_000;
@@ -357,14 +357,59 @@ describe('приём аккаунта в пул КАРМАНА', () => {
     const pair = await readTokenPair(id);
     expect(pair).toEqual({ access: 'ACCESS-15', refresh: 'REFRESH-15' });
 
-    // Пара лежит, а срок access — в прошлом: протухший access мы оживляем по
-    // refresh при выдаче (`ensureLiveAccessToken`), пара не выбрасывается.
+    // Пара лежит, а срок access — в прошлом: в выдаче такой аккаунт не берут
+    // (потребитель получил бы 401), refresh не тратится (решение владельца
+    // 15.12.2026) — нужна свежая пара, а её приносит приём.
     const [row] = await refs.current!
       .select({ expiresAt: accountToken.expiresAt })
       .from(accountToken)
       .where(eq(accountToken.accountId, id))
       .limit(1);
     expect(new Date(row!.expiresAt).getTime()).toBe(expiredAt);
+  });
+
+  it('свежая пара снимает отметку «отдано»: аккаунт снова готов к выдаче', async () => {
+    // Решение владельца 15.12.2026: свежая пара может прийти только вместе со
+    // своей выдачей — локальная сторона входит по паролю и в том же цикле
+    // отдаёт новую пару в пул. Приём кладёт пару и снимает отметку «отдано»:
+    // иначе тот же access ушёл бы второму потребителю.
+    await makeRoom('pool-feed', 'Подача пула', ROOM_TOKEN, true);
+    const id = await makeAccount('017@id45d.myjino.ru', null, null);
+    await refs.current!.insert(accountToken).values({
+      userId: OWNER_ID,
+      accountId: id,
+      ciphertext: 'x',
+      iv: 'y',
+      authTag: 'z',
+      expiresAt: new Date(NOW.getTime() - 60_000).toISOString(),
+      handedOverAt: new Date(NOW.getTime() - 3_600_000).toISOString(),
+    });
+
+    const result = await intakeAccounts(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      [
+        {
+          email: '017@id45d.myjino.ru',
+          access_token: 'ACCESS-17',
+          refresh_token: 'REFRESH-17',
+          expires_in: 43_200,
+        },
+      ],
+      NOW,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.outcome.updated).toBe(1);
+
+    const [row] = await refs.current!
+      .select({ expiresAt: accountToken.expiresAt, handedOverAt: accountToken.handedOverAt })
+      .from(accountToken)
+      .where(eq(accountToken.accountId, id))
+      .limit(1);
+    // Срок — 12 часов от сейчас (вендорские `expires_in = 43 200`), и «отдано» снято.
+    expect(new Date(row!.expiresAt).getTime()).toBe(NOW.getTime() + 43_200_000);
+    expect(row!.handedOverAt).toBeNull();
   });
 
   it('новая пара перезаписывает прежнюю: одна строка на аккаунт, новое значение', async () => {

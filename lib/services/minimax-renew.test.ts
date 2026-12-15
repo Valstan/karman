@@ -391,7 +391,10 @@ describe('продление цепочки MiniMax (D-219)', () => {
  * refresh, а не отдают доживающий токен.
  */
 describe('короткий access не отдаём (находка Мозга 17.11)', () => {
-  it('выдача: access с остатком 30 минут не отдаётся — цепочка продлена, наружу свежий', async () => {
+  it('выдача: access с остатком 30 минут не отдаётся — refresh не тратится', async () => {
+    // Решение владельца 15.12.2026: refresh в выдаче не тратится, а отдать
+    // потребителю почти мёртвый токен — значит угробить его вход. Такой аккаунт
+    // в выдачу не идёт: нужна свежая пара (вход по паролю на стороне подачи + приём).
     const accountId = await makeAccount('Короткий', 'short@example.test');
     await makeCheckIn(accountId, '2026-11-16', 2);
     await makeTokenPair(accountId, 'ACCESS-DYING', 'REFRESH-1', 30 * 60_000);
@@ -399,27 +402,26 @@ describe('короткий access не отдаём (находка Мозга 1
     const issued = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(issued.ok).toBe(true);
     if (!issued.ok) return;
-    // Наружу — НЕ тот токен, который доживает полчаса.
-    expect(issued.offer.access_token).toBe('ACCESS-2');
-    expect(issued.offer.expires_at_ms).toBe(NOW.getTime() + 43_200_000);
-    expect(oauth.refreshAccessToken).toHaveBeenCalledTimes(1);
-    // В базе — новая пара целиком.
-    const stored = await readPair(accountId);
-    expect(stored.access).toBe('ACCESS-2');
-    expect(stored.refresh).toBe('REFRESH-2');
+    // Аккаунт не выдан: отдать почти мёртвый токен нельзя.
+    expect(issued.offer.account).toBeNull();
+    expect(issued.offer.reason).toBe('no_tokens_ready');
+    // И refresh не обменяли: никакого «оживим цепочку» в выдаче больше нет.
+    expect(oauth.refreshAccessToken).not.toHaveBeenCalled();
   });
 
   it('продление: остаток 30 минут — продлеваем цепочку, а не отдаём тот же', async () => {
     const accountId = await makeAccount('Короткий на продлении', 'short2@example.test');
     await makeCheckIn(accountId, '2026-11-16', 2);
-    await makeTokenPair(accountId, 'ACCESS-DYING', 'REFRESH-1', 30 * 60_000);
+    // Сначала живая пара (иначе выдача аккаунт не возьмёт: отдавать почти
+    // мёртвый токен нельзя — решение владельца 15.12.2026), потом коротим остаток.
+    await makeTokenPair(accountId, 'ACCESS-DYING', 'REFRESH-1');
     await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     oauth.refreshAccessToken.mockClear();
     oauth.refreshAccessToken.mockResolvedValue({
       ok: true,
       data: { accessToken: 'ACCESS-3', refreshToken: 'REFRESH-3', expiresInSeconds: 43_200 },
     });
-    // Возвращаем «доживающий» остаток: выдача цепочку уже продлила.
+    // Возвращаем «доживающий» остаток: до этого access был живой.
     await expirePair(accountId, new Date(NOW.getTime() + 30 * 60_000));
 
     const result = await renewAccountAccess(ROOM_TOKEN, '127.0.0.1', { accountId }, NOW);

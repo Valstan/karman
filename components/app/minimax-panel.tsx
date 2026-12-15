@@ -157,12 +157,19 @@ export function MinimaxPanel({
   // 20.11: одна карусель без разделения, значит и кнопка одна). В счёт идут
   // только аккаунты с добытой парой токенов: без пары отдавать нечего (вход в
   // MiniMax делает владелец).
+  //
+  // И только те, у кого access ЖИВ: по решению владельца 15.12.2026 refresh не
+  // тратится (истёкший токен — не «оживим», а «не отдаём»: потребитель получил бы
+  // 401), а уже отданный access другому потребителю повторно не отдаётся. Свежая
+  // пара приходит через приём (`POST /api/minimax/accounts/intake`).
   const tokenReadyIds = useMemo(
     () =>
       [...tokenStates.values()]
         .filter((row) => row.state === 'obtained')
+        .filter((row) => !row.expires_at || new Date(row.expires_at).getTime() > moment.getTime())
+        .filter((row) => !row.handed_over_at)
         .map((row) => row.account_id),
-    [tokenStates],
+    [tokenStates, moment],
   );
   const available = useMemo(
     () => availableCount(accounts, moment, tokenReadyIds),

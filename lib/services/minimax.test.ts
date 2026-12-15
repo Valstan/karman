@@ -410,8 +410,22 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
       if (!first.ok) return;
       expect(first.offer.account?.id).toBe(only);
 
-      // 05:00 МСК следующего дня — началось новое окно (02:00 UTC).
+      // Токен отдан потребителю — второй раз тот же вход не отдаём (он уже у
+      // первого). Свежая пара приходит только вместе с новой выдачей: локальная
+      // сторона входит по паролю и кладёт новую пару в пул через приём.
       const nextWindow = new Date('2026-11-14T02:00:00Z');
+      const withoutFreshPair = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, nextWindow);
+      expect(withoutFreshPair.ok).toBe(true);
+      if (!withoutFreshPair.ok) return;
+      expect(withoutFreshPair.offer.account).toBeNull();
+
+      // Свежая пара (как её кладёт приём) — и аккаунт снова готов к выдаче.
+      await refs.current!
+        .update(accountToken)
+        .set({
+          expiresAt: new Date(nextWindow.getTime() + 43_200_000).toISOString(),
+          handedOverAt: null,
+        });
       const second = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, nextWindow);
       expect(second.ok).toBe(true);
       if (!second.ok) return;
@@ -671,11 +685,12 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     expect(result.offer.reason).toBe('no_tokens_ready');
   });
 
-  it('аккаунт с ПРОТУХШИМ access в раздачу идёт: access оживляется по refresh', async () => {
-    // Мандат владельца 15.11: «токены не протухли, протухло их использование на эти
-    // сутки». Access живёт 12 часов, но refresh одноразовый — и вместе с новым
-    // access вендор отдаёт новый refresh, то есть цепочка продлевается.
-    const accountId = await makeAccount('С протухшим access', 'deadpair@example.test', null, null);
+  it('истёкший access в раздачу НЕ идёт: refresh не тратится', async () => {
+    // Решение владельца 15.12.2026: «никаких продлений и никаких refresh: обмен
+    // `refresh_token` на новую пару не используется нигде, токен на сутки берётся
+    // входом по паролю при регистрации/выдаче». Истёкший access отдавать
+    // бессмысленно — потребитель получит 401.
+    const accountId = await makeAccount('С истёкшим access', 'deadpair@example.test', null, null);
     await makeCheckIn(accountId, '2026-11-12', 2);
     await makeTokenPair(accountId, 'ACCESS-OLD', 'REFRESH-1');
     await refs.current!
@@ -685,11 +700,22 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.offer.account?.id).toBe(accountId);
-    // Потребитель получает ЖИВОЙ access — обновлённый, а не протухший.
-    expect(result.offer.access_token).toBe('ACCESS-2');
-    // Refresh наружу не уходит: цепочка наша (мандат владельца 15.11).
-    expect('refresh_token' in result.offer).toBe(false);
+    expect(result.offer.account).toBeNull();
+    expect(result.offer.reason).toBe('no_tokens_ready');
+    // К вендору не ходили: refresh не обменяли (никто не «оживил» цепочку).
+    expect(oauth.refreshAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('в ответе — срок жизни токена: потребитель видит, до какого момента он жив', async () => {
+    const accountId = await makeAccount('Живой access', 'livepair@example.test', null, null);
+    await makeTokenPair(accountId, 'ACCESS-1');
+    const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.offer.account?.token_expires_at).toBe(
+      new Date(NOW.getTime() + 43_200_000).toISOString(),
+    );
+    expect(result.offer.expires_at_ms).toBe(NOW.getTime() + 43_200_000);
   });
 
   it('оборванная цепочка — аккаунт в раздачу не идёт: честная пустота, а не сломанный вход', async () => {
@@ -705,6 +731,9 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.offer.account).toBeNull();
+    // Refresh не тратится (15.12.2026): оборванная цепочка — это «нужен вход по
+    // паролю», а не «оживим цепочку».
+    expect(oauth.refreshAccessToken).not.toHaveBeenCalled();
   });
 
   /**
