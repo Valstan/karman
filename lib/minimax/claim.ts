@@ -77,7 +77,22 @@ export type ClaimError =
   | 'http_error'
   | 'vendor_unavailable'
   | 'network_error'
+  | 'rate_limited'
   | 'bad_response';
+
+/**
+ * Код вендора «слишком много бесплатных аккаунтов активно из вашей сети».
+ *
+ * Живая находка 15.12.2026: `HTTP 429`, `base_resp.status_code = 1400011431`,
+ * `entitlement_key = ip_free_account_fanout` — «Too many free accounts are active
+ * from your current network».
+ *
+ * Это НЕ «мёртвый аккаунт» и НЕ «очков нет». Это лимит на СЕГОДНЯШНИЕ заборы по
+ * сети: пока сеть перебирает аккаунты подряд, каждый следующий запрос — ещё один
+ * 429. Отличать этот класс надо, чтобы (а) не долбить вендор подряд, а ждать с
+ * backoff, и (б) не выдавать это за «пула нет».
+ */
+export const CLAIM_RATE_LIMIT_CODE = 1400011431;
 
 /** Итог забора: успех или честный отказ. */
 export type ClaimOutcome =
@@ -145,6 +160,24 @@ export async function claimDailyBonus(
     payload = (await response.json()) as ClaimPayload;
   } catch {
     payload = null;
+  }
+
+  // Лимит вендора по сети (`HTTP 429`, код 1400011431 — «Too many free accounts are
+  // active from your current network»). Проверяем ПЕРВЫМИ: вендор по этому поводу
+  // отвечает и статусом 429, и кодом в `base_resp` (иногда — HTTP 200 с кодом
+  // ошибки, как на панели). Отдельный класс: по нему вызывающий ждёт с backoff, а не
+  // идёт к следующему аккаунту (живой случай 15.12: 25 заборов подряд → 25 ответов
+  // 429 и ноль очков).
+  const bodyCode = payload?.base_resp?.status_code;
+  const bodyVendorCode = typeof bodyCode === 'number' ? bodyCode : undefined;
+  if (response.status === 429 || bodyVendorCode === CLAIM_RATE_LIMIT_CODE) {
+    return {
+      ok: false,
+      error: 'rate_limited',
+      message: payload?.base_resp?.status_msg ?? `HTTP ${response.status}`,
+      status: response.status,
+      vendorCode: bodyVendorCode,
+    };
   }
 
   if (!response.ok) {

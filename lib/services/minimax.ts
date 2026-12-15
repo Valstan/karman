@@ -518,6 +518,20 @@ export type ObservationRecord = {
 const CLAIM_ATTEMPTS = 3;
 const CLAIM_RETRY_DELAYS_MS = [250, 750];
 
+/**
+ * Пауза между кандидатами в выдаче (мс).
+ *
+ * Решение владельца 15.12.2026: «не перебирать аккаунты подряд, держать паузу между
+ * попытками (с backoff)». Вендор режет серию заборов лимитом по сети
+ * (`HTTP 429`, код 1400011431), и перебор без паузы сам себя в этот лимит загоняет.
+ */
+const CLAIM_CANDIDATE_PAUSE_MS = 1500;
+
+/** Пауза (мс) — обёртка, чтобы её можно было подменить в тестах. */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /** Хвост причины: HTTP-статус и код вендора — чтобы в аудите было видно, ЧТО сломалось. */
 function vendorDetail(claim: {
   status?: number;
@@ -701,6 +715,24 @@ export async function issueAccount(
       now,
     });
     if (!claim.ok) {
+      // ⚠️ ЛИМИТ ВЕНДОРА ПО СЕТИ (`HTTP 429`, код 1400011431 — «Too many free
+      // accounts are active from your current network»). Живой случай 15.12.2026:
+      // пул из 179 аккаунтов, 25 кандидатов подряд — 25 ответов 429 и ноль очков.
+      // Обход прекращаем: каждый следующий запрос — ещё один 429, а лимит сети не
+      // спадает мгновенно. Кандидата НЕ исключаем (он не «мёртвый»), потребитель
+      // получает отдельную причину «вендор режет по сети» — это НЕ «аккаунтов нет».
+      if (claim.error === 'rate_limited') {
+        vendorFailure = {
+          kind: 'vendor',
+          status: claim.status,
+          vendorCode: claim.vendorCode,
+          message: claim.message,
+        };
+        const why = `вендор режет заборы по сети${vendorDetail(claim)}`;
+        countReason(why);
+        skipped.push({ id: candidate.id, why });
+        break;
+      }
       // ⚠️ СБОЙ ВЕНДОРА — НЕ свойство аккаунта (живой случай 11.12.2026: вендор
       // отдавал HTTP 500 на `signin/claim` примерно в 92% запросов, код 1406011050).
       // Кандидата НЕ исключаем: он остаётся в пуле и «мёртвым» не считается.
@@ -746,6 +778,9 @@ export async function issueAccount(
       countReason('клетку забрал потребитель — очки потрачены');
       excluded.add(candidate.id);
       picked = pick();
+      // Пауза между кандидатами: серия заборов подряд — ровно то, что вендор режет
+      // лимитом по сети (решение владельца 15.12.2026).
+      await sleep(CLAIM_CANDIDATE_PAUSE_MS);
       continue;
     }
     if (claim.claim.handed) {

@@ -73,6 +73,48 @@ describe('забор суточного бонуса', () => {
     expect(result.error).toBe('bad_response');
   });
 
+  it('лимит вендора по сети (429 / 1400011431) — отдельный класс отказа', async () => {
+    // Живой случай 15.12.2026: «Too many free accounts are active from your current
+    // network. Please try again later or upgrade your plan.»
+    mockFetch(
+      jsonResponse(
+        {
+          base_resp: {
+            status_code: 1400011431,
+            status_msg:
+              'Too many free accounts are active from your current network. Please try again later or upgrade your plan.',
+          },
+          entitlement_denial: {
+            entitlement_key: 'ip_free_account_fanout',
+            error_code: 'LIMIT_EXCEEDED',
+          },
+        },
+        429,
+      ),
+    );
+
+    const result = await claimDailyBonus('tok', 'Europe/Moscow');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('rate_limited');
+    expect(result.status).toBe(429);
+    expect(result.vendorCode).toBe(1400011431);
+    expect(result.message).toContain('Too many free accounts');
+  });
+
+  it('лимит по сети распознаётся и по коду вендора без 429', async () => {
+    mockFetch(
+      jsonResponse({
+        base_resp: { status_code: 1400011431, status_msg: 'Too many free accounts' },
+      }),
+    );
+
+    const result = await claimDailyBonus('tok', 'Europe/Moscow');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('rate_limited');
+  });
+
   it('вендор ответил ошибкой с кодом — отказ с его собственным текстом', async () => {
     mockFetch(jsonResponse({ base_resp: { status_code: 401, status_msg: 'token invalid' } }, 401));
 
