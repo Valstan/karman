@@ -224,6 +224,7 @@ function pickReason(input: {
   // Не выдавали ещё никогда, но отдавать некого: неделя исчерпана или фильтры.
   return 'no_handable_accounts';
 }
+
 /** Почта аккаунта входит в фильтр потребителя. */
 function matchesEmail(account: IssueWindowRow, emails: Set<string>): boolean {
   if (!account.email) return false;
