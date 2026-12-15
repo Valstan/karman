@@ -64,6 +64,7 @@
  */
 
 import { utcToMoscowLocal } from '@/lib/reminders/time';
+import { CLAIM_RESULT_CLAIMED, CLAIM_RESULT_FAILED } from '@/lib/minimax/claim';
 import { shiftDate } from './stats';
 import {
   canonicalProjectName,
@@ -140,6 +141,15 @@ export type ClassifiedCell = LedgerCell & {
   spentDay: string | null;
   /** Наши клетки (забрали мы). */
   ours: boolean;
+  /**
+   * Забор НЕ состоялся (вендор не ответил): клетку не забрал никто.
+   *
+   * Третье состояние рядом с «наши» и «забрал потребитель». Раньше его не
+   * было, и любой `claim_result`, не равный 1, считался «потребителем» — сбой
+   * вендора попадал в «мимо нас» и в «потраченные очки» (живой случай 15.12:
+   * 36 строк «забора не удалось» шли как «клетку забрал потребитель»).
+   */
+  failed: boolean;
   /** Отдали ли вообще. */
   handed: boolean;
   /** Отдали комнате-потребителю (true) или владельцу (false). */
@@ -162,7 +172,10 @@ export function classifyCell(cell: LedgerCell): ClassifiedCell {
     claimedDay: operationalDayKey(cell.claimedAt),
     handedDay: cell.handedAt === null ? null : operationalDayKey(cell.handedAt),
     spentDay: cell.spentAt === null ? null : operationalDayKey(cell.spentAt),
-    ours: cell.claimResult === 1,
+    ours: cell.claimResult === CLAIM_RESULT_CLAIMED,
+    // Забор не состоялся (вендор не ответил) — клетку не забрал НИКТО, и
+    // «мимо нас» (потребитель) тут быть не может.
+    failed: cell.claimResult === CLAIM_RESULT_FAILED,
     handed,
     toConsumer: handed && cell.projectId !== null,
     burned,
@@ -181,8 +194,21 @@ export type AccountingDay = {
   consumerClaimed: number;
   /** Сколько очков забрал потребитель. */
   consumerClaimedPoints: number;
+  /**
+   * Сколько заборов НЕ состоялось (вендор не ответил).
+   *
+   * Не «мимо нас» и не «забрали мы»: клетку не забрал никто, остаток неизвестен.
+   */
+  failed: number;
   /** Сколько РАЗНЫХ аккаунтов клетку забрали (наши и чужие). */
   claimedAccounts: number;
+  /**
+   * Сколько РАЗНЫХ аккаунтов обошли за сутки — с забором и без.
+   *
+   * «Обойдено» шире, чем «клетку забрали»: к аккаунту сорвался забор — он тоже
+   * обойдён, просто клетку не взяли.
+   */
+  visitedAccounts: number;
   /** Сколько тысячных клеток забрали мы. */
   thousands: number;
   /** Сколько аккаунтов отдали (мы — потребителю или владельцу). */
@@ -354,8 +380,16 @@ export type OperationalBonusStats = {
   consumerTaken: number;
   /** Сколько очков забрал потребитель. */
   consumerTakenPoints: number;
+  /**
+   * Сколько заборов НЕ состоялось (вендор не ответил) за сутки.
+   *
+   * Не «мимо нас»: клетку не забрал никто, остаток неизвестен.
+   */
+  failed: number;
   /** Сколько РАЗНЫХ аккаунтов клетку забрали за сутки (наши и чужие). */
   claimedAccounts: number;
+  /** Сколько РАЗНЫХ аккаунтов обошли за сутки — с забором и без. */
+  visitedAccounts: number;
   /** Сколько аккаунтов отдали за сутки. */
   handed: number;
   /** Сколько очков отдали за сутки. */
@@ -406,7 +440,9 @@ function emptyDay(day: string): AccountingDay {
     collectedPoints: 0,
     consumerClaimed: 0,
     consumerClaimedPoints: 0,
+    failed: 0,
     claimedAccounts: 0,
+    visitedAccounts: 0,
     thousands: 0,
     handed: 0,
     handedPoints: 0,
@@ -471,6 +507,7 @@ export function buildAccountingReport(
     return current;
   };
   const claimedAccountsByDay = new Map<string, Set<number>>();
+  const visitedAccountsByDay = new Map<string, Set<number>>();
   const spentAccountsByDay = new Map<string, Set<number>>();
   const inWorkAccountsByDay = new Map<string, Set<number>>();
 
@@ -480,13 +517,22 @@ export function buildAccountingReport(
       claimDay.collected += 1;
       claimDay.collectedPoints += cell.points;
       if (cell.points >= 1000) claimDay.thousands += 1;
+    } else if (cell.failed) {
+      // Забора не состоялось (вендор не ответил): клетку не забрал никто.
+      // Такие клетки НЕ «мимо нас» — очки не ушли потребителю, остаток неизвестен.
+      claimDay.failed += 1;
     } else {
       claimDay.consumerClaimed += 1;
       claimDay.consumerClaimedPoints += cell.points;
     }
     const claimed = claimedAccountsByDay.get(cell.claimedDay) ?? new Set<number>();
-    claimed.add(cell.accountId);
-    claimedAccountsByDay.set(cell.claimedDay, claimed);
+    if (!cell.failed) {
+      claimed.add(cell.accountId);
+      claimedAccountsByDay.set(cell.claimedDay, claimed);
+    }
+    const visited = visitedAccountsByDay.get(cell.claimedDay) ?? new Set<number>();
+    visited.add(cell.accountId);
+    visitedAccountsByDay.set(cell.claimedDay, visited);
 
     if (cell.handedDay !== null) {
       const handDay = day(cell.handedDay);
@@ -512,6 +558,7 @@ export function buildAccountingReport(
   }
 
   for (const [key, accounts] of claimedAccountsByDay) day(key).claimedAccounts = accounts.size;
+  for (const [key, accounts] of visitedAccountsByDay) day(key).visitedAccounts = accounts.size;
   for (const [key, accounts] of spentAccountsByDay) day(key).spentAccounts = accounts.size;
   for (const [key, accounts] of inWorkAccountsByDay) day(key).inWorkAccounts = accounts.size;
 

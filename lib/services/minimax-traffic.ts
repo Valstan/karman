@@ -110,10 +110,18 @@ export async function trafficStats(
     handedPoints: today?.handedPoints ?? 0,
     consumerTaken: today?.consumerClaimed ?? 0,
     manual: manualCount(cells, report),
-    inWork: report.balance.inWorkCells,
+    // ⚠️ Единицы: раньше сюда клали `inWorkCells` (КЛЕТКИ), а подпись на экране
+    // говорила «аккаунтов» — на бою выходило «1 468 аккаунтов в работе» при
+    // 181 аккаунте в системе. Теперь все три числа свои: аккаунты, клетки, очки.
+    inWorkAccounts: report.balance.inWorkAccounts,
+    inWorkCells: report.balance.inWorkCells,
+    inWorkPoints: report.balance.inWorkPoints,
     balancePoints: report.balance.points,
     balanceAccounts: report.balance.accounts,
+    balanceCells: report.balance.cells,
+    balanceFreshPoints: report.balance.freshPoints,
     balanceOlderPoints: report.balance.olderPoints,
+    failed: today?.failed ?? 0,
     recent,
   };
 }

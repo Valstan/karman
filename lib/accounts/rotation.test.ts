@@ -5,6 +5,7 @@ import {
   SOON_RELEASE_WINDOW_MS,
   accountPoolSummary,
   availableAt,
+  bonusOursByClaimResult,
   dailyResetAfter,
   isSpent,
   moscowToday,
@@ -529,5 +530,28 @@ describe('пул: «забрано» ≠ «не годен» (заказ вла�
         now,
       ),
     ).toBe(true);
+  });
+
+  /**
+   * Сбой вендора ≠ сгоревшие очки (правило владельца от 11.12.2026).
+   *
+   * `claim_result = 0` — забора не было (вендор не ответил). Раньше это
+   * значение трактовали как «клетку забрал потребитель», и аккаунт помечался
+   * потраченным: на бою 15.12 так помечались три аккаунта, и страница
+   * показывала «181 в парке» и «178 с целыми очками» — расхождение, которого
+   * нет.
+   */
+  it('забора не было (вендор не ответил) — «не знаем», а не «потрачено»', () => {
+    expect(bonusOursByClaimResult(1)).toBe(true);
+    expect(bonusOursByClaimResult(2)).toBe(false);
+    expect(bonusOursByClaimResult(0)).toBeNull();
+    expect(bonusOursByClaimResult(null)).toBeNull();
+    // И в правиле «сожжён ли аккаунт»: без панели и без сессии он свободен.
+    expect(
+      isSpent(
+        { usedAt: null, panelStatus: null, panelPoints: null, bonusOurs: bonusOursByClaimResult(0) },
+        now,
+      ),
+    ).toBe(false);
   });
 });

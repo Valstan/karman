@@ -200,10 +200,15 @@ describe('строки блока «Текучка»', () => {
     handedPoints: 78_000,
     consumerTaken: 3,
     manual: 2,
-    inWork: 4,
+    inWorkAccounts: 4,
+    inWorkCells: 6,
+    inWorkPoints: 5_600,
     balancePoints: 173_200,
     balanceAccounts: 141,
+    balanceCells: 229,
+    balanceFreshPoints: 78_000,
     balanceOlderPoints: 12_000,
+    failed: 3,
     recent: [],
   };
 
@@ -237,28 +242,38 @@ describe('строки блока «Текучка»', () => {
     expect(lines[3]).toEqual({
       label: 'Отдали сегодня',
       value:
-        `52 на ${formatNumber(78_000)} очков · клетку забрал потребитель — 3 · ` +
+        `52 аккаунта на ${formatNumber(78_000)} очков · клетку забрал потребитель — 3 · ` +
         'вручную владельцем — 2',
     });
   });
 
+  /**
+   * «В работе» — честное «не знаю», а не зачтённый расход.
+   *
+   * И единицы СВОИ: раньше сюда клали клетки, а подпись говорила «аккаунтов» —
+   * на бою выходило «1 468 аккаунтов» при 181 аккаунте в системе. Теперь
+   * аккаунты, клетки и очки — три своих числа.
+   */
   it('«в работе» — честное «не знаю», а не зачтённый расход', () => {
     const lines = trafficLines(stats, { ready: 158, withPoints: 141 });
     expect(lines[4]).toEqual({
       label: 'В работе',
-      value: '4 аккаунта — очки отданы, сгорание не зафиксировано',
+      value:
+        `4 аккаунта · 6 клеток на ${formatNumber(5_600)} очков — ` +
+        'очки отданы, сгорание не зафиксировано',
     });
   });
 
-  it('«осталось» — очки в банке по одному источнику', () => {
+  it('«осталось» — очки в банке по одному источнику, с разбивкой по суткам', () => {
     const lines = trafficLines(stats, { ready: 158, withPoints: 141 });
     // «на 141 аккаунте»: числительное, оканчивающееся на 1 (кроме 11), требует
     // единственного числа в предложном падеже — «на 141 аккаунте», «на 21 аккаунте».
     expect(lines[5]).toEqual({
       label: 'Осталось',
       value:
-        `${formatNumber(173_200)} очков на 141 аккаунте ` +
-        `(из них ${formatNumber(12_000)} — с прошлых суток) · готовы к выдаче 158`,
+        `${formatNumber(173_200)} очков на 141 аккаунте (229 клеток) — ` +
+        `сегодня ${formatNumber(78_000)}, с прошлых суток ${formatNumber(12_000)} · ` +
+        'готовы к выдаче 158',
     });
   });
 
@@ -271,7 +286,10 @@ describe('строки блока «Текучка»', () => {
   });
 
   it('без «в работе» строка не появляется', () => {
-    const lines = trafficLines({ ...stats, inWork: 0 }, { ready: 158, withPoints: 141 });
+    const lines = trafficLines(
+      { ...stats, inWorkAccounts: 0, inWorkCells: 0, inWorkPoints: 0 },
+      { ready: 158, withPoints: 141 },
+    );
     expect(lines.map((line) => line.label)).not.toContain('В работе');
   });
 
@@ -286,14 +304,20 @@ describe('строки блока «Текучка»', () => {
         handedPoints: 0,
         consumerTaken: 0,
         manual: 0,
-        inWork: 0,
+        inWorkAccounts: 0,
+        inWorkCells: 0,
+        inWorkPoints: 0,
         balancePoints: 0,
         balanceAccounts: 0,
+        balanceCells: 0,
+        balanceFreshPoints: 0,
         balanceOlderPoints: 0,
       },
       { ready: 0, withPoints: 0 },
     );
     expect(lines[1]!.value).toBe('1 аккаунт в системе');
-    expect(lines[4]!.value).toBe('0 очков на 0 аккаунтах · готовы к выдаче 0');
+    expect(lines[4]!.value).toBe(
+      '0 очков на 0 аккаунтах (0 клеток) — сегодня 0, с прошлых суток 0 · готовы к выдаче 0',
+    );
   });
 });
