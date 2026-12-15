@@ -50,6 +50,22 @@ import type { MinimaxIntakeItem } from '@/lib/validation/account';
  * повтор после обрыва связи безопасен: незапринятое можно дослать, а принятое
  * не задваивается.
  *
+ * ## Правила пары (здесь, в одном месте)
+ *
+ * - **Пара — это access И refresh вместе.** Refresh одноразовый, и без него цепочку
+ *   не продлить: `ensureLiveAccessToken` не отдаёт аккаунт, если нет хоть одного из
+ *   двух. Поэтому половина пары — не «пара без токена», а **брак карточки**: принять
+ *   её молча значит положить в базу строку, которая никогда не оживёт (в панели
+ *   «Токен получен», а отдать нечего).
+ * - **Пустое значение — присланное, но пустое.** Это брак карточки, а не «пары нет».
+ *   Не прислать пару вовсе (поля не упомянуты) — законный случай: аккаунт
+ *   принимается без пары, токен добывается позже.
+ * - **Протухший access — не приговор.** Пара с refresh оживает сама: при выдаче мы
+ *   продлеваем цепочку (`ensureLiveAccessToken`). Протухшую пару мы не выбрасываем
+ *   (решение владельца 15.12: протухшее — это «требует входа», а не «списать»).
+ * - **Брак карточки не оставляет полузаписи.** Пара разбирается ДО первой записи в
+ *   базу: битая карточка не создаёт аккаунт и не затирает чужую пару.
+ *
  * ## Кто может звать
  *
  * Токен комнаты **с правом записи** (`can_write`) — как и у выдачи: приём
@@ -93,6 +109,48 @@ export type IntakeOutcome = {
  * константа модуля вендора, а тут нам нужен запасной срок для чужой пары.
  */
 const DEFAULT_ACCESS_LIFETIME_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * Срок жизни access-токена чужой пары — в миллисекундах.
+ *
+ * Три источника, по убыванию точности:
+ *
+ * - `expires_at_ms` — абсолютный срок (производитель знает, когда пара добыта);
+ * - `expires_in` — срок в СЕКУНДАХ от сейчас (так его отдаёт вендор:
+ *   `expires_in = 43 200`); удобно, когда у производителя нет абсолютного времени;
+ * - ничего не прислали — вендорские 12 часов.
+ *
+ * Неположительное значение — «срок не пришёл»: берём запасной (не ноль, не минус).
+ */
+function accessExpiryMs(item: MinimaxIntakeItem, now: Date): number {
+  if (item.expires_at_ms && item.expires_at_ms > 0) return item.expires_at_ms;
+  if (item.expires_in && item.expires_in > 0) return now.getTime() + item.expires_in * 1000;
+  return now.getTime() + DEFAULT_ACCESS_LIFETIME_MS;
+}
+
+/**
+ * Пара токенов из карточки — или `null`, если пару не прислали.
+ *
+ * Правила пары — здесь, в одном месте (см. раздел «Правила пары» выше):
+ *
+ * - не прислали пару вовсе → `null`: аккаунт принимается без пары;
+ * - прислали половину (в том числе пустую строку) → **брак карточки**: выбросить
+ *   карточку с внятной причиной, ничего не писать в базу.
+ *
+ * Токены обрезаются от пробелов: пара, прочитанная из файла, часто приходит с
+ * хвостовой переводкой строки, а такой токен вендор не примет.
+ */
+function pairFromItem(item: MinimaxIntakeItem): { access: string; refresh: string } | null {
+  const access = item.access_token?.trim();
+  const refresh = item.refresh_token?.trim();
+  if (access === undefined && refresh === undefined) return null;
+  if (!access || !refresh) {
+    throw new Error(
+      'пара неполная: пришлите access и refresh вместе (без refresh цепочку не продлить) — либо не присылайте пару вовсе',
+    );
+  }
+  return { access, refresh };
+}
 
 /**
  * Принять порцию аккаунтов в пул владельца комнаты.
@@ -150,6 +208,10 @@ async function intakeOne(
   item: MinimaxIntakeItem,
   now: Date,
 ): Promise<IntakeAccountResult> {
+  // Пара разбирается ПЕРВОЙ: брак карточки не должен оставить полузапись (аккаунт
+  // без пары или пара без аккаунта) и не должен затереть прежнюю пару.
+  const pair = pairFromItem(item);
+
   const [existing] = await db
     .select({ id: accountsAccount.id })
     .from(accountsAccount)
@@ -166,8 +228,8 @@ async function intakeOne(
     // должно затирать то, что уже лежит (у карточки пароль может быть, а прислали
     // только пару токенов).
     const patch: Partial<typeof accountsAccount.$inferInsert> = { updatedAt: now.toISOString() };
-    if (item.password) {
-      const enc = encryptSecret(item.password, accountPasswordAad(accountId));
+    if (item.password?.trim()) {
+      const enc = encryptSecret(item.password.trim(), accountPasswordAad(accountId));
       patch.passwordCt = enc.ciphertext;
       patch.passwordIv = enc.iv;
       patch.passwordTag = enc.authTag;
@@ -179,8 +241,8 @@ async function intakeOne(
     }
     await db.update(accountsAccount).set(patch).where(eq(accountsAccount.id, accountId));
   } else {
-    if (!item.password) {
-      throw new Error('новый аккаунт без пароля: пароль нужен, чтобы завести новый вход');
+    if (!item.password?.trim()) {
+      throw new Error('аккаунт не найден в пуле: пришлите пароль, чтобы завести новый вход');
     }
     const [created] = await db
       .insert(accountsAccount)
@@ -198,7 +260,7 @@ async function intakeOne(
     action = 'created';
     // Пароль шифруется с AAD от id — id известен только после вставки, поэтому
     // шифруем и дописываем здесь (как в `createAccount`).
-    const enc = encryptSecret(item.password, accountPasswordAad(accountId));
+    const enc = encryptSecret(item.password.trim(), accountPasswordAad(accountId));
     await db
       .update(accountsAccount)
       .set({ passwordCt: enc.ciphertext, passwordIv: enc.iv, passwordTag: enc.authTag })
@@ -207,15 +269,11 @@ async function intakeOne(
 
   // Пара токенов: пришла — кладём (и перезаписываем прежнюю, если была).
   let tokenStored = false;
-  if (item.access_token) {
-    const expiresAt = new Date(
-      item.expires_at_ms && item.expires_at_ms > 0
-        ? item.expires_at_ms
-        : now.getTime() + DEFAULT_ACCESS_LIFETIME_MS,
-    );
+  if (pair) {
+    const expiresAt = new Date(accessExpiryMs(item, now));
     const payload = JSON.stringify({
-      access: item.access_token,
-      refresh: item.refresh_token ?? '',
+      access: pair.access,
+      refresh: pair.refresh,
     });
     const enc = encryptSecret(payload, accountTokenAad(accountId));
     await db
