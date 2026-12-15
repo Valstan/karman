@@ -1,7 +1,7 @@
 import 'server-only';
-import { and, desc, isNotNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
-import { accountsAccount, accountsDailyBonus } from '@/lib/db/schema';
+import { accountsAccount, accountsDailyBonus, accountsUsage } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import { formatShortDate } from '@/lib/format';
 import { operationalDayKey, type AccountingReport } from '@/lib/accounts/accounting';
@@ -54,7 +54,12 @@ export async function trafficStats(
   now: Date = new Date(),
 ): Promise<TrafficStats> {
   const { report, cells, projectNames } = await accountingView(user, now);
-  const [totalRows, recentRows] = await Promise.all([
+  // Окно выдачи — 05:00 → 05:00 МСК. «Выдано сегодня» считается по ЖУРНАЛУ
+  // (`accounts_usage`, source='api'), а не по леджеру клеток: с 15.12.2026
+  // забора суточной клетки в выдаче нет (решение владельца 14:54), клеток в
+  // леджере не появляется, и «выдано» — это факт выдачи аккаунта.
+  const windowKey = operationalDayKey(now);
+  const [totalRows, recentRows, issuedRows] = await Promise.all([
     db
       .select({ n: sql<number>`count(*)::int` })
       .from(accountsAccount)
@@ -76,6 +81,19 @@ export async function trafficStats(
       )
       .orderBy(desc(accountsDailyBonus.handedAt))
       .limit(RECENT_LIMIT),
+    db
+      .select({
+        n: sql<number>`count(*)::int`,
+        points: sql<number>`coalesce(sum(${accountsUsage.tokens}), 0)::int`,
+      })
+      .from(accountsUsage)
+      .where(
+        and(
+          ownership(user, accountsUsage.userId),
+          eq(accountsUsage.usedOn, windowKey),
+          eq(accountsUsage.source, 'api'),
+        ),
+      ),
   ]);
 
   const titles = await accountTitles(
@@ -104,6 +122,9 @@ export async function trafficStats(
   return {
     label: reportLabel(report),
     total: totalRows[0]?.n ?? 0,
+    // Выдано потребителям в текущем окне (05:00 → 05:00 МСК) — по журналу.
+    issuedToday: issuedRows[0]?.n ?? 0,
+    issuedTodayPoints: issuedRows[0]?.points ?? 0,
     spent: today?.spentAccounts ?? 0,
     spentPoints: today?.spentPoints ?? 0,
     handed: today?.handed ?? 0,

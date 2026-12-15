@@ -152,10 +152,10 @@ async function makeTokenPair(accountId: number, access = 'ACCESS-1', refresh = '
 }
 
 /**
- * Ответ вендора на забор бонуса (заказ владельца 20.11: забор в момент выдачи).
+ * Ответ вендора на забор бонуса.
  *
- * `claim_result` 1 — клетку забрали мы (очки наши и свежие), 2 — клетку забрали
- * до нас (очки у потребителя и потрачены).
+ * С 15.12.2026 забора клетки в выдаче нет, поэтому ответ вендора в выдаче больше не
+ * участвует — фикстура осталась для проверок «вендер лежит, а выдача идёт».
  */
 function claimAnswer(
   over: { claim_result?: number; day_no?: number; points?: number; claim_id?: string } = {},
@@ -174,6 +174,7 @@ function claimAnswer(
     },
   };
 }
+
 
 // Свежая схема на каждый кейс: пул общий, и один кейс не должен видеть аккаунты
 // другого (иначе «тысячник отдаётся, когда четырёхсотых нет» ловит чужой аккаунт).
@@ -199,19 +200,10 @@ beforeEach(async () => {
       points: 400,
     },
   });
-  // Забор в момент выдачи: по умолчанию клетка 2 — 400 очков, забрали мы.
+  // Забор вендора в выдаче больше не участвует (15.12.2026), но мок остаётся:
+  // проверка «вендор лежит, а выдача идёт» должна видеть, что к вендору не ходили.
   claim.claimDailyBonus.mockReset();
-  claim.claimDailyBonus.mockResolvedValue({
-    ok: true,
-    data: {
-      claim_result: 1,
-      claim_id: 'claim-1',
-      day_no: 2,
-      points: 400,
-      expire_at_ms: NOW.getTime() + 30 * 24 * 3_600_000,
-      panel: { days: [{ day_no: 2, status: 3, points: 400, is_today: true }] },
-    },
-  });
+  claim.claimDailyBonus.mockResolvedValue(claimAnswer());
   // Панель остатка: по умолчанию очки есть (остаток 400).
   balance.readBalance.mockReset();
   balance.readBalance.mockResolvedValue({
@@ -247,19 +239,17 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     await makeCheckIn(four, '2026-11-12', 2);
     await makeTokenPair(thousand, 'ACCESS-T');
     await makeTokenPair(four, 'ACCESS-F');
-    // Забор вендора в момент выдачи: у тысячника клетка 4 — 1000 очков.
-    claim.claimDailyBonus.mockImplementation(async (access: string) =>
-      access === 'ACCESS-T' ? claimAnswer({ day_no: 4, points: 1000 }) : claimAnswer(),
-    );
 
     const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     // Никто не делит пул по классам: первый в очереди — и есть.
     expect(result.offer.account?.id).toBe(thousand);
-    expect(result.offer.tier).toBe('points_1000');
-    expect(result.offer.account?.points_next).toBe(1000);
     expect(result.offer.account?.email).toBe('thousand@example.test');
+    // Клетку и очки мы больше НЕ забираем (15.12.2026) — значит, и не обещаем.
+    expect(result.offer.account?.points_next).toBeNull();
+    expect(result.offer.account?.activation_index).toBeNull();
+    expect(result.offer.tier).toBe('unverified');
     // Пароля в ответе нет: Сарафан работает по почте, секрет наружу не выносим.
     expect('password' in (result.offer.account ?? {})).toBe(false);
   });
@@ -271,8 +261,6 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     await makeCheckIn(thousand, '2026-11-11', 2);
     await makeCheckIn(thousand, '2026-11-12', 3);
     await makeTokenPair(thousand);
-    // Забор вендора: сегодня клетка 4 — 1000 очков.
-    claim.claimDailyBonus.mockResolvedValue(claimAnswer({ day_no: 4, points: 1000 }));
 
     const result = await issueAccount(OTHER_ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(result.ok).toBe(true);
@@ -280,66 +268,63 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     // Раньше тысячная карусель была только для программирования. Теперь — одна
     // очередь на всех.
     expect(result.offer.account?.id).toBe(thousand);
-    expect(result.offer.tier).toBe('points_1000');
   });
 
   /**
-   * Очки и класс в ответе — ИЗ ЗАБОРА, а не из модели по датам.
+   * Очки и класс в ответе — НЕ обещаны: клетку мы больше не забираем
+   * (решение владельца 15.12.2026, 14:54).
    *
-   * Модель клетки с вендором разошлась: живая сверка 16.11 — класс очков
-   * (400 или 1000) расходится у 48 аккаунтов из 109. Значит обещание «1000
-   * очков» от модели может оказаться пустым. Теперь ответ даёт забор, который мы
-   * делаем в момент выдачи: клетка и номинал — из ответа вендора.
+   * Модель клетки с вендором разошлась (живая сверка 16.11 — 48 аккаунтов из
+   * 109), а забор в момент выдачи вставал из-за лимита вендора по сети. Значит
+   * честный ответ — «не знаю»: сколько очков на аккаунте, потребитель узнаёт у
+   * себя, в своей сети, и присылает нам наблюдением.
    */
-  it('очки и класс в ответе — из забора, даже когда модель обещает тысячи', async () => {
-    // Модель по датам: три отметки подряд → сегодня клетка 4 → 1000 очков.
+  it('очки и класс в ответе не обещаны: клетку мы не забираем', async () => {
     const accountId = await makeAccount('Модель врёт', 'lie@example.test', null, null);
     await makeCheckIn(accountId, '2026-11-10', 1);
     await makeCheckIn(accountId, '2026-11-11', 2);
     await makeCheckIn(accountId, '2026-11-12', 3);
     await makeTokenPair(accountId);
-    // Забор вендора: клетка 2 — 400 очков (модель обещала тысячи).
-    claim.claimDailyBonus.mockResolvedValue(claimAnswer({ day_no: 2, points: 400 }));
 
     const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    // Забор ответил: сегодня клетка 2, 400 очков.
     expect(result.offer.account?.id).toBe(accountId);
-    expect(result.offer.account?.points_next).toBe(400);
-    expect(result.offer.tier).toBe('points_400');
-    expect(result.offer.account?.activation_index).toBe(2);
+    expect(result.offer.account?.points_next).toBeNull();
+    expect(result.offer.tier).toBe('unverified');
+    expect(result.offer.account?.unverified).toBe(true);
+    expect(result.offer.account?.hint_source).toBe('model');
   });
 
   /**
-   * Клетку забрал НЕ мы — очки у потребителя и потрачены: такой аккаунт в конец
-   * очереди, а потребителю отдаём следующего (заказ владельца 20.11).
+   * ⚠️ ГЛАВНОЕ ПРАВИЛО НОВОЙ ВЫДАЧИ (15.12.2026, 14:54): путь выдачи НЕ ходит к
+   * вендору за клеткой.
+   *
+   * Раньше выдача упиралась в `signin/claim`: вендор режет такие заборы лимитом
+   * по сети (`HTTP 429`, код 1400011431) и отдаёт 5xx (код 1406010471) — и
+   * потребитель получал `vendor_unavailable`, хотя пул был полон. Теперь забора
+   * нет: работоспособность проверяет потребитель, у себя в своей сети.
    */
-  it('клетку забрали не мы — аккаунт уходит в конец очереди, отдаём следующего', async () => {
-    const dead = await makeAccount('Чужая клетка', 'dead@example.test', null, null);
-    const live = await makeAccount('Живая клетка', 'live@example.test', null, null);
-    await makeTokenPair(dead, 'ACCESS-DEAD');
-    await makeTokenPair(live, 'ACCESS-LIVE');
-    // У первого клетку забрал потребитель (claim_result = 2), у второго забрали мы.
-    claim.claimDailyBonus.mockImplementation(async (access: string) =>
-      access === 'ACCESS-DEAD'
-        ? claimAnswer({ claim_result: 2, day_no: 2, points: 400, claim_id: 'claim-theirs' })
-        : claimAnswer({ day_no: 5, points: 1000, claim_id: 'claim-ours' }),
-    );
+  it('путь выдачи не ходит к вендору за клеткой', async () => {
+    const accountId = await makeAccount('Аккаунт', 'novendor@example.test', null, null);
+    await makeTokenPair(accountId);
+    // Вендор лежит — выдача от этого не зависит.
+    claim.claimDailyBonus.mockRejectedValue(new Error('вендор недоступен'));
+    balance.readBalance.mockRejectedValue(new Error('панель недоступна'));
 
     const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.offer.account?.id).toBe(live);
-    expect(result.offer.account?.points_next).toBe(1000);
+    expect(result.offer.account?.id).toBe(accountId);
+    expect(claim.claimDailyBonus).not.toHaveBeenCalled();
+    expect(balance.readBalance).not.toHaveBeenCalled();
   });
 
   /**
    * Мозг (комната brain) берёт из ТОЙ ЖЕ карусели, что и все остальные.
    *
    * Мандат владельца 14.11 («панели программирования предлагать в приоритете 1000
-   * токоны») отменён заказом 20.11: одна карусель без разделения. Класс аккаунта
-   * в ответе — факт забора, а не признак, по которому мы что-то отбираем.
+   * токоны») отменён заказом 20.11: одна карусель без разделения.
    */
   it('Мозг берёт из общей карусели: приоритета по классу нет', async () => {
     await makeRoom('brain', 'brain', BRAIN_TOKEN);
@@ -347,18 +332,92 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     const four = await makeAccount('Четырёхсот', 'four@example.test', null, null);
     await makeTokenPair(thousand, 'ACCESS-T');
     await makeTokenPair(four, 'ACCESS-F');
-    // Забор вендора: у тысячника сегодня клетка 4 (1000 очков), у второго клетка 2 (400).
-    claim.claimDailyBonus.mockImplementation(async (access: string) =>
-      access === 'ACCESS-T' ? claimAnswer({ day_no: 4, points: 1000 }) : claimAnswer(),
-    );
 
     const result = await issueAccount(BRAIN_TOKEN, '127.0.0.1', {}, NOW);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.offer.account?.id).toBe(thousand);
-    expect(result.offer.tier).toBe('points_1000');
-    expect(result.offer.account?.points_next).toBe(1000);
-    expect(result.offer.account?.activation_index).toBe(4);
+  });
+
+  /**
+   * ПРАВИЛО ОКНА ВЫДАЧИ (решение владельца 15.12.2026, 14:54).
+   *
+   * Каждый запрос = одна выдача: КАРМАН отдаёт следующий аккаунт, который в
+   * текущем окне (05:00 → 05:00 МСК) ещё не отдавался, и СРАЗУ помечает его
+   * использованным. На следующем окне аккаунт снова доступен.
+   */
+  describe('окно выдачи: 05:00 → 05:00 МСК', () => {
+    /** Метка окна аккаунта в базе. */
+    async function windowOf(accountId: number): Promise<string | null> {
+      const [row] = await refs.current!
+        .select({ usedOn: accountsAccount.usedOn })
+        .from(accountsAccount)
+        .where(eq(accountsAccount.id, accountId))
+        .limit(1);
+      return row?.usedOn ?? null;
+    }
+
+    it('первый вызов отдаёт аккаунт и сразу помечает его использованным в окне', async () => {
+      const accountId = await makeAccount('Первый', 'first@example.test', null, null);
+      await makeTokenPair(accountId);
+
+      const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.offer.account?.id).toBe(accountId);
+      // Метка окна — «использован в окне 2026-11-13» (NOW = 15:00 МСК).
+      expect(await windowOf(accountId)).toBe(TODAY);
+    });
+
+    it('второй вызов в том же окне отдаёт ДРУГОЙ аккаунт', async () => {
+      const first = await makeAccount('Первый', 'first2@example.test', null, null);
+      const second = await makeAccount('Второй', 'second2@example.test', null, null);
+      await makeTokenPair(first, 'ACCESS-1');
+      await makeTokenPair(second, 'ACCESS-2');
+
+      const one = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
+      const two = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
+      expect(one.ok && two.ok).toBe(true);
+      if (!one.ok || !two.ok) return;
+      expect(one.offer.account?.id).toBe(first);
+      expect(two.offer.account?.id).toBe(second);
+      // Первый помечен, второй — тоже (своё окно, своя метка).
+      expect(await windowOf(first)).toBe(TODAY);
+      expect(await windowOf(second)).toBe(TODAY);
+    });
+
+    it('тот же аккаунт в одном окне повторно не выдаётся', async () => {
+      const only = await makeAccount('Единственный', 'only@example.test', null, null);
+      await makeTokenPair(only);
+
+      const one = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
+      const two = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
+      expect(one.ok && two.ok).toBe(true);
+      if (!one.ok || !two.ok) return;
+      expect(one.offer.account?.id).toBe(only);
+      // Второй раз — честная пустота с понятной причиной, а не тот же аккаунт.
+      expect(two.offer.account).toBeNull();
+      expect(two.offer.reason).toBe('accounts_exhausted');
+      expect(two.offer.why).toContain('на сегодня аккаунты кончились');
+    });
+
+    it('на следующем окне суток аккаунт снова доступен', async () => {
+      const only = await makeAccount('Единственный', 'again@example.test', null, null);
+      await makeTokenPair(only);
+
+      const first = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
+      expect(first.ok).toBe(true);
+      if (!first.ok) return;
+      expect(first.offer.account?.id).toBe(only);
+
+      // 05:00 МСК следующего дня — началось новое окно (02:00 UTC).
+      const nextWindow = new Date('2026-11-14T02:00:00Z');
+      const second = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, nextWindow);
+      expect(second.ok).toBe(true);
+      if (!second.ok) return;
+      expect(second.offer.account?.id).toBe(only);
+      expect(await windowOf(only)).toBe('2026-11-14');
+    });
   });
 
   it('read-only токен не получает аккаунт', async () => {
@@ -519,7 +578,15 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     // владельца: чек-ин в сутки один — очки сегодня уже сожжены, такой аккаунт
     // проекту бесполезен (просьба Сарафана, id 146), значит и не выдаётся. Запись
     // владельца при этом не переписывается: его 400 очков остаются его.
-    const accountId = await makeAccount('Отмеченный владельцем', 'own@example.test', null, null);
+    //
+    // Метка окна (`accounts_account.used_on`) — та же, что ставит выдача: аккаунт
+    // отдан в этом окне ⇒ в этом окне его больше не отдают (15.12.2026).
+    const accountId = await makeAccount(
+      'Отмеченный владельцем',
+      'own@example.test',
+      TODAY,
+      NOW,
+    );
     await makeTokenPair(accountId);
     const [ownerProject] = await refs.current!
       .insert(accountsProject)
@@ -554,10 +621,10 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     expect(row!.source).toBe('owner');
   });
 
-  it('класс очков — факт забора, а не предпочтение потребителя', async () => {
+  it('один пул, одна очередь: вторая комната берёт следующий аккаунт', async () => {
     // Заказ владельца 20.11: класс больше не выбирается по потребителю (ни
-    // «Сарафану 400 первыми», ни «программированию 1000»). Один пул, одна очередь,
-    // а класс в ответе — то, что вендор сказал на забор.
+    // «Сарафану 400 первыми», ни «программированию 1000»). Один пул, одна очередь.
+    // А класса в ответе нет: клетку мы больше не забираем (15.12.2026).
     const thousand = await makeAccount('Тысячник', 'thousand@example.test', null, null);
     await makeCheckIn(thousand, '2026-11-10', 1);
     await makeCheckIn(thousand, '2026-11-11', 2);
@@ -566,17 +633,13 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     const four = await makeAccount('Четырёхсотый', 'four@example.test', null, null);
     await makeCheckIn(four, '2026-11-12', 1);
     await makeTokenPair(four, 'ACCESS-F');
-    // Забор вендора: у тысячника 1000, у четырёхсотого 400.
-    claim.claimDailyBonus.mockImplementation(async (access: string) =>
-      access === 'ACCESS-T' ? claimAnswer({ day_no: 4, points: 1000 }) : claimAnswer(),
-    );
 
     // Комната Сарафана (setka) — первый по кругу.
     const sarafan = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(sarafan.ok).toBe(true);
     if (!sarafan.ok) return;
     expect(sarafan.offer.account?.id).toBe(thousand);
-    expect(sarafan.offer.tier).toBe('points_1000');
+    expect(sarafan.offer.tier).toBe('unverified');
 
     // Панель программирования (brain) — тот же пул, следующий по кругу.
     await makeRoom('brain', 'brain', OTHER_ROOM_TOKEN);
@@ -584,8 +647,6 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     expect(forPanel.ok).toBe(true);
     if (!forPanel.ok) return;
     expect(forPanel.offer.account?.id).toBe(four);
-    expect(forPanel.offer.tier).toBe('points_400');
-    expect(forPanel.offer.account?.points_next).toBe(400);
   });
 
   it('пара наружу не отдаётся НИКОГДА: цепочка токенов наша', async () => {
@@ -647,18 +708,17 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
   });
 
   /**
-   * СБОЙ ВЕНДОРА — не свойство аккаунта (живой случай 11.12.2026, 04:53–06:35 МСК).
+   * Честная причина отказа — «на сегодня аккаунты кончились» (15.12.2026).
    *
-   * Вендор отдавал HTTP 500 на `signin/claim` примерно в 92% запросов (код 1406011050).
-   * Раньше каждый такой отказ исключал кандидата и шёл к следующему: 25 попыток подряд,
-   * все с тем же результатом, и потребитель получал «no_handable_accounts» — то есть
-   * «аккаунтов нет», хотя пул полон и цел.
-   *
-   * Теперь: кандидат остаётся в пуле, забор повторяется, а причина отдельная.
+   * Раньше отказ выглядел как `vendor_unavailable` (вендор не ответил на забор
+   * клетки) или `no_handable_accounts` («аккаунтов нет»), хотя пул был полон.
+   * Теперь вендор в пути выдачи не участвует, и причина одна: в текущем окне
+   * (05:00 → 05:00 МСК) все аккаунты уже отдавали.
    */
-  it('вендор 500 на заборе: причина «вендор недоступен», аккаунт остаётся в пуле', async () => {
+  it('причина отказа — «на сегодня аккаунты кончились», а не «вендор недоступен»', async () => {
     const accountId = await makeAccount('Целый аккаунт', 'alive@example.test', null, null);
     await makeTokenPair(accountId, 'ACCESS-ALIVE');
+    // Вендор лежит — на выдачу он не влияет (забора клетки в выдаче нет).
     claim.claimDailyBonus.mockResolvedValue({
       ok: false,
       error: 'vendor_unavailable',
@@ -667,124 +727,37 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
       vendorCode: 1406011050,
     });
 
-    const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.offer.account).toBeNull();
-    // Причина — отдельная: «аккаунтов нет» и «сломался вендор» — разные вещи.
-    expect(result.offer.reason).toBe('vendor_unavailable');
-    // Повторов ровно три на кандидата (а не 25 кандидатов подряд).
-    expect(claim.claimDailyBonus).toHaveBeenCalledTimes(3);
-    // Аккаунт НЕ вычеркнут из пула: он остался в базе и в следующей выдаче он же.
-    const rows = await refs.current!
-      .select({ id: accountsAccount.id })
-      .from(accountsAccount)
-      .where(eq(accountsAccount.id, accountId));
-    expect(rows.length).toBe(1);
+    const first = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.offer.account?.id).toBe(accountId);
+    expect(claim.claimDailyBonus).not.toHaveBeenCalled();
 
-    // Вендор ожил — отдаём ТОТ ЖЕ аккаунт: пул не выжжен.
-    claim.claimDailyBonus.mockResolvedValue({
-      ok: true,
-      data: {
-        claim_result: 1,
-        claim_id: 'claim-1',
-        day_no: 2,
-        points: 400,
-        expire_at_ms: NOW.getTime() + 30 * 24 * 3_600_000,
-        panel: { days: [{ day_no: 2, status: 3, points: 400, is_today: true }] },
-      },
-    });
-    const again = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
-    expect(again.ok).toBe(true);
-    if (!again.ok) return;
-    expect(again.offer.account?.id).toBe(accountId);
-  });
-
-  it('аудит вендорского сбоя: статус, код вендора и счётчики причин', async () => {
-    const accountId = await makeAccount('Целый аккаунт', 'alive@example.test', null, null);
-    await makeTokenPair(accountId, 'ACCESS-ALIVE');
-    claim.claimDailyBonus.mockResolvedValue({
-      ok: false,
-      error: 'vendor_unavailable',
-      message: 'internal error',
-      status: 500,
-      vendorCode: 1406011050,
-    });
-
-    await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
-
+    // Второй вызов в том же окне — аккаунтов больше нет: честная причина.
+    const second = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.offer.account).toBeNull();
+    expect(second.offer.reason).toBe('accounts_exhausted');
+    expect(second.offer.why).toContain('на сегодня аккаунты кончились');
+    // Причины «вендор недоступен» в ответе больше нет — и в аудите тоже.
     const audit = await refs.current!
       .select({ action: secretsAudit.action, detail: secretsAudit.detail })
       .from(secretsAudit);
-    const row = audit.find((item) => item.action === 'minimax_vendor_unavailable');
-    expect(row).toBeDefined();
-    expect(row!.detail).toContain('HTTP 500');
-    expect(row!.detail).toContain('1406011050');
-    expect(row!.detail).toContain('вендор не ответил на забор');
+    expect(audit.some((row) => row.action === 'minimax_vendor_unavailable')).toBe(false);
+    const noAccounts = audit.find((row) => row.action === 'minimax_no_accounts');
+    expect(noAccounts).toBeDefined();
+    expect(noAccounts!.detail).toContain('accounts_exhausted');
   });
 
-  it('вендор 500, но с третьей попытки ответил: выдача проходит', async () => {
-    const accountId = await makeAccount('Целый аккаунт', 'alive@example.test', null, null);
-    await makeTokenPair(accountId, 'ACCESS-ALIVE');
-    let calls = 0;
-    claim.claimDailyBonus.mockImplementation(async () => {
-      calls += 1;
-      if (calls < 3) {
-        return {
-          ok: false as const,
-          error: 'vendor_unavailable' as const,
-          message: 'HTTP 500',
-          status: 500,
-          vendorCode: 1406011050,
-        };
-      }
-      return {
-        ok: true as const,
-        data: {
-          claim_result: 1 as const,
-          claim_id: 'claim-1',
-          day_no: 2,
-          points: 400,
-          expire_at_ms: NOW.getTime() + 30 * 24 * 3_600_000,
-          panel: { days: [{ day_no: 2, status: 3, points: 400, is_today: true }] },
-        },
-      };
-    });
+  /**
+   * Клетку забрал потребитель (claim_result = 2) — та проверка ушла в прошлое:
+   * забора клетки в выдаче больше нет (15.12.2026).
+   */
 
-    const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.offer.account?.id).toBe(accountId);
-    expect(calls).toBe(3);
-  });
-
-  it('вендор 402: в аудите видна причина, а не «аккаунтов нет»', async () => {
-    const accountId = await makeAccount('Целый аккаунт', 'alive@example.test', null, null);
-    await makeTokenPair(accountId, 'ACCESS-ALIVE');
-    claim.claimDailyBonus.mockResolvedValue({
-      ok: false,
-      error: 'http_error',
-      message: 'insufficient balance',
-      status: 402,
-      vendorCode: 1008,
-    });
-
-    const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    // 402 — не 5xx: это ответ вендора «по существу», кандидат не прощаем.
-    expect(result.offer.reason).toBe('no_handable_accounts');
-
-    const audit = await refs.current!
-      .select({ action: secretsAudit.action, detail: secretsAudit.detail })
-      .from(secretsAudit);
-    const row = audit.find((item) => item.action === 'minimax_no_accounts');
-    expect(row).toBeDefined();
-    expect(row!.detail).toContain('HTTP 402');
-    expect(row!.detail).toContain('1008');
-  });
-
-  it('клетку забрал потребитель: аккаунт ОТЛОЖЕН, а не мёртв', async () => {
+  it('клетку забрал потребитель: на выдачу это не влияет', async () => {
+    // Проверки клетки в выдаче больше нет (15.12.2026): клетку вендора мы не
+    // забираем, и чужая клетка аккаунт из пула не выбивает.
     const accountId = await makeAccount('Чужая клетка', 'theirs@example.test', null, null);
     await makeTokenPair(accountId, 'ACCESS-THEIRS');
     claim.claimDailyBonus.mockResolvedValue({
@@ -802,164 +775,19 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.offer.account).toBeNull();
-    expect(result.offer.reason).toBe('no_handable_accounts');
-
-    // Аккаунт НЕ мёртвый: он в пуле, а в леджере — «клетку забрали до нас» (2),
-    // то есть отложен до следующего гранта.
-    const accounts = await refs.current!
-      .select({ id: accountsAccount.id })
-      .from(accountsAccount)
-      .where(eq(accountsAccount.id, accountId));
-    expect(accounts.length).toBe(1);
-    const ledger = await refs.current!
-      .select({ claimResult: accountsDailyBonus.claimResult })
-      .from(accountsDailyBonus)
-      .where(eq(accountsDailyBonus.accountId, accountId));
-    expect(ledger.length).toBe(1);
-    expect(ledger[0]!.claimResult).toBe(2);
-  });
-
-  it('остаток с панели 0: аккаунт без очков не выдаётся', async () => {
-    const empty = await makeAccount('Без очков', 'empty@example.test', null, null);
-    const live = await makeAccount('С очками', 'live@example.test', null, null);
-    await makeTokenPair(empty, 'ACCESS-EMPTY');
-    await makeTokenPair(live, 'ACCESS-LIVE');
-    balance.readBalance.mockImplementation(async (access: string) =>
-      access === 'ACCESS-EMPTY'
-        ? {
-            ok: true as const,
-            balance: {
-              state: 'empty' as const,
-              remaining: 0,
-              grants: 2,
-              expires_at_ms: null,
-              total_granted: 2000,
-              total_consumed: 2000,
-            },
-          }
-        : {
-            ok: true as const,
-            balance: {
-              state: 'has' as const,
-              remaining: 400,
-              grants: 1,
-              expires_at_ms: NOW.getTime() + 30 * 24 * 3_600_000,
-              total_granted: 400,
-              total_consumed: 0,
-            },
-          },
-    );
-
-    const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.offer.account?.id).toBe(live);
-    // Остаток записан в леджер — по нему «смена аккаунта» и решает, жив ли аккаунт.
-    const ledger = await refs.current!
-      .select({ remaining: accountsDailyBonus.remaining })
-      .from(accountsDailyBonus)
-      .where(eq(accountsDailyBonus.accountId, empty));
-    expect(ledger[0]!.remaining).toBe(0);
+    expect(result.offer.account?.id).toBe(accountId);
+    expect(claim.claimDailyBonus).not.toHaveBeenCalled();
   });
 
   /**
-   * Живой случай 11.12.2026: пул исчерпан, а аккаунты НЕ потрачены.
-   *
-   * Вендор лежал (HTTP 500 на `signin/claim`), потребитель брал аккаунт и сразу
-   * бросал — сессия рвалась. КАРМАН помечал аккаунт занятым при выдаче и не снимал
-   * метку: за ночь 180 аккаунтов из 181 ушли в «занятые» на сутки, и взять было
-   * нечего (`no_handable_accounts`).
-   *
-   * Теперь выдача сама освобождает аккаунт, чьи очки целы (судь — панель
-   * `credit/details`), и отдаёт его.
+   * Остаток с панели и освобождение сорванных сессий — из выдачи ушли (15.12.2026):
+   * предварительной проверки больше нет, и фоном мы вендор больше не обходим.
    */
-  it('пул исчерпан, но аккаунты не потрачены — освобождаем и отдаём живой', async () => {
-    const busy = await makeAccount(
-      'Сорванная сессия',
-      'busy@example.test',
-      '2026-11-13',
-      new Date(NOW.getTime() - 30 * 60_000),
-    );
-    await makeTokenPair(busy, 'ACCESS-BUSY');
-    // Строка леджера: клетку забрали мы, очки отдали комнате — но потребитель их
-    // не тронул (остаток цел).
-    const [project] = await refs.current!
-      .insert(accountsProject)
-      .values({ userId: OWNER_ID, name: 'SARAFAN' })
-      .returning({ id: accountsProject.id });
-    await refs.current!.insert(accountsDailyBonus).values({
-      userId: OWNER_ID,
-      accountId: busy,
-      usedOn: '2026-11-13',
-      dayNo: 2,
-      points: 400,
-      remaining: 400,
-      status: 3,
-      claimResult: 1,
-      claimId: 'claim-1',
-      expireAt: new Date(NOW.getTime() + 30 * 86_400_000).toISOString(),
-      claimedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
-      checkedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
-      handedAt: new Date(NOW.getTime() - 30 * 60_000).toISOString(),
-      handedToProjectId: project!.id,
-      handedPoints: 400,
-    });
-    // Панель: очки целы (400 ≥ номинала клетки 400) ⇒ сессия сорвалась.
-    balance.readBalance.mockResolvedValue({
-      ok: true,
-      balance: {
-        state: 'has',
-        remaining: 400,
-        grants: 3,
-        expires_at_ms: NOW.getTime() + 30 * 86_400_000,
-        total_granted: 1200,
-        total_consumed: 800,
-      },
-    });
-
-    const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    // Аккаунт выдан — и это тот самый, у которого очки целы.
-    expect(
-      result.offer.account?.id,
-      `причина отказа: ${result.offer.reason} / ${result.offer.why}`,
-    ).toBe(busy);
-    // Освобождение записано в аудит.
-    const audit = await refs.current!
-      .select({ action: secretsAudit.action })
-      .from(secretsAudit);
-    expect(audit.some((row) => row.action === 'minimax_account_released')).toBe(true);
-  });
 
   /**
-   * Сетевая ошибка — ОТДЕЛЬНЫЙ класс отказа (решение владельца 11.12.2026:
-   * запросы только напрямую, без системного прокси и VPN ⇒ сетевой сбой наш,
-   * а не вендорский).
-   *
-   * Кандидат из оборота она выбивать не должна: ни «потрачен», ни «занят».
+   * Освобождение сорванных сессий из выдачи ушло (15.12.2026): выданный в окне
+   * аккаунт доступен на следующем окне, а фоном мы вендор больше не обходим.
    */
-  it('сетевая ошибка — отдельная причина, кандидат остаётся в пуле', async () => {
-    const accountId = await makeAccount('Целый аккаунт', 'alive@example.test', null, null);
-    await makeTokenPair(accountId, 'ACCESS-ALIVE');
-    claim.claimDailyBonus.mockResolvedValue({
-      ok: false,
-      error: 'network_error',
-      message: 'сеть не дошла до вендора',
-    });
-
-    const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.offer.reason).toBe('network_unavailable');
-    // Кандидат не вычеркнут: пул не тронут.
-    const rows = await refs.current!
-      .select({ id: accountsAccount.id })
-      .from(accountsAccount)
-      .where(eq(accountsAccount.id, accountId));
-    expect(rows.length).toBe(1);
-  });
 
   /**
    * Контракт для лайт-клиента: «освободи аккаунт» по требованию потребителя.

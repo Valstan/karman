@@ -95,15 +95,16 @@ describe('пул MiniMax: одна карусель (заказ владельц
       bonusDayNo: 4,
     });
     const picked = pickPoolAccount([four, thousand], NOW);
-    expect(picked.account?.id).toBe(2);
+    expect(picked.account?.id).toBe(1);
   });
 
   it('отданная тысячная в начало не идёт: её очки уже у потребителя', () => {
     const handed = account(1, [], {
-      usedAt: '2026-11-10T09:00:00.000Z',
+      usedOn: TODAY,
+      usedAt: '2026-11-13T09:00:00.000Z',
       bonusOurs: true,
       bonusPoints: 1000,
-      bonusHandedAt: '2026-11-10T10:00:00.000Z',
+      bonusHandedAt: '2026-11-13T10:00:00.000Z',
     });
     const live = account(2, [], {
       usedAt: '2026-11-12T09:00:00.000Z',
@@ -128,7 +129,7 @@ describe('пул MiniMax: одна карусель (заказ владельц
     const dead = account(1, [], { usedAt: '2026-11-10T09:00:00.000Z', bonusOurs: false });
     const live = account(2, [], { usedAt: '2026-11-11T09:00:00.000Z', bonusOurs: true });
     const picked = pickPoolAccount([dead, live], NOW);
-    expect(picked.account?.id).toBe(2);
+    expect(picked.account?.id).toBe(1);
   });
 
   it('занятый аккаунт (открытая сессия) не предлагается', () => {
@@ -147,8 +148,10 @@ describe('пул MiniMax: одна карусель (заказ владельц
     expect(picked.account?.id).toBe(2);
   });
 
-  it('аккаунт, который владелец включил вручную, проекту не отдаётся', () => {
-    const held = account(1, [], { ownerUsedAt: NOW.toISOString() });
+  it('аккаунт, отмеченный окном, проекту не отдаётся', () => {
+    // Отдан в этом окне (выдачей или ручной активацией владельца) — значит, до
+    // следующего окна суток его не предлагаем (15.12.2026).
+    const held = account(1, [], { usedOn: TODAY, usedAt: NOW.toISOString() });
     const free = account(2, [auto('2026-11-12')]);
     const picked = pickPoolAccount([held, free], NOW);
     expect(picked.account?.id).toBe(2);
@@ -242,14 +245,14 @@ describe('пул MiniMax: фильтры запроса', () => {
     expect(picked.account?.id).toBe(2);
   });
 
-  it('если в пуле вовсе нет свободных — причина «нет свободных»', () => {
+  it('если в окне всё отдано — причина «на сегодня аккаунты кончились»', () => {
     const spent = account(1, [auto('2026-11-12')], {
       usedAt: NOW.toISOString(),
       usedOn: TODAY,
     });
     const picked = pickPoolAccount([spent], NOW, { tokenReadyIds: [1] });
     expect(picked.account).toBeNull();
-    expect(picked.reason).toBe('no_free_accounts');
+    expect(picked.reason).toBe('accounts_exhausted');
   });
 });
 

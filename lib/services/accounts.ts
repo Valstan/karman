@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, desc, eq, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db } from '@/lib/db/client';
 import {
@@ -16,8 +16,6 @@ import { type DailyUsage } from '@/lib/accounts/stats';
 import {
   availableAt,
   bonusOursByClaimResult,
-  dailyResetAfter,
-  freeBefore,
   isSpent,
   moscowToday,
   sortAccounts,
@@ -746,7 +744,11 @@ export async function activateAccount(
 
   const usedAt = now.toISOString();
   const tokens = input.tokens;
-  const today = moscowToday(now);
+  // «Сегодня» — это ОКНО суток 05:00 → 05:00 МСК (`operationalDayKey`), а не
+  // календарная московская дата: с 15.12.2026 аккаунт считается использованным
+  // на окно, и в окне 00:00–05:00 МСК календарная дата уже новая, а окно — ещё
+  // вчерашнее. Один день на весь проект — `lib/accounts/accounting.ts`.
+  const today = operationalDayKey(now);
 
   const activated = await db.transaction(async (tx) => {
     const [account] = await tx
@@ -761,22 +763,24 @@ export async function activateAccount(
       .limit(1);
     if (!account) return false;
 
-    // Окно ещё открыто → продолжение той же сессии: окно не сдвигается, строка
-    // Сессия ещё открыта → продолжение той же сессии: окно не сдвигается,
-    // строка журнала та же. Сессия истекла (или активации не было) → новая.
+    // Сессия = ОКНО суток. Сессия открыта, пока мы в том же окне, в котором
+    // аккаунт отдали: повторная запись в этом окне — продолжение той же работы
+    // (строка журнала та же, окно не сдвигается). Новое окно — новая сессия.
     //
     // ⚠️ Отменённая выдача (`released_at`) — это НЕ продолжение сессии, а новая
     // сессия: прошлую отменили (очки целы, сессия сорвалась), теперь аккаунт
-    // отдают заново. Без этой оговорки «продолжение» держало бы журнал и окно
-    // старой выдачи, и второй раз тот же аккаунт ушёл бы «продолжением».
+    // отдают заново.
     const sessionOpen =
       account.usedAt !== null &&
       account.releasedAt === null &&
-      dailyResetAfter(new Date(account.usedAt)).getTime() > now.getTime();
+      operationalDayKey(account.usedAt) === today;
     // Сожжён ли суточный бонус: пока сессия открыта — сброс не наступил, значит
     // повторная активация очков не даёт (чек-ин в сутки один).
     const burned = sessionOpen;
-    const sessionUsedOn = sessionOpen ? account.usedOn! : moscowToday(now);
+    // День сессии — окно суток. Он и в метке аккаунта (`used_on`), и в строке
+    // журнала: один день на оба места, иначе «использовано сегодня» и «запись
+    // журнала за сегодня» разъедутся.
+    const sessionUsedOn = today;
     const sessionUsedAt = sessionOpen ? account.usedAt! : usedAt;
     // Строка журнала — СОБЫТИЕ («кто, когда и за сколько очков взял этот аккаунт»).
     //
@@ -876,10 +880,13 @@ export async function activateAccount(
     const projectPatch =
       input.projectId === undefined || !sameSource ? undefined : projectId;
 
-    // Захват аккаунта. При `onlyIfFree` обновление идёт ТОЛЬКО если аккаунт
-    // ещё свободен (бонус не сожжён): гонка двух проектов за один аккаунт решена
-    // на уровне БД — второй получит 0 обновлённых строк и возьмёт другой.
-    const cutoff = freeBefore(now).toISOString();
+    // Захват аккаунта. При `onlyIfFree` обновление идёт ТОЛЬКО если аккаунт в
+    // текущем окне суток ещё НЕ отдавали: гонка двух проектов за один аккаунт
+    // решена на уровне БД — второй получит 0 обновлённых строк и возьмёт другой.
+    //
+    // Гвард — по метке окна (`used_on`), а не по «моменту последней выдачи»:
+    // правило одно на весь проект (`lib/accounts/issue-window.ts`) — в одном окне
+    // один аккаунт не выдаётся дважды, а на следующем окне он снова доступен.
     const updated = await tx
       .update(accountsAccount)
       .set({
@@ -896,12 +903,8 @@ export async function activateAccount(
           ? and(
               myAccount(user, input.id),
               or(
-                isNull(accountsAccount.usedAt),
-                lt(accountsAccount.usedAt, cutoff),
-                // ⚠️ Отменённая выдача (`released_at`): аккаунт свободен, даже если
-                // `used_at` свежий. Без этой оговорки освобождённый аккаунт нельзя
-                // было бы отдать снова — гвард «только свободные» его отсекал.
-                isNotNull(accountsAccount.releasedAt),
+                isNull(accountsAccount.usedOn),
+                ne(accountsAccount.usedOn, sessionUsedOn),
               ),
             )
           : myAccount(user, input.id),

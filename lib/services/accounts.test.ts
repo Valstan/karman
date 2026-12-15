@@ -240,16 +240,25 @@ describe('мультиаккаунт: активация и тушение до 
     expect(sources).toEqual(['api', 'owner']);
   });
 
-  it('после ночного сброса — новая сессия: своя строка журнала на новые сутки', async () => {
+  it('после сброса окна (05:00 МСК) — новая сессия: своя строка журнала на новые сутки', async () => {
     const a = await createAccount(owner, { title: 'A', email: 'a@example.test', password: 'p' });
     // 05:50 по Москве 3 ноября.
     const morning = new Date('2026-11-03T02:50:00Z');
     await activateAccount(owner, { id: a, projectId: null, tokens: 400 }, morning);
-    // 04:10 по Москве 4 ноября — ночной сброс (00:00 МСК) уже прошёл.
-    const afterReset = new Date('2026-11-04T01:10:00Z');
+    // 04:10 по Москве 4 ноября: окно суток ещё прежнее (сброс в 05:00 МСК), значит
+    // сессия продолжается и строка журнала та же.
+    const beforeReset = new Date('2026-11-04T01:10:00Z');
+    await activateAccount(owner, { id: a, projectId: null, tokens: undefined }, beforeReset);
+
+    const sameWindow = await refs.current!.select().from(accountsUsage);
+    expect(sameWindow.length).toBe(1);
+    expect(sameWindow[0]!.usedOn).toBe('2026-11-03');
+
+    // 05:10 по Москве 4 ноября: началось новое окно суток.
+    const afterReset = new Date('2026-11-04T02:10:00Z');
     await activateAccount(owner, { id: a, projectId: null, tokens: undefined }, afterReset);
 
-    // Новые московские сутки — новая строка журнала.
+    // Новые операционные сутки — новая строка журнала.
     const rows = await refs.current!.select().from(accountsUsage);
     expect(rows.length).toBe(2);
     expect(rows.map((row) => row.usedOn)).toEqual(['2026-11-03', '2026-11-04']);
