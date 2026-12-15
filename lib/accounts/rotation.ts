@@ -104,6 +104,7 @@
 import { moscowLocalToUtcIso } from '@/lib/reminders/time';
 import { moscowToday } from '@/lib/moscow';
 import { panelClaimable, panelClaimed } from '@/lib/minimax/panel';
+import { CLAIM_RESULT_CLAIMED, CLAIM_RESULT_FAILED } from '@/lib/minimax/claim';
 import { shiftDate } from './stats';
 import { OPERATIONAL_DAY_HOUR, operationalDayKey } from './accounting';
 
@@ -245,6 +246,27 @@ function isInSession(
   if (account.releasedAt) return false;
   if (!account.usedAt) return false;
   return dailyResetAfter(new Date(account.usedAt)).getTime() > now.getTime();
+}
+
+/**
+ * Забрали ли сегодняшнюю клетку МЫ — по `claim_result` из ответа вендора.
+ *
+ * Три состояния, а не два:
+ *
+ * - `1` — забрали мы (очки свежие и наши);
+ * - `2` — клетку забрал ДО нас потребитель (очки у него, потрачены);
+ * - `0` — забора НЕ БЫЛО (вендор не ответил) ⇒ **не знаем**, и НЕ «потрачено».
+ *
+ * Правило владельца от 11.12.2026: сбой вендора ≠ сгоревшие очки. Раньше `0`
+ * трактовали как «не мы» (= «клетку забрал потребитель»), и сбой помечал
+ * аккаунт потраченным: на бою 15.12 так помечались три аккаунта, и страница
+ * показывала «181 в парке» и «178 с целыми очками» — расхождение, которого
+ * на самом деле нет.
+ */
+export function bonusOursByClaimResult(claimResult: number | null): boolean | null {
+  if (claimResult === null) return null;
+  if (claimResult === CLAIM_RESULT_FAILED) return null;
+  return claimResult === CLAIM_RESULT_CLAIMED;
 }
 
 /**

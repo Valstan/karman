@@ -5,6 +5,7 @@ import {
   pickPoolAccount,
   resolveActivation,
   tierOfPoints,
+  wholePointsCount,
   type ClaimFact,
   type PoolOffer,
   type PoolRow,
@@ -308,6 +309,26 @@ describe('пул MiniMax: сколько аккаунтов готовы к вы
     const usedAt = new Date(NOW.getTime() - 60 * 60 * 1000).toISOString();
     const busy = account(1, [auto('2026-11-12')], { usedAt, usedOn: TODAY });
     expect(availableCount([busy], NOW, [1])).toBe(0);
+  });
+
+  /**
+   * «Свободных с целыми очками» — подмножество свободных.
+   *
+   * Число стоит на странице рядом с «не заняты» и «готовы к выдаче», и раньше
+   * оно считалось по ВСЕМ аккаунтам: «178 с целыми очками» не вписывалось ни в
+   * одно из этих множеств, и владелец не мог соотнести числа.
+   */
+  it('свободных с целыми очками — не больше, чем свободных', () => {
+    const ours = account(1, [auto('2026-11-12')], { bonusOurs: true, bonusPoints: 400 });
+    const theirs = account(2, [auto('2026-11-12')], { bonusOurs: false });
+    const failed = account(3, [auto('2026-11-12')], { bonusOurs: null });
+    const exhausted = account(4, [auto('2026-11-12')], { weekExhausted: true });
+    const rows = [ours, theirs, failed, exhausted];
+    // Свободны по структуре: 1, 2 и 3 (у 4 неделя исчерпана).
+    expect(availableCount(rows, NOW)).toBe(3);
+    // С целыми очками: наш (1) и тот, у кого забора не было (3) — судить не по чему.
+    expect(wholePointsCount(rows, NOW)).toBe(2);
+    expect(wholePointsCount(rows, NOW)).toBeLessThanOrEqual(availableCount(rows, NOW));
   });
 });
 

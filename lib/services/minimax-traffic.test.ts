@@ -150,7 +150,8 @@ describe('блок «Текучка»', () => {
     expect(stats.handedPoints).toBe(1400);
     expect(stats.spent).toBe(1);
     expect(stats.spentPoints).toBe(1000);
-    expect(stats.inWork).toBe(1);
+    expect(stats.inWorkAccounts).toBe(1);
+    expect(stats.inWorkCells).toBe(1);
   });
 
   it('клетка, забранная потребителем мимо нас, — отдельная группа', async () => {
@@ -166,6 +167,29 @@ describe('блок «Текучка»', () => {
     const stats = await trafficStats(OWNER, NOW);
     expect(stats.consumerTaken).toBe(1);
     expect(stats.handed).toBe(0);
+  });
+
+  /**
+   * Забор, который НЕ состоялся (вендор не ответил), — не «мимо нас».
+   *
+   * Живой случай 15.12: 36 строк «забора не удалось» шли в «мимо нас», и
+   * владелец видел «клетку забрал потребитель» там, где вендор просто лежал.
+   * Теперь это отдельное число, а очки в банк такие клетки не кладут.
+   */
+  it('забор не состоялся (вендор не ответил) — не «мимо нас», а отдельный счёт', async () => {
+    const fourth = await makeAccount('Матрица РМЗ — 4');
+    await makeCell({
+      accountId: fourth,
+      dayNo: 0,
+      points: 0,
+      claimResult: 0,
+      handedAt: null,
+    });
+
+    const stats = await trafficStats(OWNER, NOW);
+    expect(stats.consumerTaken).toBe(0);
+    expect(stats.failed).toBe(1);
+    expect(stats.balancePoints).toBe(0);
   });
 
   it('выдача вчера за окном суток не считается', async () => {

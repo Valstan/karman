@@ -9,8 +9,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { buildChampionship, championshipLeaders } from '@/lib/accounts/stats';
-import { formatNumber } from '@/lib/format';
+import { buildChampionship, championshipLeaders, shiftDate } from '@/lib/accounts/stats';
+import { formatNumber, formatShortDate } from '@/lib/format';
 import type { GroupUsageDay } from '@/lib/services/accounts';
 
 /**
@@ -26,7 +26,14 @@ import type { GroupUsageDay } from '@/lib/services/accounts';
  * же число, что в разделе «Расход по проектам»). Считает чистая функция
  * `buildChampionship` — она же и покрыта юнит-гейтом; компонент только показывает.
  */
-export function MinimaxChampionship({ rows }: { rows: GroupUsageDay[] }) {
+export function MinimaxChampionship({
+  rows,
+  currentLabel,
+}: {
+  rows: GroupUsageDay[];
+  /** Подпись текущих операционных суток ('15.12 → 16.12') — для честной даты. */
+  currentLabel?: string;
+}) {
   // Журнал отдаёт «очки» в поле tokens — для чемпионата это те же самые очки.
   const points = useMemo(
     () =>
@@ -40,6 +47,19 @@ export function MinimaxChampionship({ rows }: { rows: GroupUsageDay[] }) {
   const table = useMemo(() => buildChampionship(points), [points]);
   const { usedOn, leaders } = useMemo(() => championshipLeaders(points), [points]);
 
+  /**
+   * Дата суток чемпионата — в том же виде, что и у соседних панелей: окно
+   * «11.12 → 12.12», а не «2026-12-11».
+   *
+   * Раньше здесь стояла календарная дата в ISO, и рядом с шапкой «15.12 → 16.12»
+   * она читалась как «эти данные за другие сутки». Сутки у нас операционные
+   * (05:00 → 05:00 МСК), и лидеры — за сутки, которые закончились.
+   */
+  const dayLabel = usedOn
+    ? `${formatShortDate(usedOn)} → ${formatShortDate(shiftDate(usedOn, 1))}`
+    : '';
+  const isCurrent = dayLabel !== '' && dayLabel === currentLabel;
+
   if (table.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
@@ -51,11 +71,16 @@ export function MinimaxChampionship({ rows }: { rows: GroupUsageDay[] }) {
   return (
     <div className="flex flex-col gap-2">
       <p className="text-xs text-muted-foreground">
-        За сутки: 1-е место — 3 балла, 2-е — 2, 3-е — 1. Баллы по суткам суммируются.
+        Сутки — операционные (05:00 → 05:00 МСК). За сутки: 1-е место — 3 балла, 2-е — 2,
+        3-е — 1; баллы по суткам суммируются. В зачёт идут очки, отданные проекту:
+        фактическое сгорание вендор не отдаёт, поэтому считаем отданные.
       </p>
       {leaders.length > 0 ? (
         <p className="text-sm">
-          <span className="text-muted-foreground">{usedOn}: </span>
+          <span className="text-muted-foreground">
+            Лидеры за сутки {dayLabel}
+            {isCurrent ? '' : ' (последние сутки с очками)'}:{' '}
+          </span>
           {leaders.map((leader, index) => (
             <span key={`${leader.group}-${index}`}>
               {index > 0 ? ' · ' : ''}

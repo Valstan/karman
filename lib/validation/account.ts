@@ -127,6 +127,57 @@ export const minimaxRenewSchema = z.object({
   account_id: idValue(),
 });
 
+/**
+ * Приём аккаунта в пул КАРМАНА по HTTP (машинный контур, заказ владельца 15.12).
+ *
+ * Зачем: пул аккаунтов MiniMax у владельца жил на его машине (файлы карточек) —
+ * КАРМАН о нём не знал, и потребители (десктоп, прод Сарафана, клиенты «Матрицы
+ * РМЗ») брали аккаунты мимо КАРМАНА, минуя его учёт. Решение владельца: КАРМАН —
+ * единый пул, а локальный пул — источник, который сам в него пополняется.
+ *
+ * Один аккаунт — одна запись в теле:
+ *
+ * - `email` — обязателен: почта это идентификатор входа (один аккаунт на почту);
+ * - `password` — пароль аккаунта MiniMax (нужен для нового аккаунта: без него
+ *   КАРМАН не сможет завести новый вход, когда пара протухнет; для уже известного
+ *   аккаунта необязателен);
+ * - `access_token` / `refresh_token` — пара токенов вендора (если есть): с ней
+ *   аккаунт сразу «годен к выдаче» (`account_token`), и КАРМАН дальше продлевает
+ *   цепочку САМ (refresh одноразовый, но вендор отдаёт новую пару целиком);
+ * - `expires_at_ms` — срок жизни access-токена; не прислали — считаем 12 часов
+ *   (вендорские `expires_in = 43 200`);
+ * - `title` — название аккаунта (по умолчанию — имя ящика, часть до «@»);
+ * - `busy` — «занят другим потребителем» (десктоп, Сарафан, лайт-клиент): такой
+ *   аккаунт встаёт в КАРМАН **занятым**, а не свободным.
+ */
+export const minimaxIntakeItemSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .min(3, 'Укажите почту')
+    .max(320, 'Слишком длинная почта')
+    .email('Почта выглядит неверно'),
+  password: z.string().min(1, 'Укажите пароль').max(200, 'Слишком длинный пароль').optional(),
+  title: z.string().trim().max(200, 'Слишком длинное название').optional(),
+  access_token: z.string().min(1, 'Пустой access-токен').max(4000).optional(),
+  refresh_token: z.string().min(1, 'Пустой refresh-токен').max(4000).optional(),
+  expires_at_ms: z.coerce.number().int().positive('Срок должен быть положительным').optional(),
+  busy: z.boolean().optional(),
+});
+
+/** Порция приёма: за один запрос — не больше 50 аккаунтов (иначе запрос hung). */
+export const MINIMAX_INTAKE_MAX_ACCOUNTS = 50;
+
+export const minimaxIntakeSchema = z.object({
+  accounts: z
+    .array(minimaxIntakeItemSchema)
+    .min(1, 'Нечего принимать')
+    .max(MINIMAX_INTAKE_MAX_ACCOUNTS, `За раз — не больше ${MINIMAX_INTAKE_MAX_ACCOUNTS} аккаунтов`),
+});
+
+export type MinimaxIntakeInput = z.infer<typeof minimaxIntakeSchema>;
+export type MinimaxIntakeItem = z.infer<typeof minimaxIntakeItemSchema>;
+
 export type AccountCreateInput = z.infer<typeof accountCreateSchema>;
 export type AccountUpdateInput = z.infer<typeof accountUpdateSchema>;
 

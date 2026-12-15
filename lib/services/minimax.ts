@@ -185,11 +185,29 @@ async function ensureJournalProject(ownerId: number, name: string): Promise<{ id
   });
 }
 
-/** Разбор токена комнаты: кто зовёт, чей пул, кому в журнал. */
-async function resolveCaller(
+/**
+ * Кто зовёт машинный контур пула: токен комнаты → владелец пула.
+ *
+ * Правило ОДНО место: и выдача (`resolveCaller`), и приём аккаунтов
+ * (`lib/services/minimax-intake.ts`) спрашивают владельца ЗДЕСЬ. Две копии
+ * правила «чей пул» разъедутся молча: приём упёрся бы в чужой пул, а выдача —
+ * отдала бы чужой аккаунт.
+ */
+export async function resolvePoolOwner(
   rawToken: string,
   ip: string | null,
-): Promise<{ ok: true; caller: PoolCaller } | { ok: false; error: PoolCallError }> {
+): Promise<
+  | {
+      ok: true;
+      owner: SessionUser;
+      roomId: number;
+      roomSlug: string;
+      roomName: string;
+      tokenId: number;
+      actor: string;
+    }
+  | { ok: false; error: PoolCallError }
+> {
   const resolved = await resolveApiToken(rawToken);
   if (!resolved.ok) {
     await logAudit(resolved.projectId, resolved.tokenId, 'minimax_denied', resolved.reason, ip);
@@ -227,19 +245,37 @@ async function resolveCaller(
     .limit(1);
   if (!ownerRow) return { ok: false, error: { status: 401, error: 'У комнаты нет владельца' } };
 
-  const owner = ownerSession(ownerRow);
-  const project = await ensureJournalProject(owner.id, room.name);
+  return {
+    ok: true,
+    owner: ownerSession(ownerRow),
+    roomId: room.id,
+    roomSlug: room.slug,
+    roomName: room.name,
+    tokenId: tok.id,
+    actor: resolved.actor,
+  };
+}
+
+/** Разбор токена комнаты: кто зовёт, чей пул, кому в журнал. */
+async function resolveCaller(
+  rawToken: string,
+  ip: string | null,
+): Promise<{ ok: true; caller: PoolCaller } | { ok: false; error: PoolCallError }> {
+  const resolved = await resolvePoolOwner(rawToken, ip);
+  if (!resolved.ok) return resolved;
+
+  const project = await ensureJournalProject(resolved.owner.id, resolved.roomName);
 
   return {
     ok: true,
     caller: {
-      roomId: room.id,
-      roomSlug: room.slug,
-      roomName: room.name,
-      owner,
+      roomId: resolved.roomId,
+      roomSlug: resolved.roomSlug,
+      roomName: resolved.roomName,
+      owner: resolved.owner,
       projectId: project.id,
       projectName: project.name,
-      tokenId: tok.id,
+      tokenId: resolved.tokenId,
       actor: resolved.actor,
     },
   };

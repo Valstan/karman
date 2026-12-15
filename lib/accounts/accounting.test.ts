@@ -347,4 +347,49 @@ describe('остаток и расход разведены по разным в
     expect(report.days[0]!.consumerClaimed).toBe(1);
     expect(report.days[0]!.consumerClaimedPoints).toBe(1000);
   });
+
+  /**
+   * Забор, который НЕ состоялся (вендор не ответил) — третье состояние.
+   *
+   * Живой случай 15.12: сбой вендора писал в леджер `claim_result = 0`, а учёт
+   * считал любое «не 1» как «клетку забрал потребитель». Страница показывала
+   * «мимо нас: 36 клеток» там, где вендор просто лежал, и владелец не мог
+   * понять, куда делись очки.
+   *
+   * Теперь: ни «забрали мы», ни «мимо нас» — отдельный счёт, остаток неизвестен,
+   * в банк такие клетки не кладутся.
+   */
+  it('забор не состоялся (вендор не ответил) — не наш, не мимо нас', () => {
+    const report = buildAccountingReport(
+      [
+        cell({
+          id: 1,
+          accountId: 1,
+          claimResult: 0,
+          points: 0,
+          claimedAt: '2026-11-30T05:00:00.000Z',
+        }),
+      ],
+      new Date('2026-11-30T09:00:00.000Z'),
+    );
+    const day = report.days[0]!;
+    expect(day.collected).toBe(0);
+    expect(day.consumerClaimed).toBe(0);
+    expect(day.failed).toBe(1);
+    // Обойдён — но клетку не забрали: «обошли» шире, чем «забрали».
+    expect(day.visitedAccounts).toBe(1);
+    expect(day.claimedAccounts).toBe(0);
+    // Остаток неизвестен — в банк такая клетка не идёт.
+    expect(report.balance.points).toBe(0);
+    expect(report.balance.cells).toBe(0);
+  });
+
+  it('разбор клетки различает «забрали мы», «забрал потребитель» и «забора не было»', () => {
+    expect(classifyCell(cell({ id: 1, accountId: 1, claimResult: 1 })).ours).toBe(true);
+    expect(classifyCell(cell({ id: 2, accountId: 1, claimResult: 1 })).failed).toBe(false);
+    expect(classifyCell(cell({ id: 3, accountId: 1, claimResult: 2 })).ours).toBe(false);
+    expect(classifyCell(cell({ id: 4, accountId: 1, claimResult: 2 })).failed).toBe(false);
+    expect(classifyCell(cell({ id: 5, accountId: 1, claimResult: 0 })).ours).toBe(false);
+    expect(classifyCell(cell({ id: 6, accountId: 1, claimResult: 0 })).failed).toBe(true);
+  });
 });
