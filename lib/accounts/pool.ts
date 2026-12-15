@@ -43,6 +43,7 @@
 import {
   accountPoolSummary,
   hasThousandCell,
+  isSpent,
   isUnavailable,
   sortAccounts,
   type AccountRotationRow,
@@ -302,6 +303,32 @@ export function availableIds(
     ids.add(account.id);
   }
   return ids;
+}
+
+/**
+ * Сколько свободных аккаунтов с целыми очками.
+ *
+ * Подмножество свободных: аккаунт в открытой сессии в выдачу не идёт, сколько бы
+ * очков у него ни лежало. Очки здесь важны по правилу «панель/леджер» — как в
+ * `isSpent` по умолчанию (то есть с проверкой очков).
+ *
+ * **Зачем отдельный счётчик.** На странице рядом стоят «не заняты» (структурная
+ * свобода), «с целыми очками» (очки не сожжены) и «готовы к выдаче» (с парой
+ * токенов). Раньше «с целыми очками» считалось по всем аккаунтам, и число не
+ * вписывалось ни в одно из этих множеств — владелец видел «178 с целыми очками»
+ * рядом с «0 готовы к выдаче» и «181 в парке» и не мог их соотнести.
+ */
+export function wholePointsCount(
+  accounts: readonly AvailableAccount[],
+  now: Date = new Date(),
+): number {
+  let count = 0;
+  for (const account of accounts) {
+    if (isUnavailable(account, now, { pointsMatter: false })) continue;
+    if (isSpent(account, now)) continue;
+    count += 1;
+  }
+  return count;
 }
 
 /**

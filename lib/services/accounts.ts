@@ -15,6 +15,7 @@ import { defaultAccountTitle } from '@/lib/accounts/import';
 import { type DailyUsage } from '@/lib/accounts/stats';
 import {
   availableAt,
+  bonusOursByClaimResult,
   dailyResetAfter,
   freeBefore,
   isSpent,
@@ -45,7 +46,6 @@ import {
   type PanelState,
 } from '@/lib/accounts/panel-state';
 import { OWNER_TIMEZONE, panelClaimable } from '@/lib/minimax/panel';
-import { CLAIM_RESULT_CLAIMED } from '@/lib/minimax/claim';
 import {
   WEEKLY_ACTIVATION_LIMIT,
   pointsForIndex,
@@ -240,9 +240,8 @@ async function accountCheckIns(user: SessionUser): Promise<Map<number, WeeklyChe
 /**
  * Забрали ли сегодняшнюю клетку МЫ (null — судить не по чему).
  *
- * Единственный верный признак — `claim_result` из ответа вендора на забор:
- * 1 — забрали сейчас (мы), 2 — клетку забрали ДО нас (потребитель; обычно это
- * ночь после пропущенного дня, когда клетка вендора ещё стояла на месте).
+ * Правило живёт в `bonusOursByClaimResult` (`lib/accounts/rotation.ts`) — там
+ * оно чистое и покрыто юнит-гейтом. Здесь — только вызов.
  *
  * **Почему не «остаток очков»:** панель остатка НЕ показывает — `points` клетки
  * это её НОМИНАЛ (400 или 1000), а не «сколько осталось» (живая проверка 18.11:
@@ -251,8 +250,7 @@ async function accountCheckIns(user: SessionUser): Promise<Map<number, WeeklyChe
  * свежесть очков определяет, кто забрал клетку.
  */
 function bonusOurs(claimResult: number | null): boolean | null {
-  if (claimResult === null) return null;
-  return claimResult === CLAIM_RESULT_CLAIMED;
+  return bonusOursByClaimResult(claimResult);
 }
 
 /**
