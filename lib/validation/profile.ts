@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isCalendarDate } from '@/lib/calendar';
 
 /**
  * Карточка человека. Все поля необязательны и по умолчанию пусты: карточка
@@ -12,11 +13,17 @@ import { z } from 'zod';
 
 const shortText = (max: number) => z.string().trim().max(max).default('');
 
-/** Пустая строка или ISO-дата: `<input type="date">` пустым присылает ''. */
+/**
+ * Пустая строка или ISO-дата: `<input type="date">` пустым присылает ''.
+ *
+ * Дата проверяется по канону `isCalendarDate` (`lib/calendar.ts`): не только
+ * форма, но и существование дня. «2026-02-31» в колонку `date` не влезает —
+ * ошибку даёт база (500), а не внятный отказ.
+ */
 const optionalDate = z
   .string()
   .trim()
-  .refine((v) => v === '' || /^\d{4}-\d{2}-\d{2}$/.test(v), 'Некорректная дата')
+  .refine((v) => v === '' || isCalendarDate(v), 'Некорректная дата')
   .default('');
 
 export const profileUpsertSchema = z.object({

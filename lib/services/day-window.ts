@@ -1,4 +1,5 @@
 import { sql, type AnyColumn, type SQL } from 'drizzle-orm';
+import { isCalendarDate } from '@/lib/calendar';
 
 /**
  * Граница суток — ОДНА: московский календарь.
@@ -38,28 +39,22 @@ import { sql, type AnyColumn, type SQL } from 'drizzle-orm';
  * Потому что иначе границу суток снова можно разъехать: `CURRENT_DATE` — это
  * настройка соединения, её не видно ни в коде, ни в типах. День приходит
  * параметром (`today`), а окно собирается здесь — в ОДНОМ месте, чтобы
- * «сегодня … сегодня + N» не расходилось между экранами.
+ * «сегодня … сегодня + N» не разходилось между экранами.
  */
-
-/** Календарная метка дня: 'YYYY-MM-DD'. */
-const DAY_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
  * День должен быть настоящей датой, а не похожей на неё строкой: иначе
  * ошибку даёт не код (внятнее), а postgres («invalid input syntax for type
  * date») — и прилетает она в тот момент, когда запрос уже собран.
+ *
+ * Проверка «день настоящий» — ОДНО правило на проект: `isCalendarDate`
+ * (`lib/calendar.ts`). Своя копия разбора здесь разъезжалась бы с валидаторами
+ * клиентского ввода: одна половина проекта считала бы «2026-02-31» датой,
+ * другая — нет. Границы года взяты у базы (год 1 — принимается, год 0 — нет),
+ * поэтому канон совпадает и с тем, что Postgres положит в колонку `date`.
  */
 function assertDay(today: string): string {
-  if (typeof today !== 'string' || !DAY_SHAPE.test(today)) {
-    throw new Error(`Некорректная дата суток: ${today}`);
-  }
-  const [year, month, day] = today.split('-').map(Number) as [number, number, number];
-  const parsed = new Date(Date.UTC(year, month - 1, day));
-  const roundTrip =
-    parsed.getUTCFullYear() === year &&
-    parsed.getUTCMonth() === month - 1 &&
-    parsed.getUTCDate() === day;
-  if (!roundTrip) {
+  if (typeof today !== 'string' || !isCalendarDate(today)) {
     throw new Error(`Некорректная дата суток: ${today}`);
   }
   return today;
