@@ -7,7 +7,7 @@ import { encryptSecret } from '@/lib/secrets/crypto';
 import { accountPasswordAad } from '@/lib/services/accounts';
 import { accountTokenAad } from '@/lib/services/account-tokens';
 import { defaultAccountTitle } from '@/lib/accounts/import';
-import { moscowToday } from '@/lib/accounts/rotation';
+import { operationalDayKey } from '@/lib/accounts/accounting';
 import { resolvePoolOwner, type PoolCallError } from '@/lib/services/minimax';
 import type { MinimaxIntakeItem } from '@/lib/validation/account';
 
@@ -237,7 +237,10 @@ async function intakeOne(
     if (item.title) patch.title = item.title;
     if (item.busy) {
       patch.usedAt = now.toISOString();
-      patch.usedOn = moscowToday(now);
+      // Метка — ОКНО суток (05:00 → 05:00 МСК), а не календарная московская дата:
+      // в окне 00:00–05:00 МСК дата уже новая, а окно — ещё вчерашнее, и занятый
+      // аккаунт не должен попасть в выдачу ни в одном из этих двух дней.
+      patch.usedOn = operationalDayKey(now);
     }
     await db.update(accountsAccount).set(patch).where(eq(accountsAccount.id, accountId));
   } else {
@@ -253,7 +256,9 @@ async function intakeOne(
         passwordCt: '',
         passwordIv: '',
         passwordTag: '',
-        ...(item.busy ? { usedAt: now.toISOString(), usedOn: moscowToday(now) } : {}),
+        ...(item.busy
+          ? { usedAt: now.toISOString(), usedOn: operationalDayKey(now) }
+          : {}),
       })
       .returning({ id: accountsAccount.id });
     accountId = created!.id;

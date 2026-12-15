@@ -715,6 +715,105 @@ export async function ensureLiveAccessToken(
 }
 
 /**
+ * Почему аккаунт нельзя выдать прямо сейчас.
+ *
+ * - `no_pair` — пары токенов в базе нет вовсе (аккаунт без входа);
+ * - `expired` — access истёк: потребитель получил бы 401;
+ * - `too_short` — access доживает меньше порога (`MIN_HANDOVER_ACCESS_LIFETIME_MS`):
+ *   отдать почти мёртвый токен — значит сжечь вход (находка Мозга 17.11);
+ * - `handed_over` — этот access уже у другого потребителя.
+ */
+export type IssueAccessWhy =
+  | 'no_pair'
+  | 'expired'
+  | 'too_short'
+  | 'handed_over';
+
+/**
+ * Живой access ДЛЯ ВЫДАЧИ — локально, БЕЗ refresh (решение владельца 15.12.2026).
+ *
+ * ## Почему без refresh
+ *
+ * Новое правило владельца: «у аккаунта ОДИН токен, используется — и до следующего
+ * дня аккаунт уходит в конец очереди. Никаких продлений и никаких refresh: обмен
+ * `refresh_token` на новую пару не используется нигде, токен на сутки берётся
+ * входом по паролю при регистрации/выдаче, а не продлением старого».
+ *
+ * Значит в выдаче refresh не тратится: истёкший токен — это не «оживим», а
+ * «не выдаём» (потребитель всё равно получил бы 401). Свежая пара приходит
+ * только вместе с выдачей: локальная сторона входит по паролю и в том же цикле
+ * кладёт новую пару в пул через приём (`POST /api/minimax/accounts/intake`),
+ * где приём снимает отметку «отдано» — и аккаунт снова готов к выдаче.
+ *
+ * ## Проверка локальная
+ *
+ * Срок истечения берём из строки `account_token.expires_at` — это срок, который
+ * прислала карточка (`expires_at_ms`/`expires_in` при приёме, см.
+ * `lib/services/minimax-intake.ts`). Обращения к вендору НЕ делаем: предпроверки
+ * в выдаче больше нет (решение владельца 15.12, 14:54).
+ */
+export async function liveAccessForIssue(
+  accountId: number,
+  now: Date = new Date(),
+): Promise<
+  | { ok: true; handover: AccessHandover }
+  | { ok: false; why: IssueAccessWhy; message: string }
+> {
+  const [row] = await db
+    .select()
+    .from(accountToken)
+    .where(eq(accountToken.accountId, accountId))
+    .limit(1);
+  if (!row) {
+    return { ok: false, why: 'no_pair', message: 'пары токенов нет — нужен вход по паролю' };
+  }
+
+  let payload: { access?: string; refresh?: string };
+  try {
+    payload = JSON.parse(
+      decryptSecret(
+        { ciphertext: row.ciphertext, iv: row.iv, authTag: row.authTag },
+        accountTokenAad(accountId),
+      ),
+    ) as { access?: string; refresh?: string };
+  } catch {
+    // Пара не читается (повреждена или сменился мастер-ключ). Аккаунту нужен новый
+    // вход, но данные мы не трогаем: молча переписать их нельзя.
+    return { ok: false, why: 'no_pair', message: 'пара токенов не читается — нужен новый вход' };
+  }
+  const access = payload.access;
+  if (!access) {
+    return { ok: false, why: 'no_pair', message: 'пары токенов нет — нужен вход по паролю' };
+  }
+
+  const expiresAtMs = new Date(row.expiresAt).getTime();
+  if (expiresAtMs <= now.getTime()) {
+    return {
+      ok: false,
+      why: 'expired',
+      message: `access истёк ${new Date(row.expiresAt).toISOString()} — нужна свежая пара`,
+    };
+  }
+  if (accessTooShortToHandOver(expiresAtMs, now)) {
+    return {
+      ok: false,
+      why: 'too_short',
+      message: `access доживает меньше порога (${Math.round(
+        accessLifetimeLeftMs(expiresAtMs, now) / 60_000,
+      )} мин) — отдавать нельзя, вход сгорит`,
+    };
+  }
+  if (row.handedOverAt) {
+    return {
+      ok: false,
+      why: 'handed_over',
+      message: 'этот access уже отдан другому потребителю — нужна свежая пара',
+    };
+  }
+  return { ok: true, handover: { access_token: access, expires_at_ms: expiresAtMs } };
+}
+
+/**
  * Живой access для ЧТЕНИЯ состояния суток (панель MiniMax).
  *
  * Отличие от `ensureLiveAccessToken`: отданный access тоже годится — прочитать
