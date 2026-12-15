@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isCalendarDate } from '@/lib/calendar';
 import { MAX_PROMPT_LENGTH, MAX_PROMPT_TITLE_LENGTH } from '@/lib/prompts/normalize';
 import { idValue } from './common';
 
@@ -55,10 +56,14 @@ export const promptIdSchema = idValue('Некорректный id промта'
 /**
  * Очистка архива. `before` — необязательная дата 'YYYY-MM-DD': удалить всё
  * архивное старше этой даты. Без даты — очистить архив целиком.
+ *
+ * Дата проверяется по канону `isCalendarDate` (`lib/calendar.ts`): не только
+ * форма, но и существование дня — иначе «удалить старше 31 февраля» уходит
+ * в базу, а такую строку `date` не принимает.
  */
 export const promptPurgeSchema = z.object({
   before: z
     .string()
-    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Дата в формате ГГГГ-ММ-ДД')
+    .refine(isCalendarDate, 'Дата в формате ГГГГ-ММ-ДД')
     .optional(),
 });
