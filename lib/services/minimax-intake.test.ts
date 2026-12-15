@@ -22,6 +22,11 @@ import { minimaxIntakeSchema } from '@/lib/validation/account';
  *   кладётся в `account_token` — с ней аккаунт «годен к выдаче»;
  * - повтор той же карточки НЕ создаёт второй аккаунт и вторую пару (идемпотентно
  *   по почте) — иначе повтор после обрыва связи задвоил бы пул;
+ * - **пара — это access и refresh вместе**: половина пары (в том числе пустая
+ *   строка) — брак карточки, а не «пара без токена»: такую карточку отвергаем с
+ *   внятной причиной, ничего не пишем в базу, порция не падает;
+ * - протухшая пара с refresh НЕ выбрасывается: цепочку оживляем сами при выдаче
+ *   (`ensureLiveAccessToken`), поэтому пара лежит, а access протух;
  * - чужой учёт (`used_on`, `used_at`) при обновлении не затирается;
  * - аккаунт с пометкой «занят» встаёт ЗАНЯТЫМ, а не свободным;
  * - токен комнаты без права записи → 403, несуществующий → 401;
@@ -246,11 +251,12 @@ describe('приём аккаунта в пул КАРМАНА', () => {
       ROOM_TOKEN,
       '127.0.0.1',
       [
-        { email: '005@id45d.myjino.ru', access_token: 'ACCESS-5' },
+        { email: '005@id45d.myjino.ru', access_token: 'ACCESS-5', refresh_token: 'REFRESH-5' },
         {
           email: '006@id45d.myjino.ru',
           password: PASSWORD,
           access_token: 'ACCESS-6',
+          refresh_token: 'REFRESH-6',
         },
       ],
       NOW,
@@ -261,6 +267,196 @@ describe('приём аккаунта в пул КАРМАНА', () => {
     expect(result.outcome.failed).toHaveLength(1);
     expect(result.outcome.failed[0]!.email).toBe('005@id45d.myjino.ru');
     expect(result.outcome.failed[0]!.reason).toContain('пароль');
+  });
+
+  it('половина пары — брак карточки: ничего не пишем, порция не падает', async () => {
+    await makeRoom('pool-feed', 'Подача пула', ROOM_TOKEN, true);
+
+    const result = await intakeAccounts(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      [
+        // access прислали пустым — пара неполная;
+        { email: '010@id45d.myjino.ru', password: PASSWORD, access_token: '', refresh_token: 'REFRESH-10' },
+        // refresh не прислали вовсе — пара неполная;
+        { email: '011@id45d.myjino.ru', password: PASSWORD, access_token: 'ACCESS-11' },
+        // refresh прислали пустым — пара неполная;
+        { email: '012@id45d.myjino.ru', password: PASSWORD, access_token: 'ACCESS-12', refresh_token: '' },
+        // хорошая карточка — принимается.
+        {
+          email: '013@id45d.myjino.ru',
+          password: PASSWORD,
+          access_token: 'ACCESS-13',
+          refresh_token: 'REFRESH-13',
+        },
+      ],
+      NOW,
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.outcome.created).toBe(1);
+    expect(result.outcome.failed).toHaveLength(3);
+    for (const failed of result.outcome.failed) {
+      expect(failed.reason).toContain('пара неполная');
+    }
+
+    // Брак карточки не оставил полузаписи: в базе один аккаунт и одна пара.
+    const rows = await refs.current!.select().from(accountsAccount);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.email).toBe('013@id45d.myjino.ru');
+    const pairs = await refs.current!.select().from(accountToken);
+    expect(pairs).toHaveLength(1);
+  });
+
+  it('пара для аккаунта, которого нет в пуле: внятная причина, аккаунт не создан', async () => {
+    await makeRoom('pool-feed', 'Подача пула', ROOM_TOKEN, true);
+
+    const result = await intakeAccounts(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      [{ email: '014@id45d.myjino.ru', access_token: 'ACCESS-14', refresh_token: 'REFRESH-14' }],
+      NOW,
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.outcome.failed).toHaveLength(1);
+    expect(result.outcome.failed[0]!.email).toBe('014@id45d.myjino.ru');
+    expect(result.outcome.failed[0]!.reason).toContain('не найден в пуле');
+    expect(result.outcome.failed[0]!.reason).toContain('пароль');
+
+    const rows = await refs.current!.select().from(accountsAccount);
+    expect(rows).toHaveLength(0);
+  });
+
+  it('протухшая пара с refresh ложится: цепочку оживим при выдаче', async () => {
+    await makeRoom('pool-feed', 'Подача пула', ROOM_TOKEN, true);
+    const id = await makeAccount('015@id45d.myjino.ru', null, null);
+    const expiredAt = NOW.getTime() - 60_000;
+
+    const result = await intakeAccounts(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      [
+        {
+          email: '015@id45d.myjino.ru',
+          access_token: 'ACCESS-15',
+          refresh_token: 'REFRESH-15',
+          expires_at_ms: expiredAt,
+        },
+      ],
+      NOW,
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.outcome.updated).toBe(1);
+    expect(result.outcome.failed).toEqual([]);
+
+    const pair = await readTokenPair(id);
+    expect(pair).toEqual({ access: 'ACCESS-15', refresh: 'REFRESH-15' });
+
+    // Пара лежит, а срок access — в прошлом: протухший access мы оживляем по
+    // refresh при выдаче (`ensureLiveAccessToken`), пара не выбрасывается.
+    const [row] = await refs.current!
+      .select({ expiresAt: accountToken.expiresAt })
+      .from(accountToken)
+      .where(eq(accountToken.accountId, id))
+      .limit(1);
+    expect(new Date(row!.expiresAt).getTime()).toBe(expiredAt);
+  });
+
+  it('новая пара перезаписывает прежнюю: одна строка на аккаунт, новое значение', async () => {
+    await makeRoom('pool-feed', 'Подача пула', ROOM_TOKEN, true);
+    const id = await makeAccount('016@id45d.myjino.ru', null, null);
+
+    const first = await intakeAccounts(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      [{ email: '016@id45d.myjino.ru', access_token: 'ACCESS-16-A', refresh_token: 'REFRESH-16-A' }],
+      NOW,
+    );
+    const second = await intakeAccounts(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      [{ email: '016@id45d.myjino.ru', access_token: 'ACCESS-16-B', refresh_token: 'REFRESH-16-B' }],
+      NOW,
+    );
+    expect(first.ok && second.ok).toBe(true);
+    if (!first.ok || !second.ok) return;
+    expect(second.outcome.updated).toBe(1);
+
+    const pairs = await refs.current!.select().from(accountToken);
+    expect(pairs).toHaveLength(1);
+    expect(await readTokenPair(id)).toEqual({ access: 'ACCESS-16-B', refresh: 'REFRESH-16-B' });
+  });
+
+  it('битая карточка не затирает прежнюю пару', async () => {
+    await makeRoom('pool-feed', 'Подача пула', ROOM_TOKEN, true);
+    const id = await makeAccount('017@id45d.myjino.ru', null, null);
+    await intakeAccounts(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      [{ email: '017@id45d.myjino.ru', access_token: 'ACCESS-17', refresh_token: 'REFRESH-17' }],
+      NOW,
+    );
+
+    const broken = await intakeAccounts(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      [{ email: '017@id45d.myjino.ru', access_token: 'ACCESS-17-NEW' }],
+      NOW,
+    );
+    expect(broken.ok).toBe(true);
+    if (!broken.ok) return;
+    expect(broken.outcome.failed).toHaveLength(1);
+    expect(broken.outcome.failed[0]!.reason).toContain('пара неполная');
+
+    // Прежняя пара на месте: битая карточка ничего не затирает.
+    expect(await readTokenPair(id)).toEqual({ access: 'ACCESS-17', refresh: 'REFRESH-17' });
+  });
+
+  it('срок жизни: expires_in в секундах считается от сейчас, а без срока — 12 часов', async () => {
+    await makeRoom('pool-feed', 'Подача пула', ROOM_TOKEN, true);
+    const withExpiry = await makeAccount('018@id45d.myjino.ru', null, null);
+    const withoutExpiry = await makeAccount('019@id45d.myjino.ru', null, null);
+
+    const result = await intakeAccounts(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      [
+        {
+          email: '018@id45d.myjino.ru',
+          access_token: 'ACCESS-18',
+          refresh_token: 'REFRESH-18',
+          expires_in: 3_600,
+        },
+        {
+          email: '019@id45d.myjino.ru',
+          access_token: 'ACCESS-19',
+          refresh_token: 'REFRESH-19',
+        },
+      ],
+      NOW,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.outcome.failed).toEqual([]);
+
+    const expiryOf = async (accountId: number): Promise<number> => {
+      const [row] = await refs.current!
+        .select({ expiresAt: accountToken.expiresAt })
+        .from(accountToken)
+        .where(eq(accountToken.accountId, accountId))
+        .limit(1);
+      return new Date(row!.expiresAt).getTime();
+    };
+
+    // Прислали `expires_in` (секунды) — срок считается от сейчас, а не 12 часов.
+    expect(await expiryOf(withExpiry)).toBe(NOW.getTime() + 3_600_000);
+    // Срока не прислали — запасные 12 часов.
+    expect(await expiryOf(withoutExpiry)).toBe(NOW.getTime() + 12 * 60 * 60 * 1000);
   });
 
   it('тело: пустой список и больше 50 аккаунтов — не проходят проверку', () => {
@@ -274,6 +470,10 @@ describe('приём аккаунта в пул КАРМАНА', () => {
     expect(minimaxIntakeSchema.safeParse(many).success).toBe(false);
     const ok = { accounts: many.accounts.slice(0, 50) };
     expect(minimaxIntakeSchema.safeParse(ok).success).toBe(true);
+    // Пустое значение токена — НЕ «сломано тело»: карточка уходит в сервис, и он
+    // отвергает её отдельной строкой (порция не падает).
+    const blank = { accounts: [{ email: 'x@id45d.myjino.ru', access_token: '', refresh_token: '' }] };
+    expect(minimaxIntakeSchema.safeParse(blank).success).toBe(true);
   });
 
   it('приём в чужой пул невозможен: аккаунт принадлежит владельцу комнаты', async () => {
