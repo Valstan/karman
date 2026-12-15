@@ -12,7 +12,9 @@ import {
 import { encryptSecret } from '@/lib/secrets/crypto';
 import { accountTokenAad } from '@/lib/services/account-tokens';
 import {
+  claimForIssue,
   dailyBonusStats,
+  inRateLimitCooldown,
   markBonusHanded,
   operationalBonusStats,
   sweepDailyBonus,
@@ -138,7 +140,7 @@ describe('ежесуточный забор бонусов (D-191-бис)', () =
     await makeAccount('Первый', 'one@example.test');
     await makeAccount('Второй', 'two@example.test');
 
-    const report = await sweepDailyBonus({ now: NOW });
+    const report = await sweepDailyBonus({ now: NOW, claim: true });
 
     expect(report.date).toBe(TODAY);
     expect(report.accounts).toBe(2);
@@ -161,10 +163,10 @@ describe('ежесуточный забор бонусов (D-191-бис)', () =
 
   it('повторный обход не плодит строки (забор идемпотентен в сутки)', async () => {
     await makeAccount('Один', 'one@example.test');
-    await sweepDailyBonus({ now: NOW });
+    await sweepDailyBonus({ now: NOW, claim: true });
 
     claim.claimDailyBonus.mockResolvedValue(claimAnswer({ claim_result: 2 }));
-    const second = await sweepDailyBonus({ now: NOW });
+    const second = await sweepDailyBonus({ now: NOW, claim: true });
 
     expect(second.already).toBe(1);
     expect(second.claimed).toBe(0);
@@ -177,10 +179,10 @@ describe('ежесуточный забор бонусов (D-191-бис)', () =
     // перезаписывался по «результату этого прогона», очки наших аккаунтов
     // обнулились бы и аккаунты выпали бы из выдачи.
     await makeAccount('Наш', 'ours@example.test');
-    await sweepDailyBonus({ now: NOW });
+    await sweepDailyBonus({ now: NOW, claim: true });
 
     claim.claimDailyBonus.mockResolvedValue(claimAnswer({ claim_result: 2 }));
-    await sweepDailyBonus({ now: NOW });
+    await sweepDailyBonus({ now: NOW, claim: true });
 
     const [row] = await refs.current!.select().from(accountsDailyBonus);
     expect(row!.claimResult).toBe(1); // «забрали мы» — не понижаем
@@ -189,7 +191,7 @@ describe('ежесуточный забор бонусов (D-191-бис)', () =
 
   it('пометка сторожа «пусто» переживает повторный обход', async () => {
     await makeAccount('Их', 'theirs@example.test');
-    await sweepDailyBonus({ now: NOW });
+    await sweepDailyBonus({ now: NOW, claim: true });
     // Сторож признал аккаунт пустым на сегодня.
     await refs.current!
       .update(accountsDailyBonus)
@@ -197,7 +199,7 @@ describe('ежесуточный забор бонусов (D-191-бис)', () =
       .where(eq(accountsDailyBonus.accountId, 1));
 
     claim.claimDailyBonus.mockResolvedValue(claimAnswer({ claim_result: 2 }));
-    await sweepDailyBonus({ now: NOW });
+    await sweepDailyBonus({ now: NOW, claim: true });
 
     const [row] = await refs.current!.select().from(accountsDailyBonus);
     expect(row!.remaining).toBe(0); // пометка не потерялась
@@ -218,18 +220,21 @@ describe('ежесуточный забор бонусов (D-191-бис)', () =
       .returning({ id: accountsAccount.id });
     expect(broken!.id).toBeGreaterThan(0);
 
-    const report = await sweepDailyBonus({ now: NOW });
+    const report = await sweepDailyBonus({ now: NOW, claim: true });
 
     expect(report.accounts).toBe(2);
     expect(report.skipped).toBe(1);
     expect(report.claimed).toBe(1);
   });
 
-  it('отказ вендора — честный отказ: в леджер ничего не пишется', async () => {
+  it('отказ по существу (не сбой вендора) — в леджер ничего не пишется', async () => {
+    // Отличие от сбоя вендора (5xx/сеть): тут вендор ответил, и отказ относится к
+    // конкретному забору. Факт «забора не было» в этом случае не пишется — строка
+    // появится, когда забор удастся.
     await makeAccount('Первый', 'one@example.test');
     claim.claimDailyBonus.mockResolvedValue({ ok: false, error: 'http_error', message: 'вендер молчит' });
 
-    const report = await sweepDailyBonus({ now: NOW });
+    const report = await sweepDailyBonus({ now: NOW, claim: true });
 
     expect(report.failed).toBe(1);
     expect(report.claimed).toBe(0);
@@ -250,7 +255,7 @@ describe('ежесуточный забор бонусов (D-191-бис)', () =
       throw new Error('вендор оборвался');
     });
 
-    const report = await sweepDailyBonus({ now: NOW });
+    const report = await sweepDailyBonus({ now: NOW, claim: true });
     quiet.mockRestore();
 
     expect(report.accounts).toBe(2);
@@ -264,7 +269,7 @@ describe('ежесуточный забор бонусов (D-191-бис)', () =
 
   it('выдача записывается в леджер: кому и сколько очков', async () => {
     const accountId = await makeAccount('Раздаваемый', 'given@example.test');
-    await sweepDailyBonus({ now: NOW });
+    await sweepDailyBonus({ now: NOW, claim: true });
     const [project] = await refs.current!
       .insert(accountsProject)
       .values({ userId: OWNER_ID, name: 'Мозг' })
@@ -283,7 +288,7 @@ describe('ежесуточный забор бонусов (D-191-бис)', () =
 
   it('статистика дня: забрано, отдано, потрачено, осталось', async () => {
     const accountId = await makeAccount('Раздаваемый', 'given@example.test');
-    await sweepDailyBonus({ now: NOW });
+    await sweepDailyBonus({ now: NOW, claim: true });
     const [project] = await refs.current!
       .insert(accountsProject)
       .values({ userId: OWNER_ID, name: 'Мозг' })
@@ -306,7 +311,7 @@ describe('ежесуточный забор бонусов (D-191-бис)', () =
 
   it('клетку забрал потребитель — это не наш расход: расход — сгоревшие очки', async () => {
     const accountId = await makeAccount('Работающий', 'busy@example.test');
-    await sweepDailyBonus({ now: NOW });
+    await sweepDailyBonus({ now: NOW, claim: true });
     // Клетку забрал НЕ мы (потребитель — обычно ночью, когда аккаунт не
     // использовали): очки у него. Но ФАКТИЧЕСКОГО списания не было: клетку он
     // забрал, а работал или нет — это уже видно по наблюдению потребителя
@@ -330,7 +335,7 @@ describe('ежесуточный забор бонусов (D-191-бис)', () =
   it('выдача видна в статистике: кому и сколько очков отдали', async () => {
     // Заказ владельца 19.11: выдача — след, по которому видно, кто и сколько взял.
     const accountId = await makeAccount('Раздаваемый', 'given@example.test');
-    await sweepDailyBonus({ now: NOW });
+    await sweepDailyBonus({ now: NOW, claim: true });
     await markBonusHanded(accountId, TODAY, null, 400, NOW);
 
     const stats = await dailyBonusStats(TODAY);
@@ -356,7 +361,7 @@ describe('сводка по операционным суткам 05:00→05:00 
   it('подпись окна и забор внутри окна — в текущие сутки', async () => {
     await makeAccount('Первый', 'one@example.test');
     await makeAccount('Второй', 'two@example.test');
-    await sweepDailyBonus({ now: LATE });
+    await sweepDailyBonus({ now: LATE, claim: true });
 
     const stats = await operationalBonusStats(OWNER, LATE);
 
@@ -373,7 +378,7 @@ describe('сводка по операционным суткам 05:00→05:00 
   it('выдача считается по времени выдачи, а остаток — сток, а не окно', async () => {
     const accountId = await makeAccount('Раздаваемый', 'given@example.test');
     const stockId = await makeAccount('Копящий', 'stock@example.test');
-    await sweepDailyBonus({ now: LATE });
+    await sweepDailyBonus({ now: LATE, claim: true });
     await markBonusHanded(accountId, TODAY, null, 400, LATE);
 
     const stats = await operationalBonusStats(OWNER, LATE);
@@ -388,7 +393,7 @@ describe('сводка по операционным суткам 05:00→05:00 
 
   it('забор ДО 05:00 МСК — в предыдущие сутки, хотя по календарю он сегодняшний', async () => {
     await makeAccount('Ночной', 'night@example.test');
-    await sweepDailyBonus({ now: EARLY });
+    await sweepDailyBonus({ now: EARLY, claim: true });
 
     // Спросили в 04:00 МСК — сутки вчерашние (17.11 → 18.11).
     const atNight = await operationalBonusStats(OWNER, EARLY);
@@ -407,12 +412,12 @@ describe('сводка по операционным суткам 05:00→05:00 
   it('темп — по полным операционным суткам; текущее окно в срез не входит', async () => {
     // Прошлые сутки: обход 17.11 08:00 МСК и выдача в тот же час.
     const yesterday = await makeAccount('Вчерашний', 'yesterday@example.test');
-    await sweepDailyBonus({ now: new Date('2026-11-17T05:00:00Z') });
+    await sweepDailyBonus({ now: new Date('2026-11-17T05:00:00Z'), claim: true });
     await markBonusHanded(yesterday, '2026-11-17', null, 400, new Date('2026-11-17T05:00:00Z'));
 
     // Текущие сутки: обход и выдача внутри окна — в срез темпа не входят.
     const today = await makeAccount('Сегодняшний', 'today@example.test');
-    await sweepDailyBonus({ now: LATE });
+    await sweepDailyBonus({ now: LATE, claim: true });
     await markBonusHanded(today, TODAY, null, 400, LATE);
 
     const stats = await operationalBonusStats(OWNER, LATE);
@@ -424,7 +429,7 @@ describe('сводка по операционным суткам 05:00→05:00 
 
   it('клетку забрал потребитель — эти очки не наши', async () => {
     const accountId = await makeAccount('Работающий', 'busy@example.test');
-    await sweepDailyBonus({ now: LATE });
+    await sweepDailyBonus({ now: LATE, claim: true });
     await refs.current!
       .update(accountsDailyBonus)
       .set({ claimResult: 2 })
@@ -588,5 +593,187 @@ describe('правда о бонусах: остаток по суткам и н
 
     expect(stats.seriesBroken).toBe(1);
     expect(stats.cells).toEqual([{ cell: 1, points: 400, accounts: 1 }]);
+  });
+});
+
+/**
+ * Сбой ВЕНДОРА в обходе (живой случай 11.12.2026, 04:53–06:35 МСК).
+ *
+ * Вендор отдавал HTTP 500 на `signin/claim` примерно в 92% запросов (код 1406011050),
+ * а обход повторялся каждые 5 минут по всем аккаунтам. Два последствия:
+ *
+ * 1. **Факт забора выпадал из учёта**: сбой считался «ошибкой по аккаунту», строка
+ *    леджера не писалась вовсе, и за сутки у полутора сотен аккаунтов запись просто
+ *    не появлялась — учёт считал их «не обойдёнными», хотя вендор просто лежал.
+ * 2. **Обход долбил лежащий вендор** по всем аккаунтам подряд.
+ */
+describe('обход при сбое вендора', () => {
+  it('факт забора не теряется: строка леджера есть, «забора не было»', async () => {
+    const accountId = await makeAccount('Целый', 'alive@example.test');
+    claim.claimDailyBonus.mockResolvedValue({
+      ok: false,
+      error: 'vendor_unavailable',
+      message: 'HTTP 500',
+      status: 500,
+      vendorCode: 1406011050,
+    });
+
+    const report = await sweepDailyBonus({ now: NOW, claim: true });
+
+    expect(report.failed).toBe(1);
+    expect(report.vendorFailed).toBe(1);
+    // Строка леджера есть: забор не состоялся, но это НЕ «очков нет».
+    const rows = await refs.current!
+      .select({
+        claimResult: accountsDailyBonus.claimResult,
+        remaining: accountsDailyBonus.remaining,
+        points: accountsDailyBonus.points,
+      })
+      .from(accountsDailyBonus)
+      .where(eq(accountsDailyBonus.accountId, accountId));
+    expect(rows.length).toBe(1);
+    expect(rows[0]!.claimResult).toBe(0);
+    expect(rows[0]!.remaining).toBeNull();
+    expect(rows[0]!.points).toBe(0);
+  });
+
+  it('вендор лежит — обход останавливается, а не стучится по всем аккаунтам', async () => {
+    await makeAccount('Первый', 'one@example.test');
+    await makeAccount('Второй', 'two@example.test');
+    await makeAccount('Третий', 'three@example.test');
+    await makeAccount('Четвёртый', 'four@example.test');
+    claim.claimDailyBonus.mockResolvedValue({
+      ok: false,
+      error: 'vendor_unavailable',
+      message: 'HTTP 500',
+      status: 500,
+      vendorCode: 1406011050,
+    });
+
+    const report = await sweepDailyBonus({ now: NOW, claim: true });
+
+    expect(report.aborted).toBe(true);
+    expect(report.vendorFailed).toBe(3);
+    // Обработано 3 аккаунта из 4 — и в журнале это видно раздельно, чтобы «аккаунтов 3»
+    // не читалось как «в пуле 3 аккаунта».
+    expect(report.accounts).toBe(3);
+    expect(report.total).toBe(4);
+    // Долбить лежащий вендор по всем аккаунтам смысла нет.
+    expect(claim.claimDailyBonus).toHaveBeenCalledTimes(3);
+  });
+
+  it('сбой по конкретному аккаунту (не вендор) обход не прерывает', async () => {
+    await makeAccount('Первый', 'one@example.test');
+    await makeAccount('Второй', 'two@example.test');
+    claim.claimDailyBonus.mockImplementation(async (access: string) =>
+      access === 'ACCESS-1'
+        ? {
+            ok: false as const,
+            error: 'http_error' as const,
+            message: 'HTTP 400',
+            status: 400,
+          }
+        : claimAnswer(),
+    );
+
+    const report = await sweepDailyBonus({ now: NOW, claim: true });
+
+    expect(report.aborted).toBe(false);
+    expect(report.vendorFailed).toBe(0);
+    expect(report.failed).toBe(1);
+    expect(report.claimed).toBe(1);
+  });
+});
+
+describe('ленивый забор (решение владельца 15.12.2026)', () => {
+  it('обход по умолчанию НЕ ходит в вендор: забор — в момент выдачи', async () => {
+    await makeAccount('Первый', 'lazy-1@example.test');
+    await makeAccount('Второй', 'lazy-2@example.test');
+
+    const report = await sweepDailyBonus({ now: NOW });
+
+    expect(report.lazy).toBe(true);
+    expect(report.accounts).toBe(0);
+    expect(report.claimed).toBe(0);
+    expect(claim.claimDailyBonus).not.toHaveBeenCalled();
+  });
+
+  it('лимит вендора по сети (429 / 1400011431) обрывает обход, а не идёт дальше', async () => {
+    await makeAccount('Первый', 'limit-1@example.test');
+    await makeAccount('Второй', 'limit-2@example.test');
+    claim.claimDailyBonus.mockResolvedValue({
+      ok: false,
+      error: 'rate_limited',
+      message: 'Too many free accounts are active from your current network.',
+      status: 429,
+      vendorCode: 1400011431,
+    });
+
+    const report = await sweepDailyBonus({ now: NOW, claim: true });
+
+    expect(report.aborted).toBe(true);
+    expect(report.vendorFailed).toBe(1);
+    // Второй аккаунт не трогали: после 429 идти дальше бессмысленно.
+    expect(claim.claimDailyBonus).toHaveBeenCalledTimes(1);
+  });
+
+  it('клетку, которую мы уже забрали и не отдавали, переиспользуем без запроса в вендор', async () => {
+    const id = await makeAccount('Свой', 'reuse@example.test');
+    // Клетка забрана нами сегодня и ещё не отдавалась.
+    await refs.current!.insert(accountsDailyBonus).values({
+      userId: OWNER_ID,
+      accountId: id,
+      usedOn: TODAY,
+      dayNo: 3,
+      points: 400,
+      remaining: 400,
+      status: 3,
+      claimResult: 1,
+      claimId: 'claim-ours',
+    });
+
+    const result = await claimForIssue({
+      userId: OWNER_ID,
+      accountId: id,
+      access: 'ACCESS',
+      timezoneId: 'Europe/Moscow',
+      date: TODAY,
+      now: NOW,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.claim.ours).toBe(true);
+    expect(result.claim.handed).toBe(false);
+    expect(result.claim.points).toBe(400);
+    expect(result.claim.dayNo).toBe(3);
+    // Вендор не звали: клетка уже наша.
+    expect(claim.claimDailyBonus).not.toHaveBeenCalled();
+  });
+
+  it('отказ по лимиту сети в момент выдачи не считается «очков нет» и помечает остыновку', async () => {
+    const id = await makeAccount('Лимит', 'issue-limit@example.test');
+    claim.claimDailyBonus.mockResolvedValue({
+      ok: false,
+      error: 'rate_limited',
+      message: 'Too many free accounts are active from your current network.',
+      status: 429,
+      vendorCode: 1400011431,
+    });
+
+    const result = await claimForIssue({
+      userId: OWNER_ID,
+      accountId: id,
+      access: 'ACCESS',
+      timezoneId: 'Europe/Moscow',
+      date: TODAY,
+      now: NOW,
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error).toBe('rate_limited');
+    expect(result.status).toBe(429);
+    expect(inRateLimitCooldown(NOW.getTime())).toBe(true);
   });
 });

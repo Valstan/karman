@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, desc, eq, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db } from '@/lib/db/client';
 import {
@@ -15,6 +15,7 @@ import { defaultAccountTitle } from '@/lib/accounts/import';
 import { type DailyUsage } from '@/lib/accounts/stats';
 import {
   availableAt,
+  bonusOursByClaimResult,
   dailyResetAfter,
   freeBefore,
   isSpent,
@@ -45,7 +46,6 @@ import {
   type PanelState,
 } from '@/lib/accounts/panel-state';
 import { OWNER_TIMEZONE, panelClaimable } from '@/lib/minimax/panel';
-import { CLAIM_RESULT_CLAIMED } from '@/lib/minimax/claim';
 import {
   WEEKLY_ACTIVATION_LIMIT,
   pointsForIndex,
@@ -115,6 +115,7 @@ const accountColumns = {
   email: accountsAccount.email,
   usedOn: accountsAccount.usedOn,
   usedAt: accountsAccount.usedAt,
+  releasedAt: accountsAccount.releasedAt,
   projectId: accountsAccount.usedProjectId,
   projectName: accountsProject.name,
   lastTokens: accountsAccount.lastTokens,
@@ -130,7 +131,7 @@ function toListItem(
   week?: WeeklyQuota,
   weekTodayIndex: number | null = null,
 ): AccountListItem {
-  const free = availableAt(row.usedAt);
+  const free = availableAt(row.usedAt, row.releasedAt);
   return {
     ...row,
     spent: isSpent(row, now),
@@ -239,9 +240,8 @@ async function accountCheckIns(user: SessionUser): Promise<Map<number, WeeklyChe
 /**
  * Забрали ли сегодняшнюю клетку МЫ (null — судить не по чему).
  *
- * Единственный верный признак — `claim_result` из ответа вендора на забор:
- * 1 — забрали сейчас (мы), 2 — клетку забрали ДО нас (потребитель; обычно это
- * ночь после пропущенного дня, когда клетка вендора ещё стояла на месте).
+ * Правило живёт в `bonusOursByClaimResult` (`lib/accounts/rotation.ts`) — там
+ * оно чистое и покрыто юнит-гейтом. Здесь — только вызов.
  *
  * **Почему не «остаток очков»:** панель остатка НЕ показывает — `points` клетки
  * это её НОМИНАЛ (400 или 1000), а не «сколько осталось» (живая проверка 18.11:
@@ -250,8 +250,7 @@ async function accountCheckIns(user: SessionUser): Promise<Map<number, WeeklyChe
  * свежесть очков определяет, кто забрал клетку.
  */
 function bonusOurs(claimResult: number | null): boolean | null {
-  if (claimResult === null) return null;
-  return claimResult === CLAIM_RESULT_CLAIMED;
+  return bonusOursByClaimResult(claimResult);
 }
 
 /**
@@ -755,6 +754,7 @@ export async function activateAccount(
         id: accountsAccount.id,
         usedOn: accountsAccount.usedOn,
         usedAt: accountsAccount.usedAt,
+        releasedAt: accountsAccount.releasedAt,
       })
       .from(accountsAccount)
       .where(and(eq(accountsAccount.id, input.id), ownership(user, accountsAccount.userId)))
@@ -764,8 +764,14 @@ export async function activateAccount(
     // Окно ещё открыто → продолжение той же сессии: окно не сдвигается, строка
     // Сессия ещё открыта → продолжение той же сессии: окно не сдвигается,
     // строка журнала та же. Сессия истекла (или активации не было) → новая.
+    //
+    // ⚠️ Отменённая выдача (`released_at`) — это НЕ продолжение сессии, а новая
+    // сессия: прошлую отменили (очки целы, сессия сорвалась), теперь аккаунт
+    // отдают заново. Без этой оговорки «продолжение» держало бы журнал и окно
+    // старой выдачи, и второй раз тот же аккаунт ушёл бы «продолжением».
     const sessionOpen =
       account.usedAt !== null &&
+      account.releasedAt === null &&
       dailyResetAfter(new Date(account.usedAt)).getTime() > now.getTime();
     // Сожжён ли суточный бонус: пока сессия открыта — сброс не наступил, значит
     // повторная активация очков не даёт (чек-ин в сутки один).
@@ -879,6 +885,8 @@ export async function activateAccount(
       .set({
         usedOn: sessionUsedOn,
         usedAt: sessionUsedAt,
+        // Новая выдача — метка «выдачу отменили» снимается: аккаунт снова в работе.
+        releasedAt: null,
         lastTokens: rowTokens,
         ...(projectPatch !== undefined ? { usedProjectId: projectPatch } : {}),
         updatedAt: usedAt,
@@ -887,7 +895,14 @@ export async function activateAccount(
         options?.onlyIfFree
           ? and(
               myAccount(user, input.id),
-              or(isNull(accountsAccount.usedAt), lt(accountsAccount.usedAt, cutoff)),
+              or(
+                isNull(accountsAccount.usedAt),
+                lt(accountsAccount.usedAt, cutoff),
+                // ⚠️ Отменённая выдача (`released_at`): аккаунт свободен, даже если
+                // `used_at` свежий. Без этой оговорки освобождённый аккаунт нельзя
+                // было бы отдать снова — гвард «только свободные» его отсекал.
+                isNotNull(accountsAccount.releasedAt),
+              ),
             )
           : myAccount(user, input.id),
       )

@@ -9,11 +9,73 @@ import {
   CLAIM_RESULT_ALREADY,
   CLAIM_RESULT_CLAIMED,
   claimDailyBonus,
+  type ClaimError,
 } from '@/lib/minimax/claim';
 import { liveAccessToken } from './account-tokens';
 import { accountingView, accountingViewAll } from './accounting';
 import { formatShortDate } from '@/lib/format';
 import type { SessionUser } from '@/lib/auth/rbac';
+
+/**
+ * Сколько сбоев вендора подряд обрывают обход.
+ *
+ * Обход повторяется каждые 5 минут. Если вендор лежит (живой случай 11.12.2026:
+ * HTTP 500 на `signin/claim` в 92% запросов), обход не должен стучаться в него по
+ * всем аккаунтам подряд: толку нет, а вендор только сильнее ляжет. Три отказа
+ * подряд ⇒ вендор недоступен, обход останавливается и ждёт следующего прогона.
+ */
+export const VENDOR_FAILURE_ABORT = 3;
+
+/**
+ * Пауза между заборами в обходе (мс).
+ *
+ * Живая находка 15.12.2026: вендор режет серию заборов лимитом по сети
+ * (`HTTP 429`, код 1400011431 — «Too many free accounts are active from your current
+ * network»). Обход, который идёт по всем аккаунтам подряд без паузы, сам себя
+ * загоняет в этот лимит. Пауза между попытками — часть схемы «забор ленивый».
+ */
+export const SWEEP_CLAIM_PAUSE_MS = 1500;
+
+/**
+ * Пауза после отказа по лимиту (мс) — backoff перед следующей попыткой.
+ */
+export const RATE_LIMIT_BACKOFF_MS = 30_000;
+
+/**
+ * Сколько секунд после отказа по лимиту вендора НЕ пытаемся забирать снова.
+ *
+ * Лимит сети сбрасывается не мгновенно: сразу после 429 следующий запрос обычно
+ * тоже 429. Пауза нужна и выдаче (она зовёт вендор на каждого кандидата).
+ */
+export const RATE_LIMIT_COOLDOWN_MS = 120_000;
+
+/** Пауза (мс) — обёртка над `setTimeout`, чтобы ждать можно было в тестах. */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Когда вендор в последний раз отказал по лимиту сети (мс, 0 — не отказывал).
+ *
+ * Нужен выдаче: после 429 следующий запрос обычно тоже 429, поэтому сразу после
+ * отказа по лимиту мы НЕ стучимся к вендору, а ждём остыновки (`RATE_LIMIT_COOLDOWN_MS`).
+ */
+let rateLimitedAt = 0;
+
+/** Отметка «вендор только что отказал по лимиту» — для выдачи и обхода. */
+export function noteRateLimited(at: number = Date.now()): void {
+  rateLimitedAt = at;
+}
+
+/** Идёт ли сейчас остыновка после отказа по лимиту вендора. */
+export function inRateLimitCooldown(now: number = Date.now()): boolean {
+  return rateLimitedAt > 0 && now - rateLimitedAt < RATE_LIMIT_COOLDOWN_MS;
+}
+
+/** Сбросить отметку (после успешного забора — лимит нас больше не держит). */
+export function clearRateLimited(): void {
+  rateLimitedAt = 0;
+}
 
 /**
  * Ежесуточный забор бонусов MiniMax + забор в момент выдачи.
@@ -68,7 +130,9 @@ import type { SessionUser } from '@/lib/auth/rbac';
 export type DailyBonusSweepReport = {
   /** Московская дата суток. */
   date: string;
-  /** Сколько аккаунтов прошли обход. */
+  /** Сколько аккаунтов ВСЕГО под обходом. */
+  total: number;
+  /** Сколько аккаунтов прошли обход (при досрочной остановке — меньше `total`). */
   accounts: number;
   /** Забрали сейчас (`claim_result = 1`). */
   claimed: number;
@@ -78,12 +142,28 @@ export type DailyBonusSweepReport = {
   skipped: number;
   /** Вендор не ответил или ответил отказом. */
   failed: number;
+  /**
+   * Из них — сбой ВЕНДОРА (5xx или сеть), а не ошибка по аккаунту.
+   *
+   * Разница принципиальная: сбой вендора не говорит ничего об аккаунтах, и
+   * обход не должен ни выбрасывать аккаунты, ни долбить вендор (живой случай
+   * 11.12.2026: HTTP 500 на `signin/claim` в 92% запросов, обход повторялся
+   * каждые 5 минут по всем аккаунтам).
+   */
+  vendorFailed: number;
+  /** Обход остановлен досрочно: вендор лежит, дальше идти бессмысленно. */
+  aborted: boolean;
   /** Сколько очков в банке по итогу обхода (номинал сегодняшних клеток). */
   points: number;
   /** Клетка → сколько аккаунтов. */
   byCell: Record<number, number>;
   /** Аккаунты, у которых забор удался (забрали или уже было). */
   ids: number[];
+  /**
+   * Обход шёл в ленивом режиме: клетки у вендора не забирались (забор — в момент
+   * выдачи). Решение владельца 15.12.2026.
+   */
+  lazy?: boolean;
 };
 
 export type DailyBonusSweepOptions = {
@@ -91,6 +171,19 @@ export type DailyBonusSweepOptions = {
   userId?: number;
   /** Не больше скольки аккаунтов за обход (0 — без ограничения). Нужен для пробы. */
   limit?: number;
+  /**
+   * Забирать ли клетки у вендора.
+   *
+   * **По умолчанию — НЕТ** (решение владельца 15.12.2026: «забор ленивый — суточную
+   * клетку забирать в момент реальной потребности»). Массовый обход в 05:00 МСК
+   * ходит по всем аккаунтам и сам упирается в лимит вендора по сети
+   * (`HTTP 429`, код 1400011431): 15.12.2026 пул из 179 аккаунтов дал 25 отказов
+   * подряд и ноль очков. Клетка теперь берётся в момент выдачи
+   * (`claimForIssue`), а обход по умолчанию лишь сверяет учёт.
+   *
+   * Ручной забор по всему пулу — осознанный режим (`claim: true`).
+   */
+  claim?: boolean;
   /** Текущий момент (тесты). */
   now?: Date;
 };
@@ -119,19 +212,38 @@ export async function sweepDailyBonus(
 
   const report: DailyBonusSweepReport = {
     date,
+    total: accounts.length,
     accounts: 0,
     claimed: 0,
     already: 0,
     skipped: 0,
     failed: 0,
+    vendorFailed: 0,
+    aborted: false,
     points: 0,
     byCell: {},
     ids: [],
   };
 
+  // ЛЕНИВЫЙ РЕЖИМ (решение владельца 15.12.2026): суточную клетку забираем в момент
+  // реальной потребности — в момент выдачи аккаунта (`claimForIssue`). Массовый
+  // обход по всему пулу в 05:00 МСК не идёт: вендор режет такую серию лимитом по сети
+  // (`HTTP 429`, код 1400011431), и пул из полутора сотен аккаунтов превращается в
+  // 25 отказов подряд и ноль очков. Обход по умолчанию НИЧЕГО не забирает и в вендор
+  // НЕ ходит.
+  if (options.claim !== true) {
+    report.lazy = true;
+    return report;
+  }
+
   for (const account of accounts) {
     if (options.limit && report.ids.length >= options.limit) break;
     report.accounts += 1;
+
+    // Пауза между попытками: серия заборов подряд — это ровно то, что вендор режет.
+    if (report.accounts > 1) {
+      await sleep(SWEEP_CLAIM_PAUSE_MS);
+    }
 
     // ОДИН сбойный аккаунт не должен обрывать весь обход: у остальных без забора
     // клетка вендора не сдвинется, и серия дней подряд у них порвётся. Поэтому тело
@@ -150,6 +262,30 @@ export async function sweepDailyBonus(
       const claim = await claimDailyBonus(access, OWNER_TIMEZONE);
       if (!claim.ok) {
         report.failed += 1;
+        // Лимит вендора по сети (`HTTP 429`, код 1400011431) — это НЕ отказ по
+        // аккаунту: сеть исчерпала лимит «активных» аккаунтов. Дальше идти бессмысленно
+        // (каждый следующий запрос — ещё один 429), поэтому обход останавливается, а
+        // выдаче объявляется остыновка.
+        if (claim.error === 'rate_limited') {
+          report.vendorFailed += 1;
+          report.aborted = true;
+          noteRateLimited();
+          await sleep(RATE_LIMIT_BACKOFF_MS);
+          break;
+        }
+        // Сбой ВЕНДОРА — не ошибка по аккаунту. Факт забора не теряем: пишем в
+        // леджер строку «забора не было» (иначе у полутора сотен аккаунтов запись
+        // за сутки просто выпадала, и учёт считал их «не обойдёнными»).
+        if (claim.error === 'vendor_unavailable') {
+          report.vendorFailed += 1;
+          await markBonusVendorFailure(account.userId, account.id, date, now);
+          // Вендор лежит — не долбим его по всем аккаунтам: после трёх подряд
+          // таких отказов обход останавливаем (следующий прогон — по расписанию).
+          if (report.vendorFailed >= VENDOR_FAILURE_ABORT) {
+            report.aborted = true;
+            break;
+          }
+        }
         continue;
       }
 
@@ -349,6 +485,59 @@ async function writeBonusRow(row: BonusRowWrite): Promise<void> {
 }
 
 /**
+ * Отметить: забор не состоялся из-за вендора.
+ *
+ * Факт забора не теряется: у аккаунта появляется строка леджера с признаком
+ * «забора не было» (`claim_result = 0`, остаток не знаем). Раньше сбой вендора
+ * просто не писал ничего, и за сутки у полутора сотен аккаунтов запись выпадала
+ * целиком — учёт считал их «не обойдёнными», хотя вендор просто лежал.
+ *
+ * Хорошая строка (забор состоялся, клетка отдана) НЕ затирается: сбой вендора не
+ * должен стирать факт забора. Поэтому здесь только вставка, если строки нет.
+ */
+export async function markBonusVendorFailure(
+  userId: number,
+  accountId: number,
+  date: string,
+  now: Date = new Date(),
+): Promise<void> {
+  const [existing] = await db
+    .select({ id: accountsDailyBonus.id })
+    .from(accountsDailyBonus)
+    .where(
+      and(
+        eq(accountsDailyBonus.accountId, accountId),
+        eq(accountsDailyBonus.usedOn, date),
+      ),
+    )
+    .limit(1);
+  if (existing) {
+    // Строка есть — факт забора важнее сбоя; трогаем только отметку «когда видели».
+    await db
+      .update(accountsDailyBonus)
+      .set({ checkedAt: now.toISOString() })
+      .where(eq(accountsDailyBonus.id, existing.id));
+    return;
+  }
+  await db.insert(accountsDailyBonus).values({
+    userId,
+    accountId,
+    usedOn: date,
+    dayNo: 0,
+    points: 0,
+    // Остаток не знаем: вендор не ответил, а не «очков нет».
+    remaining: null,
+    status: 0,
+    // 0 — забора не было (в отличие от 1 «забрали мы» и 2 «забрали до нас»).
+    claimResult: 0,
+    claimId: null,
+    expireAt: null,
+    claimedAt: now.toISOString(),
+    checkedAt: now.toISOString(),
+  });
+}
+
+/**
  * Кому принадлежит клетка по идентификатору забора вендора.
  *
  * `ours` — клетку забрали мы (утренний обход или забор при выдаче): очки наши, и если
@@ -386,9 +575,48 @@ export async function claimOwnership(
   };
 }
 
+/**
+ * Своя свежая клетка за сегодня, которую ещё не отдавали.
+ *
+ * Ищем в леджере по аккаунту и московской дате: строка, где `claim_result = 1`
+ * (забрали МЫ) и `handed_at` пуст (не отдавали). Если такая есть — клетку можно
+ * отдать без нового обращения к вендору.
+ */
+async function reusableCell(
+  accountId: number,
+  date: string,
+): Promise<{ dayNo: number; points: number; claimId: string | null; expireAt: string | null } | null> {
+  const [row] = await db
+    .select({
+      dayNo: accountsDailyBonus.dayNo,
+      points: accountsDailyBonus.points,
+      claimId: accountsDailyBonus.claimId,
+      expireAt: accountsDailyBonus.expireAt,
+      claimResult: accountsDailyBonus.claimResult,
+      handedAt: accountsDailyBonus.handedAt,
+    })
+    .from(accountsDailyBonus)
+    .where(
+      and(
+        eq(accountsDailyBonus.accountId, accountId),
+        eq(accountsDailyBonus.usedOn, date),
+        eq(accountsDailyBonus.claimResult, CLAIM_RESULT_CLAIMED),
+      ),
+    )
+    .limit(1);
+  if (!row || row.handedAt !== null) return null;
+  // Клетка без очков — брать нечего (взять её у вендора ещё можно).
+  if ((row.points ?? 0) <= 0) return null;
+  return {
+    dayNo: row.dayNo ?? 0,
+    points: row.points ?? 0,
+    claimId: row.claimId,
+    expireAt: row.expireAt,
+  };
+}
+
 /** Факт забора при выдаче — что вендор ответил и чья это клетка. */
-export type IssueClaim = {
-  /** Клетку забрали МЫ и её ещё не отдавали → аккаунт можно отдавать. */
+export type IssueClaim = {  /** Клетку забрали МЫ и её ещё не отдавали → аккаунт можно отдавать. */
   ours: boolean;
   /** Эту клетку уже отдавали потребителю. */
   handed: boolean;
@@ -404,6 +632,20 @@ export type IssueClaim = {
   expireAt: string | null;
 };
 
+/** Итог забора при выдаче — с честной причиной, если забора не было. */
+export type ClaimForIssueResult =
+  | { ok: true; claim: IssueClaim }
+  | {
+      ok: false;
+      /** Что именно сломалось: `vendor_unavailable` — вендор не ответил (5xx/сеть). */
+      error: ClaimError;
+      message?: string;
+      /** HTTP-статус ответа вендора — в аудит и в разбор причин. */
+      status?: number;
+      /** Код вендора из `base_resp.status_code` (например 1406011050). */
+      vendorCode?: number;
+    };
+
 /**
  * Забрать бонус аккаунта В МОМЕНТ ВЫДАЧИ и понять, чья это клетка.
  *
@@ -415,7 +657,9 @@ export type IssueClaim = {
  * Возвращает `ours: false`, когда клетку забрали не мы (очки у потребителя и потрачены)
  * или когда её уже отдавали: такой аккаунт уходит в конец очереди, а мы берём следующий.
  *
- * Отказ вендора — это «не знаю», а не «очков нет»: вызывающий решает сам.
+ * Отказ вендора — это «не знаю», а не «очков нет»: вызывающий решает сам. Поэтому в
+ * отказе остаются HTTP-статус и код вендора — по ним видно, чей сбой стоит за
+ * отказом (живой случай 11.12: HTTP 500 и код 1406011050).
  */
 export async function claimForIssue(params: {
   userId: number;
@@ -425,10 +669,50 @@ export async function claimForIssue(params: {
   /** Московская дата (ключ строки леджера). */
   date: string;
   now?: Date;
-}): Promise<{ ok: true; claim: IssueClaim } | { ok: false; error: 'vendor' }> {
+}): Promise<ClaimForIssueResult> {
   const now = params.now ?? new Date();
+
+  // ПЕРЕИСПОЛЬЗОВАНИЕ (решение владельца 15.12.2026: «уже полученные токены
+  // переиспользовать вместо повторного claim»).
+  //
+  // Если клетку забрали МЫ и её ещё не отдавали — вендору звонить не нужно: клетка
+  // наша и свежая, леджер её знает. Лишний `signin/claim` — это лишний запрос в
+  // сеть, а сеть у вендора под лимитом (код 1400011431). Поэтому сначала смотрим
+  // леджер, и только если своей свежей клетки нет — идём к вендору.
+  const reused = await reusableCell(params.accountId, params.date);
+  if (reused) {
+    return {
+      ok: true,
+      claim: {
+        ours: true,
+        handed: false,
+        dayNo: reused.dayNo,
+        points: reused.points,
+        claimId: reused.claimId,
+        claimResult: CLAIM_RESULT_CLAIMED,
+        expireAt: reused.expireAt,
+      },
+    };
+  }
+
   const claim = await claimDailyBonus(params.access, params.timezoneId);
-  if (!claim.ok) return { ok: false, error: 'vendor' };
+  if (!claim.ok) {
+    if (claim.error === 'rate_limited') {
+      // Лимит вендора по сети: помечаем остыновку, чтобы следующая выдача не
+      // стучалась в него подряд (backoff).
+      noteRateLimited(now.getTime());
+    } else {
+      clearRateLimited();
+    }
+    return {
+      ok: false,
+      error: claim.error,
+      message: claim.message,
+      status: claim.status,
+      vendorCode: claim.vendorCode,
+    };
+  }
+  clearRateLimited();
 
   const { claim_result, claim_id, day_no, points, expire_at_ms, panel } = claim.data;
   const today = panel?.days.find((day) => day.is_today) ?? null;
@@ -524,6 +808,46 @@ export async function markBonusHanded(
       handedPoints: points,
       // Остаток НЕ трогаем: это «сколько очков лежит по нашим данным», а не
       // «сколько отдали». Помечать аккаунт пустым (остаток = 0) — дело сторожа.
+    })
+    .where(eq(accountsDailyBonus.id, row.id));
+}
+
+/**
+ * Записать настоящий остаток очков аккаунта (панель `credit/details`).
+ *
+ * `remaining` в леджере — это «остаток по панели (сколько ещё не потрачено);
+ * null — не знаем» (так и написано в схеме миграции 0035). Номинал клетки
+ * (400/1000) — другое число: это сколько даёт клетка, а не сколько осталось.
+ *
+ * Поэтому остаток пишет ТОТ, кто его знает: выдача (она читает панель). Обход в
+ * 05:00 МСК остаток не знает и не выдумывает его.
+ *
+ * Ноль в остатке — честный факт панели: аккаунт без очков (он не «мёртвый», просто
+ * сегодняшние очки потрачены, а завтра придёт новый грант).
+ */
+export async function markBonusRemaining(
+  accountId: number,
+  date: string,
+  remaining: number | null,
+  now: Date = new Date(),
+): Promise<void> {
+  const [row] = await db
+    .select({ id: accountsDailyBonus.id })
+    .from(accountsDailyBonus)
+    .where(
+      and(
+        eq(accountsDailyBonus.accountId, accountId),
+        eq(accountsDailyBonus.usedOn, date),
+      ),
+    )
+    .limit(1);
+  if (!row) return;
+  await db
+    .update(accountsDailyBonus)
+    .set({
+      remaining: remaining === null ? null : Math.round(remaining),
+      // Отметка «когда последний раз видели состояние по панели» — сейчас.
+      checkedAt: now.toISOString(),
     })
     .where(eq(accountsDailyBonus.id, row.id));
 }
@@ -751,7 +1075,9 @@ export async function operationalBonusStats(
     collectedPoints: today?.collectedPoints ?? 0,
     consumerTaken: today?.consumerClaimed ?? 0,
     consumerTakenPoints: today?.consumerClaimedPoints ?? 0,
+    failed: today?.failed ?? 0,
     claimedAccounts: today?.claimedAccounts ?? 0,
+    visitedAccounts: today?.visitedAccounts ?? 0,
     handed: today?.handed ?? 0,
     handedPoints: today?.handedPoints ?? 0,
     stockPoints: report.balance.points,

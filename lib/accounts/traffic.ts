@@ -93,14 +93,30 @@ export type TrafficStats = {
   consumerTaken: number;
   /** Сколько аккаунтов активировано вручную (владельцем) и отдано ему. */
   manual: number;
-  /** Сколько очков «в работе»: отдали, сгорание не зафиксировано. */
-  inWork: number;
+  /**
+   * Сколько АККАУНТОВ в работе: очки отданы, сгорание не зафиксировано.
+   *
+   * ⚠️ Раньше в это поле клали `inWorkCells` — клетки вендора, а подпись на
+   * экране говорила «аккаунтов» (на бою: «1 468 аккаунтов» при 181 аккаунте
+   * в системе). Клетки и очки — отдельные поля ниже.
+   */
+  inWorkAccounts: number;
+  /** Сколько КЛЕТОК в работе. */
+  inWorkCells: number;
+  /** Сколько ОЧКОВ в работе. */
+  inWorkPoints: number;
   /** Остаток очков в банке: наши клетки, которые мы ещё не отдали. */
   balancePoints: number;
   /** Сколько аккаунтов держат остаток. */
   balanceAccounts: number;
-  /** Из них — клетки прошлых суток (номинал, который не отдан). */
+  /** Сколько КЛЕТОК в остатке (знаменатель клеток, а не аккаунтов). */
+  balanceCells: number;
+  /** Из остатка — клетки ТЕКУЩИХ суток (их ещё можно отдать). */
+  balanceFreshPoints: number;
+  /** Из остатка — клетки прошлых суток (номинал, который не отдан). */
   balanceOlderPoints: number;
+  /** Сколько заборов не состоялось за сутки (вендор не ответил). */
+  failed: number;
   /** Последние выдачи — свежие сверху. */
   recent: TrafficIssue[];
 };
@@ -298,7 +314,10 @@ export function trafficLines(
       `сгорело ${formatNumber(stats.spentPoints)} очков (фактический расход)`,
   });
 
-  const handedParts = [`${formatNumber(stats.handed)} на ${formatNumber(stats.handedPoints)} очков`];
+  const handedParts = [
+    `${formatNumber(stats.handed)} ${plural(stats.handed, 'аккаунт', 'аккаунта', 'аккаунтов')} на ` +
+      `${formatNumber(stats.handedPoints)} очков`,
+  ];
   if (stats.consumerTaken > 0) {
     handedParts.push(`клетку забрал потребитель — ${formatNumber(stats.consumerTaken)}`);
   }
@@ -310,12 +329,13 @@ export function trafficLines(
     value: handedParts.join(' · '),
   });
 
-  if (stats.inWork > 0) {
+  if (stats.inWorkAccounts > 0) {
     lines.push({
       label: 'В работе',
       value:
-        `${formatNumber(stats.inWork)} ${plural(stats.inWork, 'аккаунт', 'аккаунта', 'аккаунтов')} — ` +
-        'очки отданы, сгорание не зафиксировано',
+        `${formatNumber(stats.inWorkAccounts)} ${plural(stats.inWorkAccounts, 'аккаунт', 'аккаунта', 'аккаунтов')} · ` +
+        `${formatNumber(stats.inWorkCells)} ${plural(stats.inWorkCells, 'клетка', 'клетки', 'клеток')} на ` +
+        `${formatNumber(stats.inWorkPoints)} очков — очки отданы, сгорание не зафиксировано`,
     });
   }
 
@@ -324,9 +344,8 @@ export function trafficLines(
     value:
       `${formatNumber(stats.balancePoints)} очков на ${formatNumber(stats.balanceAccounts)} ` +
       plural(stats.balanceAccounts, 'аккаунте', 'аккаунтах', 'аккаунтах') +
-      (stats.balanceOlderPoints > 0
-        ? ` (из них ${formatNumber(stats.balanceOlderPoints)} — с прошлых суток)`
-        : '') +
+      ` (${formatNumber(stats.balanceCells)} ${plural(stats.balanceCells, 'клетка', 'клетки', 'клеток')})` +
+      ` — сегодня ${formatNumber(stats.balanceFreshPoints)}, с прошлых суток ${formatNumber(stats.balanceOlderPoints)}` +
       ` · готовы к выдаче ${formatNumber(pool.ready)}`,
   });
 

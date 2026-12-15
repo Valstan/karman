@@ -45,6 +45,11 @@ const DAILY_BONUS_HOUR_MSK = Number(process.env.MINIMAX_DAILY_BONUS_HOUR_MSK || 
 // Повтор забора, если он не удался (приложение ещё поднимается после деплоя, сеть
 // моргнула). Раньше был один шанс: упал — жди до завтра, и сутки обхода не было.
 const DAILY_BONUS_RETRY_MS = Number(process.env.MINIMAX_DAILY_BONUS_RETRY_MS || 5 * 60_000);
+// Освобождение аккаунтов, чья сессия сорвалась (живой случай 11.12.2026).
+// Проверка раз в пять минут: за проход приложение осматривает пачку аккаунтов,
+// отданных, но не начатых, и возвращает в оборот те, чьи очки целы (судь —
+// панель `credit/details`).
+const RELEASE_CHECK_MS = Number(process.env.MINIMAX_RELEASE_CHECK_MS || 5 * 60_000);
 // Каталог состояния воркера: маркер «обход за московские сутки уже был». Живёт рядом
 // с пользователем сервиса (valstan) и переживает деплой: без него каждый рестарт
 // воркера дёргал бы вендора заново (забор по 136 аккаунтам), а владелец просил
@@ -175,6 +180,32 @@ function startDailyBonusLoop() {
   // повторён. Плюс точный таймер на 05:00 МСК — чтобы обход начинался вовремя.
   setInterval(tick, DAILY_BONUS_CHECK_MS);
   setTimeout(tick, dailyBonusTimePassed() ? 0 : msUntilDailyBonus());
+}
+
+/**
+ * Освобождение аккаунтов, чья сессия СОРВАЛАСЬ (живой случай 11.12.2026).
+ *
+ * КАРМАН помечает аккаунт занятым при выдаче, и раньше метку было некому снять:
+ * аккаунт, который отдали и сразу бросили (вендор лежал, сессия рвалась), числился
+ * занятым сутки. За одну ночь пул из 181 аккаунта ушёл в «занятые», и взять было
+ * нечего — все нитки падали с 50110 «квота модели исчерпана».
+ *
+ * Теперь приложение возвращает в оборот те аккаунты, чьи очки ЦЕлы (по панели
+ * `credit/details`): очки не тронули ⇒ сессия сорвалась ⇒ держать аккаунт незачем.
+ * Панель не ответила — «не знаем», ничего не трогаем.
+ */
+function startReleaseLoop() {
+  const tick = async () => {
+    try {
+      const res = await postInternal('/api/internal/minimax/release-check', {});
+      if (!res.ok) log('release-check HTTP', res.status, '— повтор через 5 мин');
+    } catch (error) {
+      log('release-check error', String(error));
+    }
+  };
+  setInterval(tick, RELEASE_CHECK_MS);
+  // Первый проход — не сразу: пусть приложение поднимется и накопит состояние.
+  setTimeout(tick, 60_000);
 }
 
 /**
@@ -311,6 +342,7 @@ if (isEntryPoint) {
     log(`старт: base=${BASE}, dispatch каждые ${DISPATCH_INTERVAL_MS}ms, забор бонусов в ${DAILY_BONUS_HOUR_MSK}:00 МСК, poll timeout ${POLL_TIMEOUT_S}s`);
     startDispatchLoop();
     startDailyBonusLoop();
+    startReleaseLoop();
     startPollLoop();
   }
 }

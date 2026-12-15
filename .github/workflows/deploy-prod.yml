@@ -43,7 +43,14 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Живой замер 15.12.2026: канал от раннера Actions до боевой машины идёт
+    # ~10 КБ/с (с машины владельца — 3.3 МБ/с, то есть дело в маршруте раннера, не
+    # в машине). Артефакт — ~18 МБ ⇒ доставка занимает ~30 минут, и старый
+    # потолок в 20 минут убивал джоб НА ПОЛУПУТИ, оставляя боевой релиз прежним.
+    # Потолок поднят до 90 минут: доставка + распаковка + рестарт + уборка.
+    # Медленный канал — не причина молчать: шаг теперь печатает, что именно
+    # происходит, и падение читается как «хост недоступен», а не «ошибка пересадки».
+    timeout-minutes: 90
     # G322: шаг без `shell: bash` идёт под `bash -e {0}` БЕЗ pipefail — `ssh … | sed`
     # был бы зелёным при любом исходе ssh. С явным shell раннер добавляет `-o pipefail`.
     defaults:
@@ -127,6 +134,12 @@ jobs:
             IdentitiesOnly yes
             StrictHostKeyChecking yes
             ServerAliveInterval 30
+            # G-14.12: без ConnectTimeout транспортный обрыв ВИСИТ молча ~2 мин
+            # 15 с (дефолт — таймаут TCP на стороне ядра), и шаг падает с
+            # непонятным «scp: Connection closed» (код 255). С явным таймаутом
+            # связь рвётся за 30 с и сразу говорит, что не доехали.
+            ConnectTimeout 30
+            ConnectionAttempts 2
           CFG
           chmod 600 ~/.ssh/config
 
@@ -144,10 +157,63 @@ jobs:
       # Пропуск гварда был возможен только потому, что состояние спрашивать
       # было негде.
       - name: Migration guard (журнал схемы)
+        env:
+          # Для проверки доступности хоста. Сам хост и порт в лог НЕ печатаются
+          # (D-038: координаты боевой машины — не в публичном логе); печатается
+          # только вердикт «отвечает / не отвечает».
+          DEPLOY_SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
+          DEPLOY_SSH_PORT: ${{ vars.DEPLOY_SSH_PORT }}
         run: |
           set -euo pipefail
           JOURNAL="$RUNNER_TEMP/migration-journal.tsv"
-          scp -q scripts/migration_journal.sh karman:/tmp/karman-migration-journal.sh
+          # G-14.12: ТРАНСПОРТ ≠ СХЕМА. Прежде `scp` шёл под `set -e` без
+          # присмотра, и обрыв связи ронял шаг с «scp: Connection closed» (код
+          # 255) — а собственная диагностика шага («Журнал миграций на проде
+          # недоступен») не печаталась НИКОГДА, потому что до неё не доходили.
+          # Живой случай 14.12.2026: деплой c142c96 упал так на второй минуте,
+          # и по логу не было видно, что до боевой машины просто не доехали
+          # (бокс был выключен у хостера).
+          # Теперь: сперва ПРОВЕРКА ДОСТУПНОСТИ хоста, потом scp с РЕТРАЯМИ, и
+          # транспортный обрыв — отдельный явный диагноз («хост недоступен»),
+          # а не «ошибка пересадки». Состояние схемы при этом НЕИЗВЕСТНО:
+          # говорить «миграция не применена» нельзя.
+          if [ -z "${DEPLOY_SSH_HOST:-}" ] || [ -z "${DEPLOY_SSH_PORT:-}" ]; then
+            echo "::error::Не заданы secrets.DEPLOY_SSH_HOST / vars.DEPLOY_SSH_PORT — проверять доступность хоста нечем."
+            exit 1
+          fi
+          # Порядок: доступность ssh-порта → доставка хелпера журнала → ретрай.
+          # Три попытки: edge myjino умеет фильтровать отдельные IP (G8), и такое
+          # проходит само, если подождать.
+          delivered=0
+          attempt=1
+          max_attempts=3
+          while [ "$attempt" -le "$max_attempts" ]; do
+            if timeout 15 bash -c "</dev/tcp/${DEPLOY_SSH_HOST}/${DEPLOY_SSH_PORT}" 2>/dev/null; then
+              echo "ssh-порт боевой машины отвечает (попытка $attempt/$max_attempts)"
+              set +e
+              scp -q scripts/migration_journal.sh karman:/tmp/karman-migration-journal.sh
+              rc=$?
+              set -e
+              if [ "$rc" = "0" ]; then
+                delivered=1
+                break
+              fi
+              echo "::warning::scp не доставил хелпер журнала (код $rc) — связь рвётся после рукопожатия."
+            else
+              echo "::warning::ssh-порт боевой машины НЕ отвечает (попытка $attempt/$max_attempts) — хост выключен, порт закрыт или трафик фильтруется."
+            fi
+            attempt=$((attempt + 1))
+            if [ "$attempt" -le "$max_attempts" ]; then
+              echo "::warning::Пауза 20 с и повтор."
+              sleep 20
+            fi
+          done
+          if [ "$delivered" != "1" ]; then
+            echo "::error::ХОСТ НЕДОСТУПЕН: за $max_attempts попытки до боевой машины не доехали."
+            echo "::error::Состояние миграций на проде НЕ ПРОВЕРЕНО. Это НЕ «миграция не применена» и НЕ «код уехал без схемы»: артефакт на прод не доставлен, живой релиз не тронут."
+            echo "::error::Что делать: проверить у хостера, включён ли VPS (прецедент 10.10 — простой 12 ч из-за неоплаты хостинга), потом перезапустить прогон: gh run rerun <run-id> --failed"
+            exit 1
+          fi
           set +e
           ssh karman 'bash /tmp/karman-migration-journal.sh list' > "$JOURNAL" 2>/dev/null
           rc=$?
@@ -370,6 +436,19 @@ jobs:
           # `show` вместо `status`: состояние и счётчик падений без путей и журнала.
           # G315: stderr ssh-клиента (хост и порт при обрыве) в лог не идёт; stderr
           # удалённых команд и так пуст — их stdout едет через redact.
-          ssh karman "sudo systemctl show karman -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts" 2>/dev/null | redact || true
+          # G-14.12: пустой ответ — это ТОЖЕ диагноз, а не «сервис молчит»:
+          # при обрыве транспорта ssh молча отдаёт пустоту, и шаг выглядит зелёным.
+          # Теперь пустота означает «логи не получены», и это сказано прямо.
+          STATE="$(ssh karman "sudo systemctl show karman -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts" 2>/dev/null | redact || true)"
+          if [ -n "$STATE" ]; then
+            echo "$STATE"
+          else
+            echo "::error::Состояние сервиса на проде НЕ получено — транспорт недоступен (та же причина, что и в шаге выше)."
+          fi
           # `-o cat` — только сообщение, без метки времени и хостнейма в каждой строке.
-          ssh karman "sudo journalctl -u karman -n 80 --no-pager -o cat" 2>/dev/null | redact || true
+          LOG="$(ssh karman "sudo journalctl -u karman -n 80 --no-pager -o cat" 2>/dev/null | redact || true)"
+          if [ -n "$LOG" ]; then
+            echo "$LOG"
+          else
+            echo "::error::Журнал прод-сервиса НЕ получен — транспорт недоступен."
+          fi

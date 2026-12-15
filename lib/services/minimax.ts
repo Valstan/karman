@@ -21,7 +21,14 @@ import {
   type AccessHandover,
 } from '@/lib/services/account-tokens';
 import { moscowToday } from '@/lib/accounts/rotation';
-import { claimForIssue, markBonusHanded } from '@/lib/services/minimax-daily-bonus';
+import {
+  claimForIssue,
+  markBonusHanded,
+  markBonusRemaining,
+  type ClaimForIssueResult,
+} from '@/lib/services/minimax-daily-bonus';
+import { readBalance } from '@/lib/minimax/balance';
+import { releaseCandidates, releaseUnspentAccount, releaseUnspentCandidates } from '@/lib/services/minimax-release';
 import { markCellSpent } from '@/lib/services/accounting';
 import { timezoneForRoom } from '@/lib/services/minimax-daily';
 import { pointsForIndex, weeklyQuota } from '@/lib/accounts/weekly';
@@ -178,11 +185,29 @@ async function ensureJournalProject(ownerId: number, name: string): Promise<{ id
   });
 }
 
-/** Разбор токена комнаты: кто зовёт, чей пул, кому в журнал. */
-async function resolveCaller(
+/**
+ * Кто зовёт машинный контур пула: токен комнаты → владелец пула.
+ *
+ * Правило ОДНО место: и выдача (`resolveCaller`), и приём аккаунтов
+ * (`lib/services/minimax-intake.ts`) спрашивают владельца ЗДЕСЬ. Две копии
+ * правила «чей пул» разъедутся молча: приём упёрся бы в чужой пул, а выдача —
+ * отдала бы чужой аккаунт.
+ */
+export async function resolvePoolOwner(
   rawToken: string,
   ip: string | null,
-): Promise<{ ok: true; caller: PoolCaller } | { ok: false; error: PoolCallError }> {
+): Promise<
+  | {
+      ok: true;
+      owner: SessionUser;
+      roomId: number;
+      roomSlug: string;
+      roomName: string;
+      tokenId: number;
+      actor: string;
+    }
+  | { ok: false; error: PoolCallError }
+> {
   const resolved = await resolveApiToken(rawToken);
   if (!resolved.ok) {
     await logAudit(resolved.projectId, resolved.tokenId, 'minimax_denied', resolved.reason, ip);
@@ -220,19 +245,37 @@ async function resolveCaller(
     .limit(1);
   if (!ownerRow) return { ok: false, error: { status: 401, error: 'У комнаты нет владельца' } };
 
-  const owner = ownerSession(ownerRow);
-  const project = await ensureJournalProject(owner.id, room.name);
+  return {
+    ok: true,
+    owner: ownerSession(ownerRow),
+    roomId: room.id,
+    roomSlug: room.slug,
+    roomName: room.name,
+    tokenId: tok.id,
+    actor: resolved.actor,
+  };
+}
+
+/** Разбор токена комнаты: кто зовёт, чей пул, кому в журнал. */
+async function resolveCaller(
+  rawToken: string,
+  ip: string | null,
+): Promise<{ ok: true; caller: PoolCaller } | { ok: false; error: PoolCallError }> {
+  const resolved = await resolvePoolOwner(rawToken, ip);
+  if (!resolved.ok) return resolved;
+
+  const project = await ensureJournalProject(resolved.owner.id, resolved.roomName);
 
   return {
     ok: true,
     caller: {
-      roomId: room.id,
-      roomSlug: room.slug,
-      roomName: room.name,
-      owner,
+      roomId: resolved.roomId,
+      roomSlug: resolved.roomSlug,
+      roomName: resolved.roomName,
+      owner: resolved.owner,
       projectId: project.id,
       projectName: project.name,
-      tokenId: tok.id,
+      tokenId: resolved.tokenId,
       actor: resolved.actor,
     },
   };
@@ -461,6 +504,74 @@ export type ObservationRecord = {
 };
 
 /**
+ * Забор бонуса с повторами — только на сбой ВЕНДОРА.
+ *
+ * Живой случай 11.12.2026, 04:53–06:35 МСК: вендор отдавал HTTP 500 на
+ * `signin/claim` примерно в 92% запросов (код вендора 1406011050). Прокси и сеть
+ * были целы, 12 запросов подряд дали 11×500 и 1×200 — то есть это была поломка
+ * вендора, а не наша.
+ *
+ * Одна попытка на кандидата давала провал выдачи: (0,92)^25 ≈ 12,6%. Три попытки на
+ * кандидата — ≈ 0,2%. Поэтому повторяем, но ТОЛЬКО сбой вендора (5xx или сеть):
+ * отказ по токену повтором не лечится, и ждать тут нечего.
+ */
+const CLAIM_ATTEMPTS = 3;
+const CLAIM_RETRY_DELAYS_MS = [250, 750];
+
+/**
+ * Пауза между кандидатами в выдаче (мс).
+ *
+ * Решение владельца 15.12.2026: «не перебирать аккаунты подряд, держать паузу между
+ * попытками (с backoff)». Вендор режет серию заборов лимитом по сети
+ * (`HTTP 429`, код 1400011431), и перебор без паузы сам себя в этот лимит загоняет.
+ */
+const CLAIM_CANDIDATE_PAUSE_MS = 1500;
+
+/** Пауза (мс) — обёртка, чтобы её можно было подменить в тестах. */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Хвост причины: HTTP-статус и код вендора — чтобы в аудите было видно, ЧТО сломалось. */
+function vendorDetail(claim: {
+  status?: number;
+  vendorCode?: number;
+}): string {
+  if (!claim.status && !claim.vendorCode) return '';
+  const parts: string[] = [];
+  if (claim.status) parts.push(`HTTP ${claim.status}`);
+  if (claim.vendorCode) parts.push(`код ${claim.vendorCode}`);
+  return ` (${parts.join(' / ')})`;
+}
+
+async function claimForIssueWithRetry(
+  params: {
+    userId: number;
+    accountId: number;
+    access: string;
+    timezoneId: string;
+    date: string;
+    now?: Date;
+  },
+): Promise<ClaimForIssueResult> {
+  let last: ClaimForIssueResult = {
+    ok: false,
+    error: 'http_error',
+    message: 'забор не выполнялся',
+  };
+  for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt += 1) {
+    const result = await claimForIssue(params);
+    if (result.ok) return result;
+    last = result;
+    if (result.error !== 'vendor_unavailable') return result;
+    const delay = CLAIM_RETRY_DELAYS_MS[attempt];
+    if (delay === undefined) break;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+  }
+  return last;
+}
+
+/**
  * «Дай аккаунт» — один лучший по нашим правилам, с подсказкой по очкам.
  *
  * **Пароля в ответе нет.** Сарафан (13.11, линия «Телефона»): «мы берём аккаунт по
@@ -523,9 +634,57 @@ export async function issueAccount(
       tokenReadyIds: tokenBacked,
     });
   let picked = pick();
+  // ⚠️ ПУЛ ИСЧЕРПАН, а аккаунты не потрачены (живой случай 11.12.2026): вендор
+  // лежал (HTTP 500 на `signin/claim`), потребитель брал аккаунт и сразу бросал
+  // его — сессия рвалась. КАРМАН помечал аккаунт занятым при ВЫДАЧЕ и не снимал
+  // метку: за одну ночь пул из 181 аккаунта ушёл в «занятые» на сутки, и взять
+  // было нечего (180 выдач, 180 занятых, `spent_at` — ноль у всех).
+  //
+  // Здесь мы возвращаем в оборот аккаунт, чьи очки ЦЕлы (судь — панель,
+  // `credit/details`): очки не тронули ⇒ сессия сорвалась ⇒ аккаунт свободен.
+  // Если панель не ответила — «не знаем», и ничего не трогаем.
+  if (!picked.account) {
+    const candidates = await releaseCandidates(caller.owner.id, { now, limit: 5 });
+    const outcomes = await releaseUnspentCandidates(candidates, { now, limit: 5 });
+    const freed = outcomes.filter((item) => item.released);
+    if (freed.length > 0) {
+      // ⚠️ Строки пула в памяти — снимок на момент входа в выдачу. Освобождение
+      // изменило БД, значит и снимок надо привести в соответствие, иначе `pick()`
+      // снова отсечёт тот же аккаунт («занятым» по старому снимку).
+      const freedIds = new Set(freed.map((item) => item.accountId));
+      const stamp = now.toISOString();
+      for (const row of accounts) {
+        if (freedIds.has(row.id)) row.releasedAt = stamp;
+      }
+      await logAudit(
+        caller.roomId,
+        caller.tokenId,
+        'minimax_account_released',
+        `освобождено аккаунтов: ${freed.length} (${freed
+          .map((item) => `#${item.accountId} ${item.why}`)
+          .join('; ')})`,
+        ip,
+        caller.actor,
+      );
+      picked = pick();
+    }
+  }
   let handover: AccessHandover | null = null;
   let fact: ClaimFact | null = null;
   const skipped: { id: number; why: string }[] = [];
+  // Счётчики причин — в аудит: по ним видно, ЧЕЙ сбой стоит за отказом. Раньше
+  // писались только первые пять пропущенных кандидатов, и вклад вендора (903 из 954
+  // пропусков — «вендор не ответил на забор») в цифрах не был виден.
+  const reasonCounts = new Map<string, number>();
+  const countReason = (why: string) => reasonCounts.set(why, (reasonCounts.get(why) ?? 0) + 1);
+  // Сбой ВЕНДОРА (5xx) или СЕТИ — не свойство аккаунта: кандидата не исключаем,
+  // в «умершие» он не попадает, а выдача получает отдельную причину.
+  let vendorFailure: {
+    kind: 'vendor' | 'network';
+    status?: number;
+    vendorCode?: number;
+    message?: string;
+  } | null = null;
   for (let attempt = 0; attempt < 25 && picked.account; attempt += 1) {
     const candidate = picked.account;
     // 1) Токен: протухший access оживляем по refresh; оборванная цепочка — кандидат
@@ -533,6 +692,7 @@ export async function issueAccount(
     const token = await ensureLiveAccessToken(candidate.id, now);
     if (!token) {
       skipped.push({ id: candidate.id, why: 'цепочка токенов не оживает' });
+      countReason('цепочка токенов не оживает');
       excluded.add(candidate.id);
       picked = pick();
       continue;
@@ -546,7 +706,7 @@ export async function issueAccount(
     //        леджеру (идентификатор забора один на вендорские сутки): наша и не
     //        отданная — очки наши, отдаём; чужая или уже отданная — очки потрачены,
     //        аккаунт уходит в конец очереди, берём следующий.
-    const claim = await claimForIssue({
+    const claim = await claimForIssueWithRetry({
       userId: caller.owner.id,
       accountId: candidate.id,
       access: token.access_token,
@@ -555,22 +715,99 @@ export async function issueAccount(
       now,
     });
     if (!claim.ok) {
-      skipped.push({ id: candidate.id, why: 'вендор не ответил на забор' });
+      // ⚠️ ЛИМИТ ВЕНДОРА ПО СЕТИ (`HTTP 429`, код 1400011431 — «Too many free
+      // accounts are active from your current network»). Живой случай 15.12.2026:
+      // пул из 179 аккаунтов, 25 кандидатов подряд — 25 ответов 429 и ноль очков.
+      // Обход прекращаем: каждый следующий запрос — ещё один 429, а лимит сети не
+      // спадает мгновенно. Кандидата НЕ исключаем (он не «мёртвый»), потребитель
+      // получает отдельную причину «вендор режет по сети» — это НЕ «аккаунтов нет».
+      if (claim.error === 'rate_limited') {
+        vendorFailure = {
+          kind: 'vendor',
+          status: claim.status,
+          vendorCode: claim.vendorCode,
+          message: claim.message,
+        };
+        const why = `вендор режет заборы по сети${vendorDetail(claim)}`;
+        countReason(why);
+        skipped.push({ id: candidate.id, why });
+        break;
+      }
+      // ⚠️ СБОЙ ВЕНДОРА — НЕ свойство аккаунта (живой случай 11.12.2026: вендор
+      // отдавал HTTP 500 на `signin/claim` примерно в 92% запросов, код 1406011050).
+      // Кандидата НЕ исключаем: он остаётся в пуле и «мёртвым» не считается.
+      // И обход прекращаем: пока вендор лежит, остальные попытки тоже упадут, а пул
+      // мы только зря выжигаем. Потребитель получает отдельную причину
+      // «вендор недоступен» — это НЕ «аккаунтов нет».
+      if (claim.error === 'vendor_unavailable' || claim.error === 'network_error') {
+        // Сбой ВЕНДОРА (5xx) и сетевой сбой — РАЗНЫЕ классы (решение владельца
+        // 11.12.2026): сеть — наша, вендор тут ни при чём. Общего у них одно:
+        // кандидата из оборота НЕ выбиваем, обе причины — «не знаем», а не
+        // «очки кончились».
+        const isNetwork = claim.error === 'network_error';
+        vendorFailure = {
+          kind: isNetwork ? 'network' : 'vendor',
+          status: claim.status,
+          vendorCode: claim.vendorCode,
+          message: claim.message,
+        };
+        const why = isNetwork
+          ? 'сеть не дошла до вендора'
+          : 'вендор не ответил на забор';
+        countReason(`${why}${vendorDetail(claim)}`);
+        skipped.push({ id: candidate.id, why });
+        break;
+      }
+      // Отказ не вендора (например, access недействителен) — свойство аккаунта:
+      // идём к следующему кандидату.
+      const why =
+        claim.error === 'invalid_token'
+          ? `access недействителен${vendorDetail(claim)}`
+          : `забор не удался${vendorDetail(claim)}`;
+      skipped.push({ id: candidate.id, why });
+      countReason(why);
       excluded.add(candidate.id);
       picked = pick();
       continue;
     }
     if (!claim.claim.ours) {
+      // Клетку забрал потребитель (claim_result = 2). Очки этой клетки потрачены, но
+      // аккаунт НЕ мёртвый: он уходит в конец очереди (bonusOurs = false в порядке
+      // карусели) и завтра снова получит грант.
       skipped.push({ id: candidate.id, why: 'клетку забрал потребитель — очки потрачены' });
+      countReason('клетку забрал потребитель — очки потрачены');
       excluded.add(candidate.id);
       picked = pick();
+      // Пауза между кандидатами: серия заборов подряд — ровно то, что вендор режет
+      // лимитом по сети (решение владельца 15.12.2026).
+      await sleep(CLAIM_CANDIDATE_PAUSE_MS);
       continue;
     }
     if (claim.claim.handed) {
       skipped.push({ id: candidate.id, why: 'эту клетку уже отдавали — очки могли потратить' });
+      countReason('эту клетку уже отдавали — очки могли потратить');
       excluded.add(candidate.id);
       picked = pick();
       continue;
+    }
+    // 2a) ОСТАТОК ОЧКОВ С ПАНЕЛИ (`credit/details`) — единственный источник правды
+    //     о том, сколько очков на аккаунте ещё можно потратить. Номинал клетки
+    //     (400/1000) — это сколько даёт клетка, а не остаток (решение владельца
+    //     11.12.2026). Панель не ответила ⇒ остаток НЕИЗВЕСТЕН («не знаем»): это
+    //     не повод отказывать в выдаче и не повод считать аккаунт мёртвым.
+    const balance = await readBalance(token.access_token);
+    if (balance.ok) {
+      // Остаток — в леджер: по нему «смена аккаунта» и решает, жив ли аккаунт.
+      await markBonusRemaining(candidate.id, today, balance.balance.remaining, now);
+      if (balance.balance.state === 'empty') {
+        // Панель ответила: очек нет. Отдавать такой аккаунт нельзя — потребитель
+        // сразу упрётся в «insufficient balance». Он НЕ мёртвый: завтра придёт грант.
+        skipped.push({ id: candidate.id, why: 'панель: остаток 0 — очек нет' });
+        countReason('панель: остаток 0 — очек нет');
+        excluded.add(candidate.id);
+        picked = pick();
+        continue;
+      }
     }
     // 3) Захват аккаунта: если его только что забрал другой проект — тоже идём к
     //    следующему (гонка закрыта на уровне БД, `onlyIfFree`).
@@ -591,6 +828,7 @@ export async function issueAccount(
     );
     if (!claimed) {
       skipped.push({ id: candidate.id, why: 'только что забрал другой проект' });
+      countReason('только что забрал другой проект');
       excluded.add(candidate.id);
       picked = pick();
       continue;
@@ -607,24 +845,53 @@ export async function issueAccount(
   }
 
   if (!picked.account || !handover) {
-    // ПРИЧИНА ЧЕСТНО (живая находка 18.11, 21:00 МСК): раньше отказ всегда
+    // ПРИЧИНА ЧЕСТНАЯ (живая находка 18.11, 21:00 МСК): раньше отказ всегда
     // выглядел как «свободных аккаунтов нет», даже когда пул был полон, а
     // невыдаваемыми оказывались первые кандидаты. Потребитель видел
     // «no_free_accounts» и думал, что пул пуст. Теперь различаем: пул пуст —
     // `no_free_accounts`; пул полон, но выдавать некому — `no_handable_accounts`.
-    const reason: PoolOffer['reason'] =
-      skipped.length > 0 ? 'no_handable_accounts' : (picked.reason ?? 'no_free_accounts');
+    //
+    // И третья причина — `vendor_unavailable`: вендор не ответил (живой случай
+    // 11.12.2026: HTTP 500 на `signin/claim` в 92% запросов). Пул полон, аккаунты
+    // целы, сломалась чужая сторона — это НЕ «аккаунтов нет».
+    //
+    // И четвёртая — `network_unavailable`: сеть не дошла до вендора (решение
+    // владельца 11.12.2026: запросы только напрямую, без прокси и VPN ⇒ сетевой
+    // сбой — наш, и вендор тут ни при чём). Кандидат остаётся в обороте.
+    const reason: PoolOffer['reason'] = vendorFailure
+      ? vendorFailure.kind === 'network'
+        ? 'network_unavailable'
+        : 'vendor_unavailable'
+      : skipped.length > 0
+        ? 'no_handable_accounts'
+        : (picked.reason ?? 'no_free_accounts');
     const whyList = skipped
       .slice(0, 5)
       .map((s) => `#${s.id} ${s.why}`)
       .join(', ');
+    // Счётчики причин — по видам: сразу видно, чья это поломка.
+    const counts = [...reasonCounts.entries()]
+      .map(([why, count]) => `${why} — ${count}`)
+      .join(', ');
+    const isNetworkFailure = vendorFailure?.kind === 'network';
+    const vendorText = vendorFailure
+      ? `; ${isNetworkFailure ? 'сеть не дошла до вендора' : 'вендор недоступен'}${
+          vendorFailure.status ? ` (HTTP ${vendorFailure.status}` : ' ('
+        }${vendorFailure.vendorCode ? ` / код ${vendorFailure.vendorCode}` : ''}${
+          vendorFailure.message ? `: ${vendorFailure.message}` : ''
+        })`
+      : '';
     await logAudit(
       caller.roomId,
       caller.tokenId,
-      'minimax_no_accounts',
-      `свободных аккаунтов нет (свободно ${picked.free}, скоро освободятся ${picked.soon}${
+      vendorFailure
+        ? isNetworkFailure
+          ? 'minimax_network_unavailable'
+          : 'minimax_vendor_unavailable'
+        : 'minimax_no_accounts',
+      `${vendorFailure ? (isNetworkFailure ? 'сеть не дошла — аккаунты не выданы' : 'вендор недоступен — аккаунты не выданы') : 'свободных аккаунтов нет'} (свободно ${picked.free}, скоро освободятся ${picked.soon}${
         filters.excludeIds?.length ? `, исключено ${filters.excludeIds.length}` : ''
-      }${whyList ? `; пропущено кандидатов: ${whyList}` : ''})`,
+      }${counts ? `; причины: ${counts}` : ''}${whyList ? `; пропущено кандидатов: ${whyList}` : ''}${vendorText})`,
       ip,
       caller.actor,
     );
@@ -632,7 +899,22 @@ export async function issueAccount(
       ok: true,
       offer: buildOffer(
         { ...picked, account: null, tier: null, reason },
-        { project: caller.projectName, today, now },
+        {
+          project: caller.projectName,
+          today,
+          now,
+          why: vendorFailure
+            ? `${
+                isNetworkFailure
+                  ? 'сеть не дошла до вендора'
+                  : 'вендор MiniMax не ответил на забор'
+              }${
+                vendorFailure.status ? ` (HTTP ${vendorFailure.status}` : ''
+              }${vendorFailure.vendorCode ? `, код ${vendorFailure.vendorCode}` : ''}${
+                vendorFailure.message ? `: ${vendorFailure.message}` : ''
+              } — аккаунты в пуле целы, повторим позже`
+            : null,
+        },
       ),
     };
   }
@@ -688,6 +970,131 @@ export async function issueAccount(
   );
 
   return { ok: true, offer };
+}
+
+/**
+ * Что сделано с аккаунтом по запросу потребителя — контракт для лайт-клиента.
+ *
+ * - `released` — сессия была отменена, очки целы ⇒ аккаунт **вернулся в оборот**;
+ * - `spent` — очки кончились ⇒ аккаунт из оборота до следующего гранта (забор 05:00 МСК);
+ * - `busy` — сессия живая (недавно отдали) ⇒ ничего не изменилось;
+ * - `unknown` — панель не ответила ⇒ **«не знаем»**: ничего не изменилось, и это НЕ
+ *   «аккаунт занят»;
+ * - `not_found` — такого аккаунта в пуле комнаты нет.
+ */
+export type ConsumerRelease = {
+  state: 'released' | 'spent' | 'busy' | 'unknown' | 'not_found';
+  /** Аккаунт вернулся в оборот (`state === 'released'`). */
+  released: boolean;
+  /** Остаток, который увидела панель; null — не знаем. */
+  remaining: number | null;
+  /** Человеческое объяснение. */
+  reason: string;
+  /** Потребителю пора брать другой аккаунт. */
+  take_next: boolean;
+};
+
+/**
+ * Освободить аккаунт по требованию потребителя (сорвалась сессия или профиль не
+ * работает) — контракт для лайт-клиента.
+ *
+ * ## Зачем
+ *
+ * КАРМАН помечает аккаунт занятым при выдаче, и до правки PR #519 метку было
+ * некому снять: аккаунт висел сутки. Клиент, у которого сессия сорвалась, знает
+ * об этом лучше сервера — и говорит: «этот аккаунт мне больше не нужен».
+ *
+ * ## Что проверяется
+ *
+ * Судья — панель (`credit/details`):
+ * - остаток ≥ номинала клетки ⇒ очки целы ⇒ выдачу отменяем, аккаунт в оборот;
+ * - остаток 0 ⇒ очки потрачены ⇒ аккаунт из оборота до следующего гранта;
+ * - остаток неизвестен ⇒ ничего не трогаем («не знаем» ⇒ не «занят»).
+ *
+ * ⚠️ Пауза (`RELEASE_GRACE_MINUTES`) здесь НЕ применяется: клиент — источник
+ * истины о своей сессии (фоновый сторож её не знает, поэтому у него пауза есть).
+ * Защита от гонки с живой сессией — проверка остатка по панели.
+ */
+export async function releaseAccountForConsumer(
+  rawToken: string,
+  ip: string | null,
+  input: { accountId?: number | null; email?: string | null },
+  now: Date = new Date(),
+): Promise<{ ok: true; release: ConsumerRelease } | { ok: false; error: PoolCallError }> {
+  const callerResult = await resolveCaller(rawToken, ip);
+  if (!callerResult.ok) return callerResult;
+  const caller = callerResult.caller;
+
+  if ((input.accountId === undefined || input.accountId === null) && !input.email) {
+    return {
+      ok: false,
+      error: { status: 400, error: 'Нужен account_id или email аккаунта' },
+    };
+  }
+
+  const [account] = input.accountId
+    ? await db
+        .select({ id: accountsAccount.id })
+        .from(accountsAccount)
+        .where(
+          and(
+            eq(accountsAccount.id, input.accountId),
+            eq(accountsAccount.userId, caller.owner.id),
+          ),
+        )
+        .limit(1)
+    : input.email
+      ? await db
+          .select({ id: accountsAccount.id })
+          .from(accountsAccount)
+          .where(
+            and(
+              ciEq(accountsAccount.email, input.email),
+              eq(accountsAccount.userId, caller.owner.id),
+            ),
+          )
+          .limit(1)
+      : [];
+  if (!account) {
+    return {
+      ok: true,
+      release: {
+        state: 'not_found',
+        released: false,
+        remaining: null,
+        reason: 'аккаунт в пуле комнаты не найден',
+        take_next: true,
+      },
+    };
+  }
+
+  // Паузы нет: клиент знает, что его сессия кончилась. Проверка остатка — да.
+  const outcome = await releaseUnspentAccount(account.id, { now, graceMinutes: 0 });
+  const state: ConsumerRelease['state'] =
+    outcome.kind === 'unspent'
+      ? 'released'
+      : outcome.kind === 'spent'
+        ? 'spent'
+        : 'unknown';
+  const release: ConsumerRelease = {
+    state,
+    released: state === 'released',
+    remaining: outcome.remaining,
+    reason: outcome.why,
+    take_next: state !== 'released',
+  };
+
+  await logAudit(
+    caller.roomId,
+    caller.tokenId,
+    'minimax_account_released',
+    `аккаунт #${account.id} по запросу потребителя: ${state} (${outcome.why}${
+      outcome.remaining === null ? '' : `, остаток ${outcome.remaining}`
+    })`,
+    ip,
+    caller.actor,
+  );
+  return { ok: true, release };
 }
 
 /** Что отдаём при продлении цепочки. */

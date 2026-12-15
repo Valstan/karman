@@ -19,7 +19,7 @@ import {
   nextAccountAction,
 } from '@/lib/actions/accounts';
 import { accountPoolSummary, isSpent, splitAccounts } from '@/lib/accounts/rotation';
-import { availableCount } from '@/lib/accounts/pool';
+import { availableCount, wholePointsCount } from '@/lib/accounts/pool';
 import { poolBonusLines, type BonusStatsView } from '@/lib/accounts/pool-stats';
 import { issuableCounts, type TrafficStats } from '@/lib/accounts/traffic';
 import { centeredWindowFeatures } from '@/lib/accounts/window-features';
@@ -128,18 +128,29 @@ export function MinimaxPanel({
   const now = useNowTick();
   const clockMs = now ?? new Date(serverNow).getTime();
 
+  /**
+   * ОДИН момент на весь счёт страницы — серверный.
+   *
+   * Клиентские часы тикают раз в минуту и нужны обратному отсчёту окна, но
+   * счётчикам они мешали: сводки по бонусам и текучке посчитаны на сервере, а
+   * «готовы к выдаче» и «в парке» пересчитывались на клиенте — и через полчаса
+   * открытой страницы числа относились к разным моментам. Теперь все счётчики
+   * считаются на `serverNow`, а тик остаётся только у обратного отсчёта.
+   */
+  const moment = useMemo(() => new Date(serverNow), [serverNow]);
+
   // Верхний слот — один следующий аккаунт; ниже — активированные, свежий сверху.
   const { next, activated, queued } = useMemo(
-    () => splitAccounts(accounts, new Date(clockMs)),
-    [accounts, clockMs],
+    () => splitAccounts(accounts, moment),
+    [accounts, moment],
   );
 
   // Короткая сводка по запасу (заказ владельца 06.11): сколько аккаунтов
   // свободно сейчас и сколько освободится в ближайшие полчаса. Считается по
   // окнам (у каждого аккаунта своё время), а не по календарю.
   const pool = useMemo(
-    () => accountPoolSummary(accounts, new Date(clockMs)),
-    [accounts, clockMs],
+    () => accountPoolSummary(accounts, moment),
+    [accounts, moment],
   );
 
   // Сколько аккаунтов готовы к выдаче — для кнопки выдачи (заказ владельца
@@ -154,16 +165,28 @@ export function MinimaxPanel({
     [tokenStates],
   );
   const available = useMemo(
-    () => availableCount(accounts, new Date(clockMs), tokenReadyIds),
-    [accounts, clockMs, tokenReadyIds],
+    () => availableCount(accounts, moment, tokenReadyIds),
+    [accounts, moment, tokenReadyIds],
   );
+
+  /**
+   * Сколько аккаунтов свободны СТРУКТУРНО — без фильтра «есть добытая пара
+   * токенов». Это и есть разница между «свободны» и «готовы к выдаче»: на бою
+   * 15.12 свободны были все 181 аккаунт, а готовы к выдаче — ноль, потому что
+   * пар токенов нет ни у кого. Без этого числа кнопка выдачи выглядит «мёртвой
+   * без причины».
+   */
+  const idle = useMemo(() => availableCount(accounts, moment), [accounts, moment]);
+
+  /** Сколько из свободных — с целыми очками (панель/леджер). */
+  const whole = useMemo(() => wholePointsCount(accounts, moment), [accounts, moment]);
 
   // «Текучка» (заказ владельца 23.11): сколько аккаунтов ещё можно выдать —
   // и сколько из них с целыми очками. Счёт тот же, что у кнопки выдачи, плюс
   // очки: аккаунт может быть свободен, а его очки уже сожжены потребителем.
   const issuable = useMemo(
-    () => issuableCounts(accounts, new Date(clockMs), tokenReadyIds),
-    [accounts, clockMs, tokenReadyIds],
+    () => issuableCounts(accounts, moment, tokenReadyIds),
+    [accounts, moment, tokenReadyIds],
   );
 
   // Ни недельной сводки, ни «здоровья когорты» больше нет (заказ владельца
@@ -361,9 +384,19 @@ export function MinimaxPanel({
             variant={available > 0 ? 'default' : 'outline'}
             disabled={available === 0}
             onClick={() => void openNextAccountWindow()}
-            title="Выдать аккаунт из общей карусели (бонус забирается в момент выдачи, почта скопируется сама)"
+            title={
+              available > 0
+                ? 'Выдать аккаунт из общей карусели (бонус забирается в момент выдачи, почта скопируется сама)'
+                : idle > 0
+                  ? `Свободных аккаунтов: ${idle}, но ни у одного нет добытой пары токенов — отдавать нечего. Пара бобывается в списке «Показать все аккаунты».`
+                  : 'Свободных аккаунтов нет: все заняты сессией или неделя исчерпана.'
+            }
           >
-            {available > 0 ? `Выдать аккаунт (${available})` : 'На сегодня закончились'}
+            {available > 0
+              ? `Выдать аккаунт (${available})`
+              : idle > 0
+                ? 'Нет пар токенов'
+                : 'На сегодня закончились'}
           </Button>
           <Button variant="outline" size="sm" onClick={() => setAllOpen(true)}>
             <LayoutList className="mr-1 h-4 w-4" /> Показать все аккаунты
@@ -382,9 +415,11 @@ export function MinimaxPanel({
             node: (
               <dl className="flex flex-col gap-1 text-sm">
                 {poolBonusLines(bonusStats, {
-                  free: pool.free,
-                  ready: available,
                   park: accounts.length,
+                  idle,
+                  whole,
+                  ready: available,
+                  soon: pool.soon,
                 }).map((line) => (
                   <div key={line.label} className="flex flex-wrap gap-x-2">
                     <dt className="text-muted-foreground">{line.label}</dt>
@@ -402,7 +437,7 @@ export function MinimaxPanel({
           {
             id: 'championship',
             title: 'Чемпионат по очкам',
-            node: <MinimaxChampionship rows={usageByDay} />,
+            node: <MinimaxChampionship rows={usageByDay} currentLabel={bonusStats.label} />,
           },
           {
             id: 'thousands',

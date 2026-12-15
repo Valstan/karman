@@ -5,6 +5,7 @@ import {
   SOON_RELEASE_WINDOW_MS,
   accountPoolSummary,
   availableAt,
+  bonusOursByClaimResult,
   dailyResetAfter,
   isSpent,
   moscowToday,
@@ -82,6 +83,25 @@ describe('мультиаккаунт: ночная граница вместо �
   it('availableAt — момент освобождения аккаунта', () => {
     expect(availableAt('2026-11-03T10:00:00Z')).toBe('2026-11-04T00:00:00.000Z');
     expect(availableAt(null)).toBeNull();
+  });
+
+  /**
+   * Отменённая выдача (живой случай 11.12.2026).
+   *
+   * Аккаунт отдали, но очки потратить не успели (сессия сорвалась) — метка
+   * «выдачу отменили» снята, и аккаунт СВОБОДЕН, хотя `used_at` свежий. Без этого
+   * пул из 181 аккаунта уходил в «занятые» на сутки: 180 выдач за ночь, 180
+   * занятых, взять нечего.
+   */
+  it('отменённая выдача — аккаунт свободен, хотя used_at свежий', () => {
+    const now = new Date('2026-11-03T10:00:00Z');
+    const usedAt = '2026-11-03T09:00:00Z';
+    expect(isSpent({ usedAt, bonusOurs: true }, now)).toBe(true);
+    expect(isSpent({ usedAt, releasedAt: '2026-11-03T09:30:00Z', bonusOurs: true }, now)).toBe(
+      false,
+    );
+    // И в списке: отменённая выдача не «освободится в полночь» — она свободна сейчас.
+    expect(availableAt(usedAt, '2026-11-03T09:30:00Z')).toBeNull();
   });
 });
 
@@ -510,5 +530,28 @@ describe('пул: «забрано» ≠ «не годен» (заказ вла�
         now,
       ),
     ).toBe(true);
+  });
+
+  /**
+   * Сбой вендора ≠ сгоревшие очки (правило владельца от 11.12.2026).
+   *
+   * `claim_result = 0` — забора не было (вендор не ответил). Раньше это
+   * значение трактовали как «клетку забрал потребитель», и аккаунт помечался
+   * потраченным: на бою 15.12 так помечались три аккаунта, и страница
+   * показывала «181 в парке» и «178 с целыми очками» — расхождение, которого
+   * нет.
+   */
+  it('забора не было (вендор не ответил) — «не знаем», а не «потрачено»', () => {
+    expect(bonusOursByClaimResult(1)).toBe(true);
+    expect(bonusOursByClaimResult(2)).toBe(false);
+    expect(bonusOursByClaimResult(0)).toBeNull();
+    expect(bonusOursByClaimResult(null)).toBeNull();
+    // И в правиле «сожжён ли аккаунт»: без панели и без сессии он свободен.
+    expect(
+      isSpent(
+        { usedAt: null, panelStatus: null, panelPoints: null, bonusOurs: bonusOursByClaimResult(0) },
+        now,
+      ),
+    ).toBe(false);
   });
 });

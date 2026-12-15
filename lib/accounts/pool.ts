@@ -43,6 +43,7 @@
 import {
   accountPoolSummary,
   hasThousandCell,
+  isSpent,
   isUnavailable,
   sortAccounts,
   type AccountRotationRow,
@@ -76,11 +77,34 @@ export type PoolHandout = {
 };
 
 /** Ответ на «дай аккаунт»: аккаунт (или честная пустота) + состояние пула. */
+/**
+ * Почему аккаунта нет.
+ *
+ * - `no_free_accounts` — в пуле нет свободных аккаунтов (честная пустота);
+ * - `no_tokens_ready` — аккаунты есть, но без добытой пары токенов;
+ * - `no_handable_accounts` — пул полон, но выдавать некому (кандидаты отсеклись);
+ * - `vendor_unavailable` — **вендор не ответил** (5xx или сеть). Это НЕ «пул пуст»:
+ *   аккаунты в пуле есть, сломался внешний сервис. Отдельная причина нужна, чтобы
+ *   чужой сбой не выглядел для потребителя как «аккаунтов нет» (живой случай
+ *   11.12.2026: вендор отдавал HTTP 500 на `signin/claim`).
+ */
+export type PoolReason =
+  | 'no_free_accounts'
+  | 'no_tokens_ready'
+  | 'no_handable_accounts'
+  | 'vendor_unavailable'
+  /**
+   * Сеть не дошла до вендора (таймаут, разрыв, Connection error) — отдельный
+   * класс отказа (решение владельца 11.12.2026). Это НЕ «аккаунт потрачен» и не
+   * «вендор сломался из-за аккаунта»: кандидат остаётся в обороте.
+   */
+  | 'network_unavailable';
+
 export type PoolOffer = {
   /** Аккаунт к активации или null — сегодня брать нечего. */
   account: PoolHandout | null;
   /** Почему аккаунта нет (когда account === null). */
-  reason: 'no_free_accounts' | 'no_tokens_ready' | 'no_handable_accounts' | null;
+  reason: PoolReason | null;
   /** Очковый класс отданного аккаунта — по ФАКТУ забора, а не по модели. */
   tier: PoolTier | null;
   /** Аккаунт первый — его и предлагаем активировать сейчас. */
@@ -204,7 +228,7 @@ export function pickPoolAccount<T extends PoolRow>(
   free: number;
   soon: number;
   tier: PoolTier | null;
-  reason: 'no_free_accounts' | 'no_tokens_ready' | 'no_handable_accounts' | null;
+  reason: PoolReason | null;
 } {
   // Счётчик свободных — по карусели: очки здесь не проверяются (см. выше).
   const summary = accountPoolSummary(accounts, now, { pointsMatter: false });
@@ -279,6 +303,32 @@ export function availableIds(
     ids.add(account.id);
   }
   return ids;
+}
+
+/**
+ * Сколько свободных аккаунтов с целыми очками.
+ *
+ * Подмножество свободных: аккаунт в открытой сессии в выдачу не идёт, сколько бы
+ * очков у него ни лежало. Очки здесь важны по правилу «панель/леджер» — как в
+ * `isSpent` по умолчанию (то есть с проверкой очков).
+ *
+ * **Зачем отдельный счётчик.** На странице рядом стоят «не заняты» (структурная
+ * свобода), «с целыми очками» (очки не сожжены) и «готовы к выдаче» (с парой
+ * токенов). Раньше «с целыми очками» считалось по всем аккаунтам, и число не
+ * вписывалось ни в одно из этих множеств — владелец видел «178 с целыми очками»
+ * рядом с «0 готовы к выдаче» и «181 в парке» и не мог их соотнести.
+ */
+export function wholePointsCount(
+  accounts: readonly AvailableAccount[],
+  now: Date = new Date(),
+): number {
+  let count = 0;
+  for (const account of accounts) {
+    if (isUnavailable(account, now, { pointsMatter: false })) continue;
+    if (isSpent(account, now)) continue;
+    count += 1;
+  }
+  return count;
 }
 
 /**
@@ -358,13 +408,20 @@ export function buildOffer(
     free: number;
     soon: number;
     tier: PoolTier | null;
-    reason?: 'no_free_accounts' | 'no_tokens_ready' | 'no_handable_accounts' | null;
+    reason?: PoolReason | null;
   },
   context: {
     project: string;
     today: string;
     /** Факт забора в момент выдачи: клетка и номинал — из ответа вендора. */
     fact?: ClaimFact | null;
+    /**
+     * Человеческое объяснение пустоты — когда аккаунта нет.
+     *
+     * Для сбоя вендора это особенно важно: «вендор MiniMax не ответил» и
+     * «аккаунтов нет» — разные вещи, и потребитель должен видеть, что пул цел.
+     */
+    why?: string | null;
     /** Момент, на котором считаем «занят ли аккаунт»; по умолчанию — сейчас. */
     now?: Date;
   },
@@ -376,7 +433,7 @@ export function buildOffer(
       reason: picked.reason ?? 'no_free_accounts',
       tier: null,
       recommended: false,
-      why: null,
+      why: context.why ?? null,
       free: picked.free,
       soon: picked.soon,
       project: context.project,

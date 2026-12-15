@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isCalendarDateTime, isClockTime } from '@/lib/calendar';
 import { optionalDateString, dateString, idValue, formBoolean } from './common';
 
 /**
@@ -8,11 +9,16 @@ import { optionalDateString, dateString, idValue, formBoolean } from './common';
  * списком `dates` + единым временем `datesTime`.
  */
 
-const localDateTime = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/, 'Укажите дату и время');
+/**
+ * Момент — настоящий: дата есть в календаре, время — в сутках.
+ *
+ * Проверки ФОРМЫ не хватало: «2026-02-31T10:00» проходил и уезжал на другой
+ * день (`Date.UTC` переносит «31 февраля» на 3 марта). Канон — `lib/calendar.ts`.
+ */
+const localDateTime = z.string().refine(isCalendarDateTime, 'Укажите дату и время');
 
-const localTime = z.string().regex(/^\d{2}:\d{2}$/, 'Время в формате ЧЧ:ММ');
+/** Время суток — настоящее: 00:00–23:59. Канон — `lib/calendar.ts`. */
+const localTime = z.string().refine(isClockTime, 'Время в формате ЧЧ:ММ');
 
 /**
  * Поля напоминания — ОДИН список, ДВЕ схемы (создание и правка).

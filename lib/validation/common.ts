@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isCalendarDate } from '@/lib/calendar';
 
 /**
  * Идентификатор строки — ПРАВИЛО ОДНО для всего проекта.
@@ -42,7 +43,7 @@ export function idValue(message = 'Некорректный id') {
 export const idSchema = z.object({ id: idValue() });
 
 /**
- * Денежное значение остаётся СТРОКОЙ (конвенция numeric → string).
+ * Денежное значение остаётся СТРОГОЙ (конвенция numeric → string).
  * Принимаем число или строку, нормализуем в `"123.45"`.
  */
 export const money = z
@@ -63,8 +64,17 @@ export const optionalMoney = z
   .optional()
   .transform((v) => v ?? null);
 
-/** Дата в формате YYYY-MM-DD (строкой, без таймзонных конверсий). */
-export const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Неверная дата');
+/**
+ * Дата в формате YYYY-MM-DD (строкой, без таймзонных конверсий).
+ *
+ * Проверяется не только ФОРМА, но и СУЩЕСТВОВАНИЕ дня: `2026-02-31` — дата,
+ * которой в календаре нет, а колонка `date` такую строку не принимает (Postgres
+ * отвечает «date/time field value out of range» — то есть 500 и текст на
+ * английском вместо внятного «Неверная дата»).
+ *
+ * Канон проверки — `isCalendarDate` (`lib/calendar.ts`), один на весь проект.
+ */
+export const dateString = z.string().refine(isCalendarDate, 'Неверная дата');
 
 /**
  * Слова «да» — ОДНО место на весь проект.
@@ -97,9 +107,9 @@ function formBooleanValue(value: boolean | string | undefined): boolean {
  * `isSelf` в древе семьи) — и они разбирались по-разному: правило, о котором
  * здесь написано, жило в `secret.ts` и до остальных не дошло.
  *
- * Истина — `true`, `'true'`, `'on'`, `'1'`, `'yes'` (в любом регистре, с
- * пробелами вокруг). Остальное — ложь: пустая строка, `'false'`, `'0'`, `'off'`,
- * `'no'`. Отсутствующий ключ — тоже ложь (см. `.optional()` ниже).
+ * Истина — `true`, `'true'`, `'on'`, `'1'`, `'yes'` (в любом регистре, с пробелами
+ * вокруг). Остальное — ложь: пустая строка, `'false'`, `'0'`, `'off'`, `'no'`.
+ * Отсутствующий ключ — тоже ложь (см. `.optional()` ниже).
  *
  * `.optional()` обязателен: union, включающий `undefined`, не делает КЛЮЧ
  * необязательным — Zod продолжает требовать его наличия в объекте.
@@ -119,7 +129,7 @@ export const formBoolean = z
  *
  * `formBoolean` намеренно отдаёт `false` на отсутствующем ключе: в схеме
  * СОЗДАНИЯ «не прислал» значит «не выбрано», и флаг должен иметь значение.
- * Для схемы ПРАВКИ это не годится: там «не передали» значит «не трогай», а
+ * Для схемы ПРАВКИ это не годится: там «не прислал» значит «не трогай», а
  * присылка `false` значит «СНЯТЬ флаг».
  *
  * ## Почему не `.optional()` поверх `formBoolean`
@@ -144,6 +154,6 @@ export const optionalFormBoolean = z
 export const optionalDateString = z
   .union([z.string(), z.null(), z.undefined()])
   .transform((v) => (v === null || v === undefined || v === '' ? null : v))
-  .refine((v) => v === null || /^\d{4}-\d{2}-\d{2}$/.test(v), 'Неверная дата')
+  .refine((v) => v === null || isCalendarDate(v), 'Неверная дата')
   .optional()
   .transform((v) => v ?? null);

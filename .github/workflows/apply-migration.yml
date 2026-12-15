@@ -97,6 +97,11 @@ jobs:
             IdentitiesOnly yes
             StrictHostKeyChecking yes
             ServerAliveInterval 30
+            # G-14.12: тот же ConnectTimeout, что в deploy-prod.yml (шаг — копия).
+            # Без него транспортный обрыв висит ~2 мин 15 с молча, и «миграция не
+            # применилась» выглядит так же, как «до бокса не доехали».
+            ConnectTimeout 30
+            ConnectionAttempts 2
           CFG
           chmod 600 ~/.ssh/config
 
