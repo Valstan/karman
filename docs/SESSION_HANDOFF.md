@@ -25,7 +25,7 @@
 (`isCalendarDate`, `isClockTime`, `isCalendarDateTime`) взяли слой валидации и
 `lib/services/day-window.ts`; гейт `lib/validation/calendar-input.test.ts` (на старом
 коде — 6 красных из 10). Разбор — `docs/notes/0-safe-maintenance.md`. **В бою:** релиз
-`7e07e1f` (автодеплой run `49529024708`, зелёный), живой `/api/health` 200.
+`7e07e1f` (run `49529024708`), `/api/health` 200.
 **Нить «HTTP-приём пары токенов» (15.12):** пара = access **и** refresh вместе;
 половинчатая пара — карточка-брак. Разбор — `docs/notes/2026-12-15-minimax-token-intake-http.md`.
 **Прод:** живой; миграция `0039_accounts_account_released_at` **применена** 15.12 (решение
