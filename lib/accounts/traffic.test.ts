@@ -112,12 +112,14 @@ describe('разбор строки аудита выдачи', () => {
 
 describe('сколько аккаунтов можно выдать', () => {
   const NOW = new Date('2026-11-23T10:00:00Z');
+  // Окно суток 05:00 → 05:00 МСК: 13:00 МСК — окно 23.11.
+  const WINDOW = '2026-11-23';
 
   it('готовы и с целыми очками — одно и то же, пока очки не сожжены', () => {
     const counts = issuableCounts(
       [
-        { id: 1, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
-        { id: 2, usedAt: null, bonusOurs: true, bonusRemaining: 1000 },
+        { id: 1, usedOn: null, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
+        { id: 2, usedOn: null, usedAt: null, bonusOurs: true, bonusRemaining: 1000 },
       ],
       NOW,
       [1, 2],
@@ -129,8 +131,8 @@ describe('сколько аккаунтов можно выдать', () => {
   it('аккаунт без добытой пары токенов отдавать нечего', () => {
     const counts = issuableCounts(
       [
-        { id: 1, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
-        { id: 2, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
+        { id: 1, usedOn: null, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
+        { id: 2, usedOn: null, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
       ],
       NOW,
       [1],
@@ -139,12 +141,14 @@ describe('сколько аккаунтов можно выдать', () => {
     expect(counts.withPoints).toBe(1);
   });
 
-  it('занятый сессией и с исчерпанной неделей в счёт не идут', () => {
+  it('отданный в этом окне и с исчерпанной неделей в счёт не идут', () => {
     const counts = issuableCounts(
       [
-        { id: 1, usedAt: '2026-11-23T09:00:00.000Z', bonusOurs: true },
-        { id: 2, usedAt: null, weekExhausted: true, bonusOurs: true },
-        { id: 3, usedAt: null, bonusOurs: true },
+        // Отдан в текущем окне суток — «сегодня его не трогаем» (правило владельца
+        // 15.12.2026: в одном окне один аккаунт не выдаётся дважды).
+        { id: 1, usedOn: WINDOW, usedAt: '2026-11-23T09:00:00.000Z', bonusOurs: true },
+        { id: 2, usedOn: null, usedAt: null, weekExhausted: true, bonusOurs: true },
+        { id: 3, usedOn: null, usedAt: null, bonusOurs: true },
       ],
       NOW,
       [1, 2, 3],
@@ -153,12 +157,21 @@ describe('сколько аккаунтов можно выдать', () => {
     expect(counts.withPoints).toBe(1);
   });
 
+  it('отданный в ПРОШЛОМ окне снова доступен', () => {
+    const counts = issuableCounts(
+      [{ id: 1, usedOn: '2026-11-22', usedAt: '2026-11-22T09:00:00.000Z', bonusOurs: true }],
+      NOW,
+      [1],
+    );
+    expect(counts.ready).toBe(1);
+  });
+
   it('свободный аккаунт с сожжёнными очками — в «готовых», но не в «с очками»', () => {
     const counts = issuableCounts(
       [
         // Клетку забрал потребитель (bonusOurs = false) — очки сгорели у него.
-        { id: 1, usedAt: null, bonusOurs: false },
-        { id: 2, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
+        { id: 1, usedOn: null, usedAt: null, bonusOurs: false },
+        { id: 2, usedOn: null, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
       ],
       NOW,
       [1, 2],
@@ -174,13 +187,13 @@ describe('сколько аккаунтов можно выдать', () => {
     // Теперь числа обязаны совпадать на любом наборе, а не совпасть случайно
     // (промт КАРМАНА #381).
     const accounts = [
-      { id: 1, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
+      { id: 1, usedOn: null, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
       // Клетку забрал потребитель — очки сгорели у него.
-      { id: 2, usedAt: null, bonusOurs: false },
+      { id: 2, usedOn: null, usedAt: null, bonusOurs: false },
       // Неделя исчерпана.
-      { id: 3, usedAt: null, weekExhausted: true, bonusOurs: true },
-      // Занят сессией.
-      { id: 4, usedAt: '2026-11-23T09:00:00.000Z', bonusOurs: true },
+      { id: 3, usedOn: null, usedAt: null, weekExhausted: true, bonusOurs: true },
+      // Отдан в текущем окне.
+      { id: 4, usedOn: WINDOW, usedAt: '2026-11-23T09:00:00.000Z', bonusOurs: true },
     ];
     for (const tokenReadyIds of [undefined, [1, 2], [1, 2, 3, 4]]) {
       expect(issuableCounts(accounts, NOW, tokenReadyIds).ready).toBe(
@@ -194,6 +207,8 @@ describe('строки блока «Текучка»', () => {
   const stats: TrafficStats = {
     label: '22.11 → 23.11',
     total: 215,
+    issuedToday: 52,
+    issuedTodayPoints: 78_000,
     spent: 57,
     spentPoints: 78_000,
     handed: 52,
@@ -229,9 +244,19 @@ describe('строки блока «Текучка»', () => {
     expect(lines[1]).toEqual({ label: 'Всего', value: '215 аккаунтов в системе' });
   });
 
-  it('«потрачено сегодня» — сгоревшие очки, а не число выдач', () => {
+  it('«выдано сегодня» — сколько аккаунтов отдали потребителям в окне', () => {
     const lines = trafficLines(stats, { ready: 158, withPoints: 141 });
     expect(lines[2]).toEqual({
+      label: 'Выдано сегодня',
+      value:
+        '52 аккаунта — отдано потребителям в окне 05:00 → 05:00 МСК, ' +
+        `на ${formatNumber(78_000)} очков (факт панели — по отчёту потребителя)`,
+    });
+  });
+
+  it('«потрачено сегодня» — сгоревшие очки, а не число выдач', () => {
+    const lines = trafficLines(stats, { ready: 158, withPoints: 141 });
+    expect(lines[3]).toEqual({
       label: 'Потрачено сегодня',
       value: `57 аккаунтов — сгорело ${formatNumber(78_000)} очков (фактический расход)`,
     });
@@ -239,7 +264,7 @@ describe('строки блока «Текучка»', () => {
 
   it('«отдали сегодня» — выдача, с разбивкой, откуда число', () => {
     const lines = trafficLines(stats, { ready: 158, withPoints: 141 });
-    expect(lines[3]).toEqual({
+    expect(lines[4]).toEqual({
       label: 'Отдали сегодня',
       value:
         `52 аккаунта на ${formatNumber(78_000)} очков · клетку забрал потребитель — 3 · ` +
@@ -256,7 +281,7 @@ describe('строки блока «Текучка»', () => {
    */
   it('«в работе» — честное «не знаю», а не зачтённый расход', () => {
     const lines = trafficLines(stats, { ready: 158, withPoints: 141 });
-    expect(lines[4]).toEqual({
+    expect(lines[5]).toEqual({
       label: 'В работе',
       value:
         `4 аккаунта · 6 клеток на ${formatNumber(5_600)} очков — ` +
@@ -268,7 +293,7 @@ describe('строки блока «Текучка»', () => {
     const lines = trafficLines(stats, { ready: 158, withPoints: 141 });
     // «на 141 аккаунте»: числительное, оканчивающееся на 1 (кроме 11), требует
     // единственного числа в предложном падеже — «на 141 аккаунте», «на 21 аккаунте».
-    expect(lines[5]).toEqual({
+    expect(lines[6]).toEqual({
       label: 'Осталось',
       value:
         `${formatNumber(173_200)} очков на 141 аккаунте (229 клеток) — ` +
@@ -282,7 +307,7 @@ describe('строки блока «Текучка»', () => {
       { ...stats, manual: 0 },
       { ready: 158, withPoints: 141 },
     );
-    expect(lines[3]!.value).not.toContain('вручную');
+    expect(lines[4]!.value).not.toContain('вручную');
   });
 
   it('без «в работе» строка не появляется', () => {
@@ -298,6 +323,8 @@ describe('строки блока «Текучка»', () => {
       {
         ...stats,
         total: 1,
+        issuedToday: 1,
+        issuedTodayPoints: 0,
         spent: 1,
         spentPoints: 0,
         handed: 1,
@@ -316,7 +343,10 @@ describe('строки блока «Текучка»', () => {
       { ready: 0, withPoints: 0 },
     );
     expect(lines[1]!.value).toBe('1 аккаунт в системе');
-    expect(lines[4]!.value).toBe(
+    expect(lines[2]!.value).toBe(
+      '1 аккаунт — отдано потребителям в окне 05:00 → 05:00 МСК',
+    );
+    expect(lines[5]!.value).toBe(
       '0 очков на 0 аккаунтах (0 клеток) — сегодня 0, с прошлых суток 0 · готовы к выдаче 0',
     );
   });

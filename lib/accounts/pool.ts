@@ -14,40 +14,45 @@
  * 1. **Одна очередь.** Никакого деления на «тысячные» и «четырёхсотковые», никакого
  *    приоритета по потребителю (прод / программирование). Пул крутится простым
  *    перебором: кто дольше всех не выдавался — тот первый.
- * 2. **Очки при выборе НЕ проверяются.** Проверка очков переехала туда, где
- *    единственно можно её сделать честно: в забор `signin/claim` в момент выдачи
- *    (см. `lib/services/minimax.ts`). Панель остатка не отдаёт — «сколько очков
- *    осталось» по ней не определить, поэтому обещание «400 очков» по модели клетки
- *    было обещанием, которое не сдержалось (модель с панелью разошлась у 274 строк
- *    леджера из 416).
- * 3. **Выданный аккаунт уезжает в конец очереди** — независимо от времени суток.
- *    Это уже устроено сортировкой по времени последней выдачи (`stalenessCompare`).
+ * 2. **Очки при выборе НЕ проверяются — и клетку мы не забираем** (решение
+ *    владельца 15.12.2026, 14:54). Забор `signin/claim` в момент выдачи больше не
+ *    делается: вендор режет такие заборы лимитом по сети (`HTTP 429`, код
+ *    1400011431), и выдача вставала целиком, хотя пул был полон. Теперь
+ *    работоспособность проверяет **потребитель, у себя в своей сети**: не
+ *    работает — просто просит следующий.
+ * 3. **Выданный аккаунт уезжает в конец очереди** и считается использованным в
+ *    текущем окне суток (05:00 → 05:00 МСК). На следующем окне он снова
+ *    доступен.
+ *
+ * ## Правило окна — в одном месте
+ *
+ * «Не отдавали в текущем окне» — это правило проекта, и оно живёт в
+ * `lib/accounts/issue-window.ts`. Здесь только сборка ответа: что обещаем
+ * потребителю и что пишем в журнал.
  *
  * ## Факт вместо прогноза
  *
- * Ответ на забор (`POST signin/claim`) — единственный верный признак «есть ли на
- * аккаунте очки»: `claim_result = 1` — забрали мы (очки наши и свежие),
- * `claim_result = 2` — клетку забрали до нас (очки потрачены). Никакой модели
- * клетки в обещании потребителю больше нет: клетка и номинал берутся из ответа
- * вендора (см. `ClaimFact`).
+ * Факта забора больше нет: клетку и номинал потребитель узнаёт у себя, в своей
+ * сети, и присылает их нам наблюдением (`POST /api/minimax/activations`). В
+ * ответе на выдачу `points_next` и `activation_index` — `null`, а `hint_source` —
+ * `model`: мы не знаем номинал и не врём про него.
  *
  * ## Почему подбор аккаунта и правило клетки живут не здесь
  *
- * Подбор — `lib/accounts/rotation.ts`, квота — `lib/accounts/weekly.ts`. Здесь
- * только: кто первый в карусели, что мы обещаем потребителю и что пишем в журнал,
- * когда проект прислал свой номер клетки или фактические очки.
+ * Подбор — `lib/accounts/issue-window.ts` (окно и карусель), квота —
+ * `lib/accounts/weekly.ts`. Здесь только: что мы обещаем потребителю и что
+ * пишем в журнал, когда проект прислал свой номер клетки или фактические очки.
  *
  * Модуль чистый — юнит-тестируется без БД.
  */
 
+import { isSpent, type AccountRotationRow } from './rotation';
 import {
-  accountPoolSummary,
-  hasThousandCell,
-  isSpent,
-  isUnavailable,
-  sortAccounts,
-  type AccountRotationRow,
-} from './rotation';
+  issuedInWindow,
+  pickIssuedAccount,
+  type IssueWindowReason,
+  type IssueWindowRow,
+} from './issue-window';
 import { pointsForIndex, type WeeklyQuota } from './weekly';
 
 /** Что именно отдаём проекту. Ровно то, что нужно для активации. */
@@ -80,25 +85,20 @@ export type PoolHandout = {
 /**
  * Почему аккаунта нет.
  *
- * - `no_free_accounts` — в пуле нет свободных аккаунтов (честная пустота);
+ * - `accounts_exhausted` — в текущем окне суток (05:00 → 05:00 МСК) все аккаунты
+ *   уже отдавались: «на сегодня аккаунты кончились». Честная причина, а не
+ *   маскировка под «вендор недоступен» (живой случай 15.12.2026: пул из 179
+ *   аккаунтов, вендор режет заборы по сети — и потребитель получал
+ *   `vendor_unavailable`, хотя пул был полон);
  * - `no_tokens_ready` — аккаунты есть, но без добытой пары токенов;
- * - `no_handable_accounts` — пул полон, но выдавать некому (кандидаты отсеклись);
- * - `vendor_unavailable` — **вендор не ответил** (5xx или сеть). Это НЕ «пул пуст»:
- *   аккаунты в пуле есть, сломался внешний сервис. Отдельная причина нужна, чтобы
- *   чужой сбой не выглядел для потребителя как «аккаунтов нет» (живой случай
- *   11.12.2026: вендор отдавал HTTP 500 на `signin/claim`).
+ * - `no_handable_accounts` — аккаунты есть, но ни один не годится (неделя
+ *   исчерпана или всё отсечено фильтрами запроса).
+ *
+ * ⚠️ Причин «вендор недоступен» и «сеть не дошла» здесь больше НЕТ: с 15.12.2026
+ * ручка выдачи не ходит к вендору за клеткой (решение владельца 14:54), и вендор
+ * в пути выдачи не участвует — отказаться там нечем.
  */
-export type PoolReason =
-  | 'no_free_accounts'
-  | 'no_tokens_ready'
-  | 'no_handable_accounts'
-  | 'vendor_unavailable'
-  /**
-   * Сеть не дошла до вендора (таймаут, разрыв, Connection error) — отдельный
-   * класс отказа (решение владельца 11.12.2026). Это НЕ «аккаунт потрачен» и не
-   * «вендор сломался из-за аккаунта»: кандидат остаётся в обороте.
-   */
-  | 'network_unavailable';
+export type PoolReason = IssueWindowReason;
 
 export type PoolOffer = {
   /** Аккаунт к активации или null — сегодня брать нечего. */
@@ -226,63 +226,51 @@ export function pickPoolAccount<T extends PoolRow>(
 ): {
   account: T | null;
   free: number;
+  /** Сколько аккаунтов в текущем окне уже отдали. */
+  issued: number;
   soon: number;
   tier: PoolTier | null;
   reason: PoolReason | null;
 } {
-  // Счётчик свободных — по карусели: очки здесь не проверяются (см. выше).
-  const summary = accountPoolSummary(accounts, now, { pointsMatter: false });
-  const exclude = new Set(filters.excludeIds ?? []);
-  const emails = filters.emails
-    ? new Set(filters.emails.map((mail) => mail.trim().toLowerCase()).filter(Boolean))
-    : null;
-  const tokenReady = filters.tokenReadyIds ? new Set(filters.tokenReadyIds) : null;
-
-  const sorted = sortAccounts(accounts, now);
-  const free = sorted.filter((account) => {
-    if (isUnavailable(account, now, { pointsMatter: false })) return false;
-    if (exclude.has(account.id)) return false;
-    if (emails && !emails.has(account.email.trim().toLowerCase())) return false;
-    return true;
+  // Правило выдачи — ОДНО на весь проект (`lib/accounts/issue-window.ts`):
+  // «не отдавали в текущем окне суток» + карусель по времени последней выдачи.
+  // Ни предварительной проверки, ни забора клетки здесь нет (решение владельца
+  // 15.12.2026, 14:54) — проверяет потребитель, у себя в своей сети.
+  const picked = pickIssuedAccount(accounts, now, {
+    excludeIds: filters.excludeIds,
+    emails: filters.emails,
+    tokenReadyIds: filters.tokenReadyIds,
   });
-  // Аккаунты с добытой парой токенов — единственные, с которыми проект может
-  // работать: вход в MiniMax делает владелец, пароля у проекта нет.
-  const usable = tokenReady ? free.filter((account) => tokenReady.has(account.id)) : free;
-
-  // КАРУСЕЛЬ: по времени последней выдачи (никогда не выдавался — первый), тем
-  // самым выданный уезжает в конец и возвращается, только когда очередь до него
-  // дойдёт.
-  const account = [...usable].sort(stalenessCompare)[0] ?? null;
-  if (account) {
-    return { account, free: summary.free, soon: summary.soon, tier: null, reason: null };
-  }
   return {
-    account: null,
-    free: summary.free,
-    soon: summary.soon,
+    account: picked.account,
+    free: picked.free,
+    issued: picked.issued,
+    // «Скоро освободятся» в новой модели пусто: аккаунт освобождается не
+    // посреди окна, а на следующем окне суток (05:00 МСК).
+    soon: 0,
     tier: null,
-    // Свободные аккаунты есть, но без добытой пары токенов — отдавать нечего.
-    reason: tokenReady && free.length > 0 ? 'no_tokens_ready' : 'no_free_accounts',
+    reason: picked.reason,
   };
 }
 
 /**
  * Аккаунт в том виде, которого достаточно, чтобы посчитать «готов к выдаче».
  *
- * Форма — ровно та, о которой думает `isUnavailable`, плюс `id` (по нему
- * аккаунт опознаётся в списке готовых). Списка полей здесь намеренно нет:
- * копия описания — это второе место, где правило может разойтись с оригиналом
- * (промт КАРМАНА #381).
+ * Форма — ровно та, о которой думает правило окна выдачи
+ * (`lib/accounts/issue-window.ts`), плюс `id` (по нему аккаунт опознаётся в
+ * списке готовых). Списка полей здесь намеренно нет: копия описания — это
+ * второе место, где правило может разойтись с оригиналом (промт КАРМАНА #381).
  */
-export type AvailableAccount = { id: number } & Parameters<typeof isUnavailable>[0];
+export type AvailableAccount = IssueWindowRow;
 
 /**
  * id аккаунтов, готовых к выдаче прямо сейчас.
  *
- * Правило одно на весь проект: «готов» = не занят сессией, неделя не исчерпана,
- * очки НЕ проверяются (их проверяет забор `signin/claim` в момент выдачи) и —
- * если фильтр задан — есть добытая пара токенов (без неё отдавать нечего: вход
- * в MiniMax делает владелец).
+ * Правило одно на весь проект (решение владельца 15.12.2026, 14:54): «готов» =
+ * **в текущем окне суток (05:00 → 05:00 МСК) ещё не отдавали**; неделя не
+ * исчерпана (7 из 7 — очки больше не дадут) и — если фильтр задан — есть
+ * добытая пара токенов (без неё отдавать нечего: вход в MiniMax делает
+ * владелец).
  *
  * Раньше это правило было написано дважды — здесь и в блоке «Текучка»
  * (`lib/accounts/traffic.ts`), а страница «Минимакса» считала оба числа рядом.
@@ -296,9 +284,10 @@ export function availableIds(
   const ready = tokenReadyIds ? new Set(tokenReadyIds) : null;
   const ids = new Set<number>();
   for (const account of accounts) {
-    // Занятый (окно простоя не истекло) и с исчерпанной неделей в выдачу не идут —
-    // ровно те же правила, что у отдачи в пуле.
-    if (isUnavailable(account, now, { pointsMatter: false })) continue;
+    // Отданное в этом окне — снова не предлагаем: в одном окне один аккаунт
+    // не выдаётся дважды.
+    if (issuedInWindow(account, now)) continue;
+    if (account.weekExhausted === true) continue;
     if (ready && !ready.has(account.id)) continue;
     ids.add(account.id);
   }
@@ -324,7 +313,10 @@ export function wholePointsCount(
 ): number {
   let count = 0;
   for (const account of accounts) {
-    if (isUnavailable(account, now, { pointsMatter: false })) continue;
+    // Свободен в текущем окне (отданные в окне в счёт не идут) — то же правило,
+    // что у выдачи, иначе счётчик на странице спорил бы с ручкой.
+    if (issuedInWindow(account, now)) continue;
+    if (account.weekExhausted === true) continue;
     if (isSpent(account, now)) continue;
     count += 1;
   }
@@ -349,52 +341,27 @@ export function availableCount(
 }
 
 /**
- * Давность выдачи: чем дольше аккаунт не выдавался, тем он «свежее» для выдачи.
- * Никогда не выдававшийся — самый свежий.
- *
- * **Тысячная клетка — в начало** (заказ владельца 21.11: «собирай 1000-ные
- * аккаунты в начале очереди карусели, чтобы их использовать в первую очередь»).
- * Клетка — это номинал сегодняшнего чек-ина: 1000 у клеток 4 и 7, 400 у остальных.
- * Эти очки лежат на аккаунте до выдачи и тратятся в его недельном окне, поэтому
- * тысячный аккаунт отдаём первым: за то же число выданных аккаунтов потребитель
- * получает больше очков. Номинал — из леджера (`bonusPoints`), это ответ вендора на
- * забор в 05:00, а не модель клетки.
- *
- * **Клетку забрал потребитель — аккаунт в конец очереди** (заказ владельца 20.11:
- * «если не активировался, то аккаунт отправляешь в конец очереди карусели»).
- * Очки такого аккаунта уже потрачены, и до следующих суток он в заборе не
- * разбудится: пусть ждёт в хвосте, а не спорит с живыми за начало очереди.
- */
-function stalenessCompare(a: PoolRow, b: PoolRow): number {
-  const aDead = a.bonusOurs === false;
-  const bDead = b.bonusOurs === false;
-  if (aDead !== bDead) return aDead ? 1 : -1;
-  const aThousand = hasThousandCell(a);
-  const bThousand = hasThousandCell(b);
-  if (aThousand !== bThousand) return aThousand ? -1 : 1;
-  if (a.usedAt === null && b.usedAt === null) return a.id - b.id;
-  if (a.usedAt === null) return -1;
-  if (b.usedAt === null) return 1;
-  if (a.usedAt !== b.usedAt) return a.usedAt < b.usedAt ? -1 : 1;
-  return a.id - b.id;
-}
-
-/**
  * Человеческое объяснение выбора — «почему он, а не следующий».
  *
  * Brain (13.11): «не хватает только пометки, кто первый, и человеческого объяснения
  * (почему он, а не следующий)». Раздатчику-проекту разбор очков не нужен, а
  * владельцу — нужен.
+ *
+ * С 15.12.2026 (решение владельца, 14:54) забора клетки в выдаче нет, поэтому
+ * факта по очкам обычно не бывает: объяснение говорит о ПРАВИЛЕ (окно суток и
+ * карусель), а не о клетке вендора.
  */
 export function explainChoice(account: PoolRow, fact: ClaimFact | null): string {
   const parts: string[] = [];
-  parts.push('первый в карусели — выдаём по кругу, без разделения на 400 и 1000');
+  parts.push('первый в карусели — в этом окне суток ещё не отдавали');
   if (fact) {
     if (fact.result === 1) {
       parts.push(`бонус забрали при выдаче: клетка ${fact.index ?? '-'} — ${fact.points ?? '-'} очков`);
     } else {
       parts.push('клетку забрали раньше — очки уже потрачены');
     }
+  } else {
+    parts.push('работоспособность проверяет потребитель, у себя в своей сети');
   }
   if (account.weekStreak > 0) parts.push(`серия ${account.weekStreak} дн. подряд`);
   parts.push(`до бонуса ${account.weekDaysToBonus} дн.`);
@@ -430,7 +397,7 @@ export function buildOffer(
   if (!account) {
     return {
       account: null,
-      reason: picked.reason ?? 'no_free_accounts',
+      reason: picked.reason ?? 'accounts_exhausted',
       tier: null,
       recommended: false,
       why: context.why ?? null,
@@ -452,12 +419,16 @@ export function buildOffer(
       next_bonus_in_days: account.weekDaysToBonus,
       used_on: account.usedOn,
       quota_exhausted: account.weekExhausted,
-      // Клетку мы знаем: она пришла из ответа вендора на забор.
-      unverified: false,
-      hint_source: 'panel',
+      // Клетку вендора при выдаче мы больше НЕ забираем (решение владельца
+      // 15.12.2026, 14:54) — факта по ней нет: сколько очков на аккаунте,
+      // потребитель узнаёт у себя, в своей сети. Поэтому клетка «не проверена»,
+      // а источник подсказки — наша модель, а не панель.
+      unverified: fact === null,
+      hint_source: fact ? 'panel' : 'model',
     },
     reason: null,
-    tier: picked.tier ?? tierOfPoints(fact?.points ?? null),
+    // Класса очков без факта нет: честно — «не проверено».
+    tier: picked.tier ?? (fact ? tierOfPoints(fact.points) : 'unverified'),
     // Аккаунт один — он и есть рекомендованный.
     recommended: true,
     why: explainChoice(account, fact),

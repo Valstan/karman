@@ -1145,7 +1145,14 @@ export const accountsAccount = pgTable(
     passwordCt: text('password_ct').notNull(),
     passwordIv: text('password_iv').notNull(),
     passwordTag: text('password_tag').notNull(),
-    /** Москва-дата последней активации ('YYYY-MM-DD') или null. */
+    /**
+     * Окно суток последней выдачи ('YYYY-MM-DD') или null — не выдавали.
+     *
+     * С 15.12.2026 это окно 05:00 → 05:00 МСК (`operationalDayKey`), а не
+     * календарная московская дата: выданный в окне аккаунт не отдают до
+     * следующего окна, и «использовано сегодня» сбрасывается на границе окна, а
+     * не в полночь. Пишут его выдача потребителю и активация владельцем.
+     */
     usedOn: date('used_on', { mode: 'string' }),
     usedAt: tstz('used_at'),
     usedProjectId: bigint('used_project_id', { mode: 'number' }).references(() => accountsProject.id, {
