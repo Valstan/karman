@@ -12,6 +12,7 @@ import { tokenProgress } from '@/lib/services/account-tokens';
 import { operationalBonusStats } from '@/lib/services/minimax-daily-bonus';
 import { trafficStats } from '@/lib/services/minimax-traffic';
 import { consumerTiers } from '@/lib/services/minimax-consumer-tiers';
+import { accountingView } from '@/lib/services/accounting';
 import { MinimaxPanel } from '@/components/app/minimax-panel';
 
 /**
@@ -38,14 +39,24 @@ export default async function MinimaxPage() {
   // Один момент на весь список: иначе «свободен через …» в разных строках
   // считалось бы по разным часам, а список мог бы разъехаться при гидрации.
   const now = new Date();
+
+  // **ОДИН снимок леджера на страницу.** Все шесть сводов ниже («Расход по
+  // проектам», ряды по суткам, «Текучка», «Пул и бонусы») считаются по
+  // леджеру `accounts_daily_bonus`. Раньше каждый свод читал его ЦЕЛИКОМ
+  // заново — шесть полных проходов по таблице на одно открытие страницы.
+  // Теперь строки читаются один раз, а все своды считаются из одного
+  // снимка: заодно цифры в блоках не могут разойтись (промт КАРМАНА #458 —
+  // «цифры в разных местах обязаны совпадать»).
+  const view = await accountingView(user, now);
+
   const [accounts, projects, usage, usageByDay, daily, apiUsage, tokens, tiers] =
     await Promise.all([
       listAccounts(user, now),
       listProjects(user),
-      projectUsage(user),
-      projectUsageByDay(user),
-      dailyUsage(user),
-      apiUsageByDay(user),
+      projectUsage(user, view),
+      projectUsageByDay(user, view),
+      dailyUsage(user, view),
+      apiUsageByDay(user, view),
       tokenProgress(user, now),
       consumerTiers(30),
     ]);
@@ -58,12 +69,12 @@ export default async function MinimaxPage() {
   // И «Пул и бонусы», и «Текучка» читают ОДИН источник — леджер
   // (`lib/services/accounting.ts`), поэтому цифры в разных блоках обязаны
   // совпадать (промт КАРМАНА #458).
-  const bonus = await operationalBonusStats(user, now);
+  const bonus = await operationalBonusStats(user, now, view);
 
   // «Текучка» (заказ владельца 23.11): поток аккаунтов за те же операционные
   // сутки — сколько всего, сколько потрачено (очки сгорели), и последние выдачи
   // (кому, сколько очков).
-  const traffic = await trafficStats(user, now);
+  const traffic = await trafficStats(user, now, view);
 
   return (
     <div className="flex flex-col gap-6">

@@ -27,11 +27,16 @@ import {
   type GroupSummary,
 } from '@/lib/accounts/project-groups';
 import {
+  apiUsageByDayFromView,
+  dailyUsageFromView,
   ledgerApiUsageByDay,
   ledgerDailyUsage,
   ledgerProjectUsage,
   ledgerProjectUsageByDay,
   markCellSpent,
+  projectUsageByDayFromView,
+  projectUsageFromView,
+  type AccountingView,
 } from '@/lib/services/accounting';
 import type { ApiUsageDay as AccountingApiUsageDay } from '@/lib/accounts/accounting';
 
@@ -1065,9 +1070,16 @@ export async function deleteProject(user: SessionUser, projectId: number): Promi
  * «MatricaRMZ» — один проект), продсервер Сарафана («SARAFAN» и «setka») виден
  * отдельно от программирования, а общие очки («brain» и «без проекта») делятся
  * поровну между проектами программирования и сами не показываются.
+ *
+ * `view` — готовый снимок леджера: если он есть, леджер НЕ читается заново.
+ * Страница «Минимакс» берёт ОДИН снимок на все свои своды — иначе каждый свод
+ * читал бы леджер целиком заново.
  */
-export async function projectUsage(user: SessionUser): Promise<GroupSummary[]> {
-  return ledgerProjectUsage(user);
+export async function projectUsage(
+  user: SessionUser,
+  view?: AccountingView,
+): Promise<GroupSummary[]> {
+  return view ? projectUsageFromView(view) : ledgerProjectUsage(user);
 }
 
 /**
@@ -1080,8 +1092,11 @@ export async function projectUsage(user: SessionUser): Promise<GroupSummary[]> {
  */
 export type GroupUsageDay = GroupDayUsage;
 
-export async function projectUsageByDay(user: SessionUser): Promise<GroupUsageDay[]> {
-  return ledgerProjectUsageByDay(user);
+export async function projectUsageByDay(
+  user: SessionUser,
+  view?: AccountingView,
+): Promise<GroupUsageDay[]> {
+  return view ? projectUsageByDayFromView(view) : ledgerProjectUsageByDay(user);
 }
 
 /**
@@ -1108,8 +1123,11 @@ export async function projectUsageByDay(user: SessionUser): Promise<GroupUsageDa
  */
 export type ApiUsageDay = AccountingApiUsageDay;
 
-export async function apiUsageByDay(user: SessionUser): Promise<ApiUsageDay[]> {
-  return ledgerApiUsageByDay(user);
+export async function apiUsageByDay(
+  user: SessionUser,
+  view?: AccountingView,
+): Promise<ApiUsageDay[]> {
+  return view ? apiUsageByDayFromView(view) : ledgerApiUsageByDay(user);
 }
 
 /**
@@ -1125,8 +1143,11 @@ export async function apiUsageByDay(user: SessionUser): Promise<ApiUsageDay[]> {
  * проекта — один проект, а общие очки («brain», «без проекта») проектом не
  * считаются.
  */
-export async function dailyUsage(user: SessionUser): Promise<DailyUsage[]> {
-  return ledgerDailyUsage(user);
+export async function dailyUsage(
+  user: SessionUser,
+  view?: AccountingView,
+): Promise<DailyUsage[]> {
+  return view ? dailyUsageFromView(view) : ledgerDailyUsage(user);
 }
 
 /**

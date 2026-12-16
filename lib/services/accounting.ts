@@ -4,7 +4,7 @@ import { db } from '@/lib/db/client';
 import { accountsDailyBonus, accountsProject } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import {
-  buildAccountingReport,
+  buildAccountingReportFromClassified,
   classifyCell,
   dailyUsageRows,
   foldApiUsageByDay,
@@ -48,8 +48,15 @@ import {
 
 /** Клетки леджера в форме, из которой считает канонический отчёт. */
 export type AccountingView = {
-  /** Канонический отчёт: расход, остаток, ряды суток. */
-  report: AccountingReport;
+  /**
+   * Канонический отчёт: расход, остаток, ряды суток.
+   *
+   * **Считается лениво и ОДИН раз:** отчёт нужен не всем читателям снимка
+   * (своды по проектам и по суткам берут из него только клетки), а считать
+   * его — работа на каждую строку леджера. Пока к отчёту не обратились, он не
+   * построен; обратившись — построен один раз и лежит в том же снимке.
+   */
+  readonly report: AccountingReport;
   /** Разобранные клетки — из них же строятся своды по проектам. */
   cells: ClassifiedCell[];
   /** Название проекта (комнаты) по его id. */
@@ -146,10 +153,12 @@ async function buildView(
     spentBy: row.spentBy,
   }));
 
-  const report = buildAccountingReport(cells, now, options);
+  // Разбор клеток — ОДИН раз на снимок: и своды по проектам, и отчёт берут
+  // одни и те же разобранные клетки (канон — `classifyCell`).
+  const classified = cells.map(classifyCell);
 
   const projectIds = [
-    ...new Set(cells.map((cell) => cell.projectId).filter((id): id is number => id !== null)),
+    ...new Set(classified.map((cell) => cell.projectId).filter((id): id is number => id !== null)),
   ];
   const projects = projectIds.length
     ? await db
@@ -160,9 +169,14 @@ async function buildView(
         )
     : [];
 
+  // Отчёт — по требованию: до обращения не строится, после — строится один раз.
+  let report: AccountingReport | undefined;
   return {
-    report,
-    cells: cells.map(classifyCell),
+    get report(): AccountingReport {
+      report ??= buildAccountingReportFromClassified(classified, now, options);
+      return report;
+    },
+    cells: classified,
     projectNames: new Map(projects.map((project) => [project.id, project.name])),
   };
 }
@@ -284,40 +298,29 @@ export async function markCellSpent(params: {
 export { operationalDayKey };
 
 /**
- * Свод по проектам за всё время — из леджера.
+ * Свод по проектам за всё время — из снимка леджера.
  *
- * То же, что блок «Расход по проектам» на странице: группы проектов, сколько
- * аккаунтов и сколько очков. Читает тот же леджер, что и остальные блоки, —
- * поэтому числа в разных местах обязаны совпадать.
+ * Чистая функция: клетки уже разобраны, названия комнат уже принесены. БД не
+ * трогает — потому и «снимок» можно взять ОДИН на страницу и переиспользовать
+ * сколько угодно раз.
  */
-export async function ledgerProjectUsage(
-  user: SessionUser,
-  now: Date = new Date(),
-): Promise<GroupSummary[]> {
-  return summarizeGroups(await ledgerProjectUsageByDay(user, now));
+export function projectUsageFromView(view: AccountingView): GroupSummary[] {
+  return summarizeGroups(projectUsageByDayFromView(view));
 }
 
-/** Свод по проектам по суткам — из леджера. */
-export async function ledgerProjectUsageByDay(
-  user: SessionUser,
-  now: Date = new Date(),
-): Promise<GroupDayUsage[]> {
-  const view = await accountingView(user, now);
+/** Свод по проектам по суткам — из снимка леджера. */
+export function projectUsageByDayFromView(view: AccountingView): GroupDayUsage[] {
   const name = (id: number) => view.projectNames.get(id) ?? null;
   return groupUsage(handedProjectRows(view.cells, name), { shareCommon: true });
 }
 
 /**
- * Расход по запросам проектов по суткам — из леджера.
+ * Расход по запросам проектов по суткам — из снимка леджера.
  *
  * Только то, что ушло комнатам-потребителям (у владельца — это его
  * программирование, и в блоке «волны проектов» его нет).
  */
-export async function ledgerApiUsageByDay(
-  user: SessionUser,
-  now: Date = new Date(),
-): Promise<ApiUsageDay[]> {
-  const view = await accountingView(user, now);
+export function apiUsageByDayFromView(view: AccountingView): ApiUsageDay[] {
   const name = (id: number) => view.projectNames.get(id) ?? null;
   const rows = handedProjectRows(view.cells, name).filter(
     (row) => row.projectId !== null && !isCommonProject(row.projectName),
@@ -326,7 +329,56 @@ export async function ledgerApiUsageByDay(
 }
 
 /**
- * Суммы по суткам — из леджера.
+ * Суммы по суткам — из снимка леджера.
+ *
+ * Сколько аккаунтов выдали, сколько разных проектов задействовано и сколько
+ * очков ушло.
+ */
+export function dailyUsageFromView(view: AccountingView): DailyUsage[] {
+  const name = (id: number) => view.projectNames.get(id) ?? null;
+  return aggregateDailyUsage(dailyUsageRows(view.cells, name));
+}
+
+/**
+ * Свод по проектам за всё время — из леджера.
+ *
+ * `view` — готовый снимок леджера: если он есть, леджер НЕ читается заново.
+ * Так страница «Минимакс» берёт ОДИН снимок на все шесть сводов вместо
+ * шести полных проходов по таблице.
+ */
+export async function ledgerProjectUsage(
+  user: SessionUser,
+  now: Date = new Date(),
+  view?: AccountingView,
+): Promise<GroupSummary[]> {
+  return projectUsageFromView(view ?? (await accountingView(user, now)));
+}
+
+/** Свод по проектам по суткам — из леджера (или из готового снимка). */
+export async function ledgerProjectUsageByDay(
+  user: SessionUser,
+  now: Date = new Date(),
+  view?: AccountingView,
+): Promise<GroupDayUsage[]> {
+  return projectUsageByDayFromView(view ?? (await accountingView(user, now)));
+}
+
+/**
+ * Расход по запросам проектов по суткам — из леджера (или из готового снимка).
+ *
+ * Только то, что ушло комнатам-потребителям (у владельца — это его
+ * программирование, и в блоке «волны проектов» его нет).
+ */
+export async function ledgerApiUsageByDay(
+  user: SessionUser,
+  now: Date = new Date(),
+  view?: AccountingView,
+): Promise<ApiUsageDay[]> {
+  return apiUsageByDayFromView(view ?? (await accountingView(user, now)));
+}
+
+/**
+ * Суммы по суткам — из леджера (или из готового снимка).
  *
  * Сколько аккаунтов выдали, сколько разных проектов задействовано и сколько
  * очков ушло.
@@ -334,8 +386,7 @@ export async function ledgerApiUsageByDay(
 export async function ledgerDailyUsage(
   user: SessionUser,
   now: Date = new Date(),
+  view?: AccountingView,
 ): Promise<DailyUsage[]> {
-  const view = await accountingView(user, now);
-  const name = (id: number) => view.projectNames.get(id) ?? null;
-  return aggregateDailyUsage(dailyUsageRows(view.cells, name));
+  return dailyUsageFromView(view ?? (await accountingView(user, now)));
 }

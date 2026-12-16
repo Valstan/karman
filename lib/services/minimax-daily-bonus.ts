@@ -12,7 +12,7 @@ import {
   type ClaimError,
 } from '@/lib/minimax/claim';
 import { liveAccessToken } from './account-tokens';
-import { accountingView, accountingViewAll } from './accounting';
+import { accountingView, accountingViewAll, type AccountingView } from './accounting';
 import { formatShortDate } from '@/lib/format';
 import type { SessionUser } from '@/lib/auth/rbac';
 
@@ -1039,8 +1039,9 @@ const DAY_MS = 24 * 3_600_000;
 export async function operationalBonusStats(
   user: SessionUser,
   now: Date = new Date(),
+  view?: AccountingView,
 ): Promise<OperationalBonusStats> {
-  const { report, cells, projectNames } = await accountingView(user, now);
+  const { report, cells, projectNames } = view ?? (await accountingView(user, now));
   const from = operationalDayStart(now);
   const to = new Date(from.getTime() + DAY_MS);
   const fromIso = from.toISOString();
