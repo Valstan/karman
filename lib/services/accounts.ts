@@ -1017,7 +1017,19 @@ export async function correctActivationIndex(
   });
 }
 
-/** Расшифровывает пароль аккаунта (по клику «копировать пароль»). */
+/**
+ * Расшифровывает пароль аккаунта (по клику «копировать пароль»).
+ *
+ * Три ответа, различать их обязаны вызывающие:
+ *
+ * - `null` — такого аккаунта нет (или он не наш);
+ * - `''` — аккаунт есть, а **пароля у него нет**: учётные данные только пара
+ *   токенов (так бывает после приёма карточки без пароля — см. «Пароль — НЕ
+ *   гейт приёма» в `lib/services/minimax-intake.ts`). Пустая строка, а не исключение:
+ *   `decryptSecret` на пустом шифротексте падает, и панель получала бы 500 вместо
+ *   внятного «пароль не задан»;
+ * - непустая строка — сам пароль.
+ */
 export async function accountPassword(user: SessionUser, accountId: number): Promise<string | null> {
   const [row] = await db
     .select({
@@ -1029,6 +1041,8 @@ export async function accountPassword(user: SessionUser, accountId: number): Pro
     .where(and(eq(accountsAccount.id, accountId), ownership(user, accountsAccount.userId)))
     .limit(1);
   if (!row) return null;
+  // Пароля нет — зашифрованного блока тоже нет: возвращаем пустую строку.
+  if (!row.passwordCt) return '';
   return decryptSecret(
     { ciphertext: row.passwordCt, iv: row.passwordIv, authTag: row.passwordTag },
     accountPasswordAad(accountId),

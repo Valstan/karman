@@ -32,8 +32,10 @@ import type { MinimaxIntakeItem } from '@/lib/validation/account';
  * Для каждой записи тела:
  *
  * 1. **аккаунт** — по почте (один аккаунт на почту, уникальный индекс БД):
- *    нет — создаём (пароль шифруется мастер-ключом, AAD от id); есть — обновляем
- *    пароль и название, НЕ трогая его учёт (`used_on`, `used_at`, журнал);
+ *    нет — создаём (пароль, если прислали, шифруется мастер-ключом, AAD от id; не
+ *    прислали — учётные данные аккаунта только пара, см. «Пароль — НЕ гейт
+ *    приёма»); есть — обновляем пароль и название, НЕ трогая его учёт
+ *    (`used_on`, `used_at`, журнал);
  * 2. **пара токенов** — если прислана: кладём в `account_token` (шифротекст
  *    `{access, refresh}`, AAD от id аккаунта). С этого момента аккаунт «годен к
  *    выдаче», а цепочку КАРМАН продлевает сам: refresh одноразовый, но вендор
@@ -66,6 +68,37 @@ import type { MinimaxIntakeItem } from '@/lib/validation/account';
  * - **Брак карточки не оставляет полузаписи.** Пара разбирается ДО первой записи в
  *   базу: битая карточка не создаёт аккаунт и не затирает чужую пару.
  *
+ * ## Пароль — НЕ гейт приёма (поломка вендора 15.12.2026)
+ *
+ * Правило было: «новый аккаунт без пароля — брак карточки, пришлите пароль, чтобы
+ * завести новый вход». Оно держалось на обещании, которое вендор 15.12 сломал:
+ *
+ * - **Пароль не даёт пару.** У MiniMax нет гранта «пароль» (`grant_type=password` →
+ *   HTTP 400, `lib/minimax/oauth.ts`): пару даёт только device-flow. Пароль в КАРМАНЕ
+ *   лежит шифротекстом и копируется владельцем руками — в вход вендора он не идёт.
+ * - **Вендор наш пароль не принимает.** `POST https://account.minimax.io/oauth2/login`
+ *   → `1200058 "Password set but incorrect"` (живая проба 15.12): пароль, выставленный
+ *   нашей рутиной, для вендора — неверный. Значит хранить его «на будущее» — хранить
+ *   значение, которым нельзя воспользоваться.
+ * - **Путь «ящик → новый аккаунт → код подтверждения» у вендора сломан антиботом:**
+ *   `POST /v1/api/user/login/sms/send` → `1200063` («人机验证未通过», HTTP 200), четыре
+ *   попытки подряд — тот же код. Обход антибота не делали (решение владельца).
+ *
+ * Итог: карточка из локального пула, у которой есть **пара токенов** (добыта
+ * device-flow'ом с живой сессией), но нет пароля — полноценная карточка. Раньше приём
+ * её отбрасывал, и пул не мог расти именно тогда, когда вендор сломал регистрацию.
+ *
+ * Теперь:
+ *
+ * - **пароль не обязателен ни для нового аккаунта, ни для существующего** — прислали
+ *   ⇒ шифруем и храним (владелец копирует его себе), не прислали ⇒ учётные данные
+ *   аккаунта только пара токенов;
+ * - **новая пара — полный учётный материал**: с ней аккаунт сразу «годен к выдаче»,
+ *   а если цепочка оборвётся — новую пару даёт device-flow владельца (пароль для
+ *   этого не нужен: вход вендора делает владелец в браузере);
+ * - **половина пары — по-прежнему брак карточки** (см. «Правила пары»): асимметрия
+ *   access/refresh — это дефект карточки, а не «аккаунт без пары».
+ *
  * ## Кто может звать
  *
  * Токен комнаты **с правом записи** (`can_write`) — как и у выдачи: приём
@@ -89,6 +122,16 @@ export type IntakeAccountResult = {
   action: 'created' | 'updated' | 'skipped';
   /** Пара токенов принята. */
   token: boolean;
+  /**
+   * Сохранён ли пароль аккаунта.
+   *
+   * `false` — учётные данные аккаунта только пара токенов (пароль не прислали или
+   * прислали пустым). Это законное состояние, а не поломка: пару добывает
+   * device-flow владельца, пароль для этого не нужен (см. «Пароль — НЕ гейт
+   * приёма»). Сообщаем наружу, чтобы производитель видел: у этого аккаунта нет
+   * пароля для копирования.
+   */
+  password: boolean;
   /** Аккаунт встал занятым. */
   busy: boolean;
   /** Почему не получилось (для `failed`). */
@@ -192,6 +235,7 @@ export async function intakeAccounts(
         id: null,
         action: 'skipped',
         token: false,
+        password: false,
         busy: false,
         reason,
       });
@@ -220,6 +264,8 @@ async function intakeOne(
 
   let accountId: number;
   let action: IntakeAccountResult['action'];
+  /** Сохранён ли пароль: прислали (непустой) — да, нет — учётные данные только по паре. */
+  const password = item.password?.trim() ?? '';
 
   if (existing) {
     accountId = existing.id;
@@ -228,8 +274,8 @@ async function intakeOne(
     // должно затирать то, что уже лежит (у карточки пароль может быть, а прислали
     // только пару токенов).
     const patch: Partial<typeof accountsAccount.$inferInsert> = { updatedAt: now.toISOString() };
-    if (item.password?.trim()) {
-      const enc = encryptSecret(item.password.trim(), accountPasswordAad(accountId));
+    if (password) {
+      const enc = encryptSecret(password, accountPasswordAad(accountId));
       patch.passwordCt = enc.ciphertext;
       patch.passwordIv = enc.iv;
       patch.passwordTag = enc.authTag;
@@ -244,9 +290,12 @@ async function intakeOne(
     }
     await db.update(accountsAccount).set(patch).where(eq(accountsAccount.id, accountId));
   } else {
-    if (!item.password?.trim()) {
-      throw new Error('аккаунт не найден в пуле: пришлите пароль, чтобы завести новый вход');
-    }
+    // НОВЫЙ аккаунт: пароль НЕ обязателен (см. «Пароль — НЕ гейт приёма»).
+    // Учётные данные нового аккаунта — это его пара токенов (добыта device-flow'ом
+    // с живой сессией владельца); пароль, если прислали, храним рядом, а если нет —
+    // учётные данные только по паре. Прежнее правило («без пароля — брак карточки»)
+    // ровно в тот момент, когда вендор сломал регистрацию, не пускало в пул карточки
+    // с готовой парой — и пул не мог расти.
     const [created] = await db
       .insert(accountsAccount)
       .values({
@@ -265,11 +314,13 @@ async function intakeOne(
     action = 'created';
     // Пароль шифруется с AAD от id — id известен только после вставки, поэтому
     // шифруем и дописываем здесь (как в `createAccount`).
-    const enc = encryptSecret(item.password.trim(), accountPasswordAad(accountId));
-    await db
-      .update(accountsAccount)
-      .set({ passwordCt: enc.ciphertext, passwordIv: enc.iv, passwordTag: enc.authTag })
-      .where(eq(accountsAccount.id, accountId));
+    if (password) {
+      const enc = encryptSecret(password, accountPasswordAad(accountId));
+      await db
+        .update(accountsAccount)
+        .set({ passwordCt: enc.ciphertext, passwordIv: enc.iv, passwordTag: enc.authTag })
+        .where(eq(accountsAccount.id, accountId));
+    }
   }
 
   // Пара токенов: пришла — кладём (и перезаписываем прежнюю, если была).
@@ -311,6 +362,7 @@ async function intakeOne(
     id: accountId,
     action,
     token: tokenStored,
+    password: Boolean(password),
     busy: Boolean(item.busy),
   };
 }

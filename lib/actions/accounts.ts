@@ -240,6 +240,9 @@ export async function correctActivationIndexAction(values: unknown): Promise<Act
 /**
  * Отдаёт пароль для копирования. Step-up 2FA обязателен (как в vault): пароль
  * внешнего сервиса уходит в буфер обмена.
+ *
+ * Аккаунт без пароля (учётные данные только пара токенов) — не ошибка сервиса, а
+ * внятный ответ: пароль не задан, копировать нечего.
  */
 export async function revealAccountPasswordAction(id: number): Promise<ActionResult<{ password: string }>> {
   const { user, error } = await requireSecretsAccess();
@@ -248,6 +251,9 @@ export async function revealAccountPasswordAction(id: number): Promise<ActionRes
   if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
   const password = await accountPassword(user, parsedId.data);
   if (password === null) return { ok: false, error: 'Аккаунт не найден' };
+  if (password === '') {
+    return { ok: false, error: 'У этого аккаунта пароль не задан — учётные данные только пара' };
+  }
   return { ok: true, data: { password } };
 }
 

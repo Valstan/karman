@@ -20,6 +20,10 @@ import { minimaxIntakeSchema } from '@/lib/validation/account';
  *
  * - новый аккаунт создаётся, пароль шифруется мастер-ключом, пара токенов
  *   кладётся в `account_token` — с ней аккаунт «годен к выдаче»;
+ * - **пароль НЕ обязателен** (поломка вендора 15.12.2026: `1200058` — вендор наш
+ *   пароль не принимает, `1200063` — запрос кода подтверждения режет антибот):
+ *   учётные данные нового аккаунта — его пара, а карточка с полной парой и без
+ *   пароля принимается (прежде отбрасывалась, и пул не мог расти);
  * - повтор той же карточки НЕ создаёт второй аккаунт и вторую пару (идемпотентно
  *   по почте) — иначе повтор после обрыва связи задвоил бы пул;
  * - **пара — это access и refresh вместе**: половина пары (в том числе пустая
@@ -30,7 +34,7 @@ import { minimaxIntakeSchema } from '@/lib/validation/account';
  * - чужой учёт (`used_on`, `used_at`) при обновлении не затирается;
  * - аккаунт с пометкой «занят» встаёт ЗАНЯТЫМ, а не свободным;
  * - токен комнаты без права записи → 403, несуществующий → 401;
- * - одна битая запись (новый аккаунт без пароля) не роняет порцию: остальные
+ * - одна битая запись (половинчатая пара) не роняет порцию: остальные
  *   принимаются, битая приходит отдельной строкой `failed`.
  */
 
@@ -251,7 +255,8 @@ describe('приём аккаунта в пул КАРМАНА', () => {
       ROOM_TOKEN,
       '127.0.0.1',
       [
-        { email: '005@id45d.myjino.ru', access_token: 'ACCESS-5', refresh_token: 'REFRESH-5' },
+        // половинчатая пара — брак карточки;
+        { email: '005@id45d.myjino.ru', access_token: 'ACCESS-5', refresh_token: '' },
         {
           email: '006@id45d.myjino.ru',
           password: PASSWORD,
@@ -266,7 +271,112 @@ describe('приём аккаунта в пул КАРМАНА', () => {
     expect(result.outcome.created).toBe(1);
     expect(result.outcome.failed).toHaveLength(1);
     expect(result.outcome.failed[0]!.email).toBe('005@id45d.myjino.ru');
-    expect(result.outcome.failed[0]!.reason).toContain('пароль');
+    expect(result.outcome.failed[0]!.reason).toContain('пара неполная');
+  });
+
+  it('новый аккаунт с полной парой и БЕЗ пароля: принят (пароль — не гейт)', async () => {
+    // Поломка вендора 15.12.2026: `1200058` (наш пароль не принимают) и `1200063`
+    // (запрос кода подтверждения режет антибот). Карточка, у которой есть пара
+    // токенов (добыта device-flow'ом), но нет пароля, — полноценная карточка.
+    // Прежнее правило отбрасывало её, и пул не мог расти именно тогда, когда
+    // вендор сломал регистрацию.
+    await makeRoom('pool-feed', 'Подача пула', ROOM_TOKEN, true);
+
+    const result = await intakeAccounts(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      [
+        {
+          email: '020@id45d.myjino.ru',
+          title: '020',
+          access_token: 'ACCESS-20',
+          refresh_token: 'REFRESH-20',
+        },
+      ],
+      NOW,
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.outcome.created).toBe(1);
+    expect(result.outcome.failed).toEqual([]);
+
+    const [account] = await refs.current!
+      .select()
+      .from(accountsAccount)
+      .where(eq(accountsAccount.email, '020@id45d.myjino.ru'))
+      .limit(1);
+    expect(account).toBeTruthy();
+    // Пароля нет — значит, и шифротекста нет: «Укажите пароль» тут не проходит.
+    expect(account!.passwordCt).toBe('');
+    // Пара легла: аккаунт сразу «годен к выдаче».
+    expect(await readTokenPair(account!.id)).toEqual({
+      access: 'ACCESS-20',
+      refresh: 'REFRESH-20',
+    });
+    // И ответ говорит производителю: пароля у этого аккаунта нет.
+    expect(result.outcome.accounts[0]!.password).toBe(false);
+    expect(result.outcome.accounts[0]!.token).toBe(true);
+  });
+
+  it('новый аккаунт вообще без пароля и без пары: принят (пара — потом, device-flow)', async () => {
+    // Учётные данные нового аккаунта добывает device-flow владельца: сначала
+    // аккаунт в пуле («Без токена»), потом пара. Отбрасывать такой аккаунт нечем.
+    await makeRoom('pool-feed', 'Подача пула', ROOM_TOKEN, true);
+
+    const result = await intakeAccounts(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      [{ email: '021@id45d.myjino.ru' }],
+      NOW,
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.outcome.created).toBe(1);
+    expect(result.outcome.failed).toEqual([]);
+
+    const [account] = await refs.current!
+      .select()
+      .from(accountsAccount)
+      .where(eq(accountsAccount.email, '021@id45d.myjino.ru'))
+      .limit(1);
+    expect(account).toBeTruthy();
+    expect(account!.passwordCt).toBe('');
+    expect(await readTokenPair(account!.id)).toBeNull();
+    expect(result.outcome.accounts[0]!.token).toBe(false);
+    expect(result.outcome.accounts[0]!.password).toBe(false);
+  });
+
+  it('присланный пароль шифруется и сохраняется', async () => {
+    await makeRoom('pool-feed', 'Подача пула', ROOM_TOKEN, true);
+
+    const result = await intakeAccounts(
+      ROOM_TOKEN,
+      '127.0.0.1',
+      [
+        {
+          email: '022@id45d.myjino.ru',
+          password: PASSWORD,
+          access_token: 'ACCESS-22',
+          refresh_token: 'REFRESH-22',
+        },
+      ],
+      NOW,
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.outcome.created).toBe(1);
+    expect(result.outcome.accounts[0]!.password).toBe(true);
+
+    const [account] = await refs.current!
+      .select()
+      .from(accountsAccount)
+      .where(eq(accountsAccount.email, '022@id45d.myjino.ru'))
+      .limit(1);
+    expect(account!.passwordCt).not.toBe('');
+    expect(account!.passwordCt).not.toContain(PASSWORD);
   });
 
   it('половина пары — брак карточки: ничего не пишем, порция не падает', async () => {
@@ -309,7 +419,11 @@ describe('приём аккаунта в пул КАРМАНА', () => {
     expect(pairs).toHaveLength(1);
   });
 
-  it('пара для аккаунта, которого нет в пуле: внятная причина, аккаунт не создан', async () => {
+  it('карточка без пароля и без пары для несуществующего аккаунта — принимается', async () => {
+    // Прежде здесь был отказ «аккаунт не найден в пуле: пришлите пароль, чтобы
+    // завести новый вход». Правило ушло: пароль не даёт пару (у MiniMax нет
+    // гранта «пароль»), а новую пару добывает device-flow владельца. Аккаунт
+    // заводим, пару принесём позже.
     await makeRoom('pool-feed', 'Подача пула', ROOM_TOKEN, true);
 
     const result = await intakeAccounts(
@@ -321,13 +435,12 @@ describe('приём аккаунта в пул КАРМАНА', () => {
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.outcome.failed).toHaveLength(1);
-    expect(result.outcome.failed[0]!.email).toBe('014@id45d.myjino.ru');
-    expect(result.outcome.failed[0]!.reason).toContain('не найден в пуле');
-    expect(result.outcome.failed[0]!.reason).toContain('пароль');
+    expect(result.outcome.failed).toEqual([]);
+    expect(result.outcome.created).toBe(1);
 
     const rows = await refs.current!.select().from(accountsAccount);
-    expect(rows).toHaveLength(0);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.email).toBe('014@id45d.myjino.ru');
   });
 
   it('протухшая пара ложится: в выдаче она не годна, refresh не тратится', async () => {
