@@ -496,8 +496,35 @@ export function buildAccountingReport(
   now: Date = new Date(),
   options: { from?: string; to?: string } = {},
 ): AccountingReport {
+  return buildAccountingReportFromClassified(cells.map(classifyCell), now, options);
+}
+
+/**
+ * Тот же отчёт, но из УЖЕ разобранных клеток.
+ *
+ * ## Зачем вторая входная форма
+ *
+ * Разбор клетки (`classifyCell`) — это `operationalDayKey` на каждое событие
+ * клетки, то есть работа на каждую строку леджера. Собиратель отчёта
+ * (`buildView` в `lib/services/accounting.ts`) разбирает клетки ИМЕННО ОДИН РАЗ
+ * — у него на руках уже разобранные клетки, из которых он же строит своды по
+ * проектам. Если бы он звал `buildAccountingReport` с сырыми клетками, разбор
+ * прошёл бы ВТОРОЙ раз по тем же строкам.
+ *
+ * Правило разбора остаётся одно: `classifyCell` — единственное место, где
+ * решается, что «наша клетка», что «отдали» и что «сгорело». Эта функция
+ * ничего не решает, а только сводит уже разобранное.
+ *
+ * @param classified клетки, разобранные `classifyCell`
+ * @param now текущий момент — определяет текущие сутки и «свежесть» остатка
+ * @param options окно отчёта: `from`/`to` — ключи суток (включительно)
+ */
+export function buildAccountingReportFromClassified(
+  classified: readonly ClassifiedCell[],
+  now: Date = new Date(),
+  options: { from?: string; to?: string } = {},
+): AccountingReport {
   const today = operationalDayKey(now);
-  const classified = cells.map(classifyCell);
 
   // --- Дневные ряды -------------------------------------------------------
   const byDay = new Map<string, AccountingDay>();
@@ -629,10 +656,15 @@ export function buildAccountingReport(
   spendRows.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
 
   // --- Ряд суток ----------------------------------------------------------
-  const firstDay =
-    classified.length > 0
-      ? classified.map((cell) => cell.claimedDay).sort()[0] ?? null
-      : null;
+  // Самый ранний день с данными — МИНИМУМ по ключу суток. Раньше здесь стояло
+  // `classified.map((cell) => cell.claimedDay).sort()[0]`: копия массива и
+  // сортировка ВСЕХ строк леджера ради одного значения. Минимум считается за
+  // один проход, а результат тот же самый: ключи суток — строки 'YYYY-MM-DD',
+  // порядок сравнения строк совпадает с порядком календаря.
+  let firstDay: string | null = null;
+  for (const cell of classified) {
+    if (firstDay === null || cell.claimedDay < firstDay) firstDay = cell.claimedDay;
+  }
   const from = options.from ?? firstDay ?? today;
   const to = options.to ?? today;
   const days = fillDaySeries([...byDay.values()], from, to);

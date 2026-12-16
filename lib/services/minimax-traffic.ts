@@ -6,7 +6,7 @@ import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import { formatShortDate } from '@/lib/format';
 import { operationalDayKey, type AccountingReport } from '@/lib/accounts/accounting';
 import { shiftDate } from '@/lib/accounts/stats';
-import { accountingView } from '@/lib/services/accounting';
+import { accountingView, type AccountingView } from '@/lib/services/accounting';
 import type { TrafficIssue, TrafficStats } from '@/lib/accounts/traffic';
 
 /**
@@ -52,8 +52,9 @@ const RECENT_LIMIT = 10;
 export async function trafficStats(
   user: SessionUser,
   now: Date = new Date(),
+  view?: AccountingView,
 ): Promise<TrafficStats> {
-  const { report, cells, projectNames } = await accountingView(user, now);
+  const { report, cells, projectNames } = view ?? (await accountingView(user, now));
   // Окно выдачи — 05:00 → 05:00 МСК. «Выдано сегодня» считается по ЖУРНАЛУ
   // (`accounts_usage`, source='api'), а не по леджеру клеток: с 15.12.2026
   // забора суточной клетки в выдаче нет (решение владельца 14:54), клеток в
