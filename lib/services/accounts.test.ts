@@ -139,6 +139,25 @@ describe('мультиаккаунт: создание и пароль', () => {
     expect(await accountPassword(stranger, id)).toBeNull();
   });
 
+  it('аккаунт без пароля: пустая строка, а не падение расшифровки', async () => {
+    // Так бывает после приёма карточки без пароля (учётные данные только пара
+    // токенов — см. «Пароль — НЕ гейт приёма» в `lib/services/minimax-intake.ts`).
+    // На пустом шифротексте `decryptSecret` падает, и панель получала бы 500
+    // вместо внятного «пароль не задан».
+    const [created] = await refs.current!
+      .insert(accountsAccount)
+      .values({
+        userId: owner.id,
+        title: '',
+        email: 'без-пароля@example.test',
+        passwordCt: '',
+        passwordIv: '',
+        passwordTag: '',
+      })
+      .returning({ id: accountsAccount.id });
+    expect(await accountPassword(owner, created!.id)).toBe('');
+  });
+
   it('удаление аккаунта убирает его из списка', async () => {
     const id = await createAccount(owner, { title: '', email: 'c@example.test', password: 'p' });
     expect(await deleteAccount(owner, id)).toBe(true);
