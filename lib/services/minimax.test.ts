@@ -386,7 +386,7 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
       expect(await windowOf(second)).toBe(TODAY);
     });
 
-    it('тот же аккаунт в одном окне повторно не выдаётся', async () => {
+    it('тот же аккаунт в одном окне отдаётся снова — круга не останавливает окно', async () => {
       const only = await makeAccount('Единственный', 'only@example.test', null, null);
       await makeTokenPair(only);
 
@@ -395,13 +395,14 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
       expect(one.ok && two.ok).toBe(true);
       if (!one.ok || !two.ok) return;
       expect(one.offer.account?.id).toBe(only);
-      // Второй раз — честная пустота с понятной причиной, а не тот же аккаунт.
-      expect(two.offer.account).toBeNull();
-      expect(two.offer.reason).toBe('accounts_exhausted');
-      expect(two.offer.why).toContain('на сегодня аккаунты кончились');
+      // С 17.12.2026 выдача идёт по кругу, без проверок: единственный аккаунт
+      // отдаётся снова (заказ владельца: «карман просто по кругу отдает аккаунты
+      // без проверки»).
+      expect(two.offer.account?.id).toBe(only);
+      expect(two.offer.reason).toBeNull();
     });
 
-    it('на следующем окне суток аккаунт снова доступен', async () => {
+    it('access отданного аккаунта отдаётся снова — свежая пара не нужна', async () => {
       const only = await makeAccount('Единственный', 'again@example.test', null, null);
       await makeTokenPair(only);
 
@@ -410,27 +411,13 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
       if (!first.ok) return;
       expect(first.offer.account?.id).toBe(only);
 
-      // Токен отдан потребителю — второй раз тот же вход не отдаём (он уже у
-      // первого). Свежая пара приходит только вместе с новой выдачей: локальная
-      // сторона входит по паролю и кладёт новую пару в пул через приём.
-      const nextWindow = new Date('2026-11-14T02:00:00Z');
-      const withoutFreshPair = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, nextWindow);
-      expect(withoutFreshPair.ok).toBe(true);
-      if (!withoutFreshPair.ok) return;
-      expect(withoutFreshPair.offer.account).toBeNull();
-
-      // Свежая пара (как её кладёт приём) — и аккаунт снова готов к выдаче.
-      await refs.current!
-        .update(accountToken)
-        .set({
-          expiresAt: new Date(nextWindow.getTime() + 43_200_000).toISOString(),
-          handedOverAt: null,
-        });
-      const second = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, nextWindow);
+      // Второй запрос — тот же аккаунт и тот же access: проверяет потребитель
+      // (17.12.2026 — без проверок на стороне Кармана).
+      const second = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
       expect(second.ok).toBe(true);
       if (!second.ok) return;
       expect(second.offer.account?.id).toBe(only);
-      expect(await windowOf(only)).toBe('2026-11-14');
+      expect(second.offer.access_token).toBe('ACCESS-1');
     });
   });
 
@@ -532,7 +519,7 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     expect(result.offer.account?.id).toBe(mine);
   });
 
-  it('access едет вместе с аккаунтом — и только один раз, без refresh', async () => {
+  it('access едет вместе с аккаунтом — без refresh, и отдаётся снова', async () => {
     const accountId = await makeAccount('С токеном', 'withtoken@example.test', null, null);
     await makeCheckIn(accountId, '2026-11-12', 2);
     await makeTokenPair(accountId);
@@ -546,11 +533,12 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     expect(first.offer).not.toHaveProperty('refresh_token');
     expect((first.offer as { refresh_token?: string }).refresh_token).toBeUndefined();
 
-    // Access отдан — второй раз не отдаётся.
+    // Access отдаётся и второй раз (17.12.2026: проверок на стороне Кармана нет,
+    // проверяет потребитель).
     const second = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(second.ok).toBe(true);
     if (!second.ok) return;
-    expect(second.offer.access_token).toBeUndefined();
+    expect(second.offer.access_token).toBe('ACCESS-1');
   });
 
   it('выдача САМА пишет активацию — проект ничего отправлять не должен', async () => {
@@ -587,14 +575,10 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     expect(result.offer.free).toBe(0);
   });
 
-  it('аккаунт, отмеченный сегодня ВЛАДЕЛЬЦЕМ, не выдаётся вовсе и его запись не трогается', async () => {
-    // Аккаунт сегодня отмечен владельцем (его проект, его очки, метка owner). Правило
-    // владельца: чек-ин в сутки один — очки сегодня уже сожжены, такой аккаунт
-    // проекту бесполезен (просьба Сарафана, id 146), значит и не выдаётся. Запись
-    // владельца при этом не переписывается: его 400 очков остаются его.
-    //
-    // Метка окна (`accounts_account.used_on`) — та же, что ставит выдача: аккаунт
-    // отдан в этом окне ⇒ в этом окне его больше не отдают (15.12.2026).
+  it('аккаунт, отмеченный сегодня ВЛАДЕЛЬЦЕМ, отдаётся — его запись не переписывается', async () => {
+    // С 17.12.2026 выдача идёт по кругу, без проверок: отметка владельца больше
+    // не отсекает аккаунт (заказ владельца). Запись владельца при этом не
+    // переписывается: его 400 очков остаются его.
     const accountId = await makeAccount(
       'Отмеченный владельцем',
       'own@example.test',
@@ -622,8 +606,8 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    // Не отдан — и очков у него сегодня нет.
-    expect(result.offer.account).toBeNull();
+    // Отдан — по кругу, без проверок.
+    expect(result.offer.account?.id).toBe(accountId);
 
     // Запись владельца не переписана: проект, очки и метка те же.
     const [row] = await refs.current!
@@ -676,32 +660,36 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     expect('refresh_token' in result.offer).toBe(false);
   });
 
-  it('без добытой пары токенов аккаунт не отдаётся: причина «токены не готовы»', async () => {
-    await makeAccount('Без токена', 'notoken@example.test', null, null);
+  it('без добытой пары токенов аккаунт всё равно отдаётся — без access', async () => {
+    // С 17.12.2026 выдача по кругу, без проверок: аккаунт без пары отдаётся,
+    // просто без access (потребитель узнаёт у себя и попросит следующий).
+    const accountId = await makeAccount('Без токена', 'notoken@example.test', null, null);
     const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.offer.account).toBeNull();
-    expect(result.offer.reason).toBe('no_tokens_ready');
+    expect(result.offer.account?.id).toBe(accountId);
+    expect(result.offer.access_token).toBeUndefined();
+    expect(result.offer.reason).toBeNull();
   });
 
-  it('истёкший access в раздачу НЕ идёт: refresh не тратится', async () => {
-    // Решение владельца 15.12.2026: «никаких продлений и никаких refresh: обмен
-    // `refresh_token` на новую пару не используется нигде, токен на сутки берётся
-    // входом по паролю при регистрации/выдаче». Истёкший access отдавать
-    // бессмысленно — потребитель получит 401.
+  it('истёкший access в раздачу идёт — как есть, refresh не тратится', async () => {
+    // С 17.12.2026 выдача без проверок: истёкший access отдаём (потребитель сам
+    // увидит 401 и попросит следующий). Refresh не обменяли — цепочка наша.
     const accountId = await makeAccount('С истёкшим access', 'deadpair@example.test', null, null);
     await makeCheckIn(accountId, '2026-11-12', 2);
     await makeTokenPair(accountId, 'ACCESS-OLD', 'REFRESH-1');
+    const expiredAt = new Date(NOW.getTime() - 3_600_000).toISOString();
     await refs.current!
       .update(accountToken)
-      .set({ expiresAt: new Date(NOW.getTime() - 3_600_000).toISOString() });
+      .set({ expiresAt: expiredAt });
 
     const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.offer.account).toBeNull();
-    expect(result.offer.reason).toBe('no_tokens_ready');
+    expect(result.offer.account?.id).toBe(accountId);
+    expect(result.offer.access_token).toBe('ACCESS-OLD');
+    // Срок — честный: потребитель видит, что токен мёртв.
+    expect(result.offer.expires_at_ms).toBe(new Date(expiredAt).getTime());
     // К вендору не ходили: refresh не обменяли (никто не «оживил» цепочку).
     expect(oauth.refreshAccessToken).not.toHaveBeenCalled();
   });
@@ -718,7 +706,7 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     expect(result.offer.expires_at_ms).toBe(NOW.getTime() + 43_200_000);
   });
 
-  it('оборванная цепочка — аккаунт в раздачу не идёт: честная пустота, а не сломанный вход', async () => {
+  it('оборванная цепочка — аккаунт отдаётся (access как есть), refresh не тратится', async () => {
     const accountId = await makeAccount('С оборванной цепочкой', 'broken@example.test', null, null);
     await makeCheckIn(accountId, '2026-11-12', 2);
     await makeTokenPair(accountId, 'ACCESS-OLD', 'REFRESH-1');
@@ -730,21 +718,23 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     const result = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.offer.account).toBeNull();
+    // Отдаём (круг, без проверок) — с тем access, что есть.
+    expect(result.offer.account?.id).toBe(accountId);
+    expect(result.offer.access_token).toBe('ACCESS-OLD');
     // Refresh не тратится (15.12.2026): оборванная цепочка — это «нужен вход по
     // паролю», а не «оживим цепочку».
     expect(oauth.refreshAccessToken).not.toHaveBeenCalled();
   });
 
   /**
-   * Честная причина отказа — «на сегодня аккаунты кончились» (15.12.2026).
+   * Честная причина отказа — «всё отсечено фильтрами» (17.12.2026).
    *
    * Раньше отказ выглядел как `vendor_unavailable` (вендор не ответил на забор
    * клетки) или `no_handable_accounts` («аккаунтов нет»), хотя пул был полон.
-   * Теперь вендор в пути выдачи не участвует, и причина одна: в текущем окне
-   * (05:00 → 05:00 МСК) все аккаунты уже отдавали.
+   * Теперь вендор в пути выдачи не участвует, проверок нет, и причина одна:
+   * отсечено всё (фильтры `exclude`/`emails`).
    */
-  it('причина отказа — «на сегодня аккаунты кончились», а не «вендор недоступен»', async () => {
+  it('причина отказа — «всё отсечено фильтрами», а не «вендор недоступен»', async () => {
     const accountId = await makeAccount('Целый аккаунт', 'alive@example.test', null, null);
     await makeTokenPair(accountId, 'ACCESS-ALIVE');
     // Вендор лежит — на выдачу он не влияет (забора клетки в выдаче нет).
@@ -762,21 +752,27 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
     expect(first.offer.account?.id).toBe(accountId);
     expect(claim.claimDailyBonus).not.toHaveBeenCalled();
 
-    // Второй вызов в том же окне — аккаунтов больше нет: честная причина.
+    // Второй вызов в том же окне — тот же аккаунт: кругу окно не помеха.
     const second = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(second.ok).toBe(true);
     if (!second.ok) return;
-    expect(second.offer.account).toBeNull();
-    expect(second.offer.reason).toBe('accounts_exhausted');
-    expect(second.offer.why).toContain('на сегодня аккаунты кончились');
-    // Причины «вендор недоступен» в ответе больше нет — и в аудите тоже.
+    expect(second.offer.account?.id).toBe(accountId);
+
+    // Фильтр потребителя отсёк всё — честная причина.
+    const filtered = await issueAccount(ROOM_TOKEN, '127.0.0.1', { excludeIds: [accountId] }, NOW);
+    expect(filtered.ok).toBe(true);
+    if (!filtered.ok) return;
+    expect(filtered.offer.account).toBeNull();
+    expect(filtered.offer.reason).toBe('no_handable_accounts');
+    expect(filtered.offer.why).toContain('отсечены фильтрами');
+    // Причины «вендор недоступен» в ответе нет — и в аудите тоже.
     const audit = await refs.current!
       .select({ action: secretsAudit.action, detail: secretsAudit.detail })
       .from(secretsAudit);
     expect(audit.some((row) => row.action === 'minimax_vendor_unavailable')).toBe(false);
     const noAccounts = audit.find((row) => row.action === 'minimax_no_accounts');
     expect(noAccounts).toBeDefined();
-    expect(noAccounts!.detail).toContain('accounts_exhausted');
+    expect(noAccounts!.detail).toContain('no_handable_accounts');
   });
 
   /**

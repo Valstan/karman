@@ -814,6 +814,57 @@ export async function liveAccessForIssue(
 }
 
 /**
+ * Access для выдачи — **КАК ЕСТЬ, без проверок** (заказ владельца 17.12.2026).
+ *
+ * Отличие от `liveAccessForIssue`: ничего не проверяем — ни срок, ни «уже ли
+ * отдан этот access». Отдаём то, что лежит в базе, и честный срок.
+ *
+ * ⚠️ Почему так (живой случай 17.12.2026): на боевом боксе вендор режет
+ * проверки по IP, поэтому Карман не может ни оживить протухшую цепочку, ни
+ * убедиться, что аккаунт живой. 190 из 198 пар в боевой базе были протухшими, а
+ * неотданных живых access оставалось **8 штук** ⇒ выдача вставала с причиной
+ * «нет пары токенов», хотя пул был полон (210 аккаунтов).
+ *
+ * Значит работоспособность проверяет **потребитель, у себя в своей сети**:
+ * получил аккаунт — проверил; не годится — попросил следующий (следующий
+ * запрос = следующий аккаунт по кругу).
+ *
+ * Если пары в базе нет или она не читается — отдаём `null`: потребитель сам
+ * разберётся (у него есть свои учётные данные аккаунта).
+ */
+export async function accessAsIsForIssue(
+  accountId: number,
+): Promise<{ ok: true; handover: AccessHandover } | { ok: false; message: string }> {
+  const [row] = await db
+    .select()
+    .from(accountToken)
+    .where(eq(accountToken.accountId, accountId))
+    .limit(1);
+  if (!row) {
+    return { ok: false, message: 'пары токенов нет — нужен вход по паролю' };
+  }
+
+  let payload: { access?: string; refresh?: string };
+  try {
+    payload = JSON.parse(
+      decryptSecret(
+        { ciphertext: row.ciphertext, iv: row.iv, authTag: row.authTag },
+        accountTokenAad(accountId),
+      ),
+    ) as { access?: string; refresh?: string };
+  } catch {
+    return { ok: false, message: 'пара токенов не читается — нужен новый вход' };
+  }
+  const access = payload.access;
+  if (!access) {
+    return { ok: false, message: 'пары токенов нет — нужен вход по паролю' };
+  }
+
+  const expiresAtMs = new Date(row.expiresAt).getTime();
+  return { ok: true, handover: { access_token: access, expires_at_ms: expiresAtMs } };
+}
+
+/**
  * Живой access для ЧТЕНИЯ состояния суток (панель MiniMax).
  *
  * Отличие от `ensureLiveAccessToken`: отданный access тоже годится — прочитать

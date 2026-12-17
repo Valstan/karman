@@ -141,19 +141,23 @@ describe('пул MiniMax: одна карусель (заказ владельц
     expect(picked.account?.id).toBe(2);
   });
 
-  it('аккаунт с исчерпанной неделей (7 из 7) не предлагается', () => {
+  it('аккаунт с исчерпанной неделей (7 из 7) отдаётся — «будто все полные»', () => {
+    // С 17.12.2026 выдача по кругу, без проверок: исчерпанная неделя больше не
+    // отсекает аккаунт (заказ владельца 17.12.2026).
     const exhausted = account(1, [], { weekExhausted: true });
     const free = account(2, [auto('2026-11-12')]);
     const picked = pickPoolAccount([exhausted, free], NOW);
-    expect(picked.account?.id).toBe(2);
+    expect(picked.account?.id).toBe(1);
   });
 
-  it('аккаунт, отмеченный окном, проекту не отдаётся', () => {
-    // Отдан в этом окне (выдачей или ручной активацией владельца) — значит, до
-    // следующего окна суток его не предлагаем (15.12.2026).
+  it('аккаунт, отмеченный окном, проекту тоже отдаётся — круга не останавливает окно', () => {
+    // С 17.12.2026 выдача идёт по кругу, без проверок: отданный в окне аккаунт
+    // просто уехал в конец очереди (заказ владельца: «карман просто по кругу
+    // отдает аккаунты без проверки»).
     const held = account(1, [], { usedOn: TODAY, usedAt: NOW.toISOString() });
     const free = account(2, [auto('2026-11-12')]);
     const picked = pickPoolAccount([held, free], NOW);
+    // Никогда не отданный — раньше в круге.
     expect(picked.account?.id).toBe(2);
   });
 
@@ -229,30 +233,32 @@ describe('пул MiniMax: фильтры запроса', () => {
     expect(picked.account).toBeNull();
   });
 
-  it('без добытой пары токенов аккаунт не отдаётся: причиной — «токены не готовы»', () => {
-    // Вход в MiniMax делает владелец, пароля у проекта нет — аккаунт без пары
-    // проекту бесполезен, значит и отдавать его нельзя.
+  it('без добытой пары токенов аккаунт всё равно отдаётся — проверяет потребитель', () => {
+    // С 17.12.2026 выдача идёт по кругу, без проверок: «карман просто по кругу
+    // отдает аккаунты без проверки» (заказ владельца). Потребитель проверит
+    // аккаунт у себя и, если не годится, попросит следующий.
     const one = account(1, [auto('2026-11-12')]);
-    const picked = pickPoolAccount([one], NOW, { tokenReadyIds: [] });
-    expect(picked.account).toBeNull();
-    expect(picked.reason).toBe('no_tokens_ready');
+    const picked = pickPoolAccount([one], NOW);
+    expect(picked.account?.id).toBe(1);
+    expect(picked.reason).toBeNull();
   });
 
-  it('из всех аккаунтов берётся тот, у кого пара есть', () => {
-    const withoutToken = account(1, [auto('2026-11-12')]);
-    const withToken = account(2, [auto('2026-11-12')]);
-    const picked = pickPoolAccount([withoutToken, withToken], NOW, { tokenReadyIds: [2] });
-    expect(picked.account?.id).toBe(2);
-  });
-
-  it('если в окне всё отдано — причина «на сегодня аккаунты кончились»', () => {
+  it('аккаунт, выданный в этом окне, снова отдаётся — круга не останавливает окно', () => {
     const spent = account(1, [auto('2026-11-12')], {
       usedAt: NOW.toISOString(),
       usedOn: TODAY,
     });
-    const picked = pickPoolAccount([spent], NOW, { tokenReadyIds: [1] });
+    const picked = pickPoolAccount([spent], NOW);
+    expect(picked.account?.id).toBe(1);
+    expect(picked.reason).toBeNull();
+  });
+
+  it('все аккаунты отсечены фильтрами — честная пустота', () => {
+    const picked = pickPoolAccount([account(1, [auto('2026-11-12')])], NOW, {
+      emails: ['other@example.test'],
+    });
     expect(picked.account).toBeNull();
-    expect(picked.reason).toBe('accounts_exhausted');
+    expect(picked.reason).toBe('no_handable_accounts');
   });
 });
 
@@ -299,19 +305,19 @@ describe('пул MiniMax: запись активации по ответу пр
  * расходилась у 274 строк леджера из 416.
  */
 describe('пул MiniMax: сколько аккаунтов готовы к выдаче', () => {
-  it('считаем всех доступных, а не по классам очков', () => {
+  it('считаем всех: выдача идёт по кругу, без проверок (17.12.2026)', () => {
     const four = account(1, [auto('2026-11-12')], { bonusOurs: true, bonusPoints: 400 });
     const thousand = account(2, [auto('2026-11-12')], { bonusOurs: true, bonusPoints: 1000 });
     const exhausted = account(3, [auto('2026-11-12')], { weekExhausted: true });
-    expect(availableCount([four, thousand, exhausted], NOW, [1, 2, 3])).toBe(2);
-    // Без пары токенов отдавать нечего (вход в MiniMax делает владелец).
-    expect(availableCount([four, thousand], NOW, [1])).toBe(1);
+    // Неделя исчерпана — не отсекает: «будто все полные».
+    expect(availableCount([four, thousand, exhausted])).toBe(3);
+    expect(availableCount([four, thousand])).toBe(2);
   });
 
-  it('занятый аккаунт в счёт не идёт', () => {
+  it('аккаунт, выданный в этом окне, в счёт готовых тоже идёт', () => {
     const usedAt = new Date(NOW.getTime() - 60 * 60 * 1000).toISOString();
     const busy = account(1, [auto('2026-11-12')], { usedAt, usedOn: TODAY });
-    expect(availableCount([busy], NOW, [1])).toBe(0);
+    expect(availableCount([busy])).toBe(1);
   });
 
   /**
@@ -327,11 +333,11 @@ describe('пул MiniMax: сколько аккаунтов готовы к вы
     const failed = account(3, [auto('2026-11-12')], { bonusOurs: null });
     const exhausted = account(4, [auto('2026-11-12')], { weekExhausted: true });
     const rows = [ours, theirs, failed, exhausted];
-    // Свободны по структуре: 1, 2 и 3 (у 4 неделя исчерпана).
-    expect(availableCount(rows, NOW)).toBe(3);
+    // Свободны все (выдача по кругу, без проверок).
+    expect(availableCount(rows)).toBe(4);
     // С целыми очками: наш (1) и тот, у кого забора не было (3) — судить не по чему.
     expect(wholePointsCount(rows, NOW)).toBe(2);
-    expect(wholePointsCount(rows, NOW)).toBeLessThanOrEqual(availableCount(rows, NOW));
+    expect(wholePointsCount(rows, NOW)).toBeLessThanOrEqual(availableCount(rows));
   });
 });
 

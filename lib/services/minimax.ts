@@ -14,10 +14,9 @@ import { resolveApiToken } from '@/lib/services/secrets/token';
 import { logAudit } from '@/lib/services/secrets/internal';
 import { activateAccount, listAccounts } from '@/lib/services/accounts';
 import {
-  liveAccessForIssue,
+  accessAsIsForIssue,
   markAccessHandedOver,
   renewAccountToken,
-  tokenBackedAccountIds,
   type AccessHandover,
 } from '@/lib/services/account-tokens';
 import { issueWindowKey } from '@/lib/accounts/issue-window';
@@ -582,12 +581,14 @@ export async function issueAccount(
   const targetProject = filters.project
     ? await ensureJournalProject(caller.owner.id, filters.project)
     : { id: caller.projectId, name: caller.projectName };
-  // Отдаём только аккаунты, у которых пара токенов ЕСТЬ: протухший access мы
-  // оживим по refresh при выдаче (refresh остаётся у нас), а аккаунт без пары
-  // проекту бесполезен — вход в MiniMax делает владелец.
-  const tokenBacked = await tokenBackedAccountIds();
+  // ⚠️ **Проверок больше нет** (заказ владельца 17.12.2026): отдаём по кругу,
+  // без проверок. Ни «есть ли пара токенов», ни «жив ли access», ни «отдавали ли
+  // этот access раньше» в отбор не входят. Работоспособность проверяет
+  // **потребитель, у себя в своей сети**: получил — проверил; не годится —
+  // попросил следующий (следующий запрос = следующий аккаунт по кругу).
+  //
   // Окно суток выдачи — 05:00 → 05:00 МСК. Метка «использован в окне» пишется
-  // в `accounts_account.used_on` сразу при выдаче.
+  // в `accounts_account.used_on` сразу при выдаче — по ней виден круг.
   const windowKey = issueWindowKey(now);
 
   const excluded = new Set(filters.excludeIds ?? []);
@@ -595,42 +596,34 @@ export async function issueAccount(
     pickPoolAccount(accounts, now, {
       ...filters,
       excludeIds: [...excluded],
-      tokenReadyIds: tokenBacked,
     });
   let picked = pick();
   let handover: AccessHandover | null = null;
-  const skipped: { id: number; why: string; tokenBlocked?: boolean }[] = [];
-  // Кандидатов перебираем: у аккаунта может оказаться оборванная цепочка токенов —
-  // тогда отдавать нечего, идём к следующему.
+  const skipped: { id: number; why: string }[] = [];
+  // ⚠️ ВЕНДОР ЗА КЛЕТКОЙ МЫ НЕ ЗОВЁМ: предварительной проверки нет (решение
+  // владельца 15.12.2026, 14:54) — работоспособность аккаунта проверяет
+  // потребитель, у себя в своей сети. С 17.12.2026 проверок в выдаче нет и
+  // вовсе: «карман просто по кругу отдает аккаунты без проверки».
   //
-  // ⚠️ ВЕНДОР ЗА КЛЕТКОЙ МЫ НЕ ЗОВЁМ: предварительной проверки больше нет
-  // (решение владельца 15.12.2026, 14:54) — работоспособность аккаунта
-  // проверяет потребитель, у себя в своей сети.
-  //
-  // СКОЛЬКО КАНДИДАТОВ (живая находка 18.11, 21:00 МСК): пять было мало. Пул
-  // показывал 101 свободный аккаунт, а потребитель получал «no_free_accounts»:
-  // первые пять кандидатов оказывались невыдаваемыми (access уже отдан, цепочка
-  // не оживает), и цикл сдавался, не дойдя до живых. Теперь перебираем 25 — и
-  // говорим ЧЕСТНО, почему не выдали (счётчики причин — в аудите).
+  // СКОЛЬКО КАНДИДАТОВ: 25 — на случай гонки двух потребителей за один
+  // аккаунт (её решает гвард в БД). Ошибки — честно в аудит.
   for (let attempt = 0; attempt < 25 && picked.account && !handover; attempt += 1) {
     const candidate = picked.account;
-    // 1) Токен — ЛОКАЛЬНО, без refresh (решение владельца 15.12.2026: «никаких
-    //    продлений и никаких refresh»). Истёкший access отдавать нельзя: потребитель
-    //    получил бы 401 и сжёг бы вход. Свежая пара приходит только вместе с
-    //    выдачей — локальная сторона входит по паролю и кладёт пару в пул через
-    //    приём (`POST /api/minimax/accounts/intake`).
-    const access = await liveAccessForIssue(candidate.id, now);
+    // 1) Токен — КАК ЕСТЬ, без проверок (17.12.2026): протухший access отдаём
+    //    (потребитель увидит 401 и попросит следующий; оживить пару умеет
+    //    потребитель, а не бокс, где вендор режет проверки по IP). Если пары в
+    //    базе нет — отдаём аккаунт вообще без access: потребитель разберётся сам
+    //    (у него есть свои учётные данные этого аккаунта).
+    const access = await accessAsIsForIssue(candidate.id);
     if (!access.ok) {
-      skipped.push({ id: candidate.id, why: access.message, tokenBlocked: true });
-      excluded.add(candidate.id);
-      picked = pick();
-      continue;
+      skipped.push({ id: candidate.id, why: access.message });
     }
     // 2) Захват аккаунта: СРАЗУ помечаем его использованным в текущем окне и
     //    пишем строку журнала. Запись идёт тем же путём, что и кнопка владельца
-    //    (`activateAccount`), а гвард «только свободные» живёт в БД: в одном окне
-    //    один аккаунт не выдаётся дважды, гонка двух потребителей за один аккаунт
-    //    решена на уровне строки.
+    //    (`activateAccount`).
+    //
+    //    ⚠️ Гвард «только свободные» **снят** (17.12.2026): выдача идёт по кругу,
+    //    в одном окне аккаунт можно отдать и второй раз — правило круга важнее.
     //
     //    Клетку вендора при этом мы НЕ забираем: забора в выдаче нет (решение
     //    владельца 15.12.2026, 14:54) — работоспособность проверяет потребитель,
@@ -639,7 +632,6 @@ export async function issueAccount(
       caller.owner,
       { id: candidate.id, projectId: targetProject.id, source: 'api' },
       now,
-      { onlyIfFree: true },
     );
     if (!issued) {
       skipped.push({ id: candidate.id, why: 'только что отдали другому' });
@@ -647,26 +639,17 @@ export async function issueAccount(
       picked = pick();
       continue;
     }
-    handover = access.handover;
+    handover = access.ok ? access.handover : null;
     break;
   }
 
-  if (!picked.account || !handover) {
-    // ПРИЧИНА ЧЕСТНАЯ (решение владельца 15.12.2026, 14:54): вендор в пути выдачи
-    // НЕ участвует — забора клетки больше нет, отказаться «из-за вендора» тут
-    // нечем. Поэтому причин «вендор недоступен» и «сеть не дошла» больше нет,
-    // а пустота означает одно из трёх:
-    //
-    // - `accounts_exhausted` — в текущем окне суток (05:00 → 05:00 МСК) все
-    //   аккаунты уже отдавались: «на сегодня аккаунты кончились»;
-    // - `no_tokens_ready` — аккаунты в пуле есть, но ни у кого нет добытой пары
-    //   токенов: отдавать нечего;
-    // - `no_handable_accounts` — аккаунты есть, но ни один не годится: неделя
-    //   исчерпана или всё отсечено фильтрами запроса.
-    const reason: PoolOffer['reason'] =
-      skipped.length > 0 && skipped.every((item) => item.tokenBlocked)
-        ? 'no_tokens_ready'
-        : (picked.reason ?? 'accounts_exhausted');
+  if (!picked.account) {
+    // ПРИЧИНА ЧЕСТНАЯ: вендор в пути выдачи не участвует, проверок нет
+    // (решение владельца 17.12.2026: «карман просто по кругу отдает аккаунты без
+    // проверки») ⇒ пустота означает одно из двух: аккаунтов в пуле нет вовсе
+    // (`no_free_accounts`) или все отсечены фильтрами запроса
+    // (`no_handable_accounts`).
+    const reason: PoolOffer['reason'] = picked.reason ?? 'no_free_accounts';
     const whyList = skipped
       .slice(0, 5)
       .map((s) => `#${s.id} ${s.why}`)
@@ -703,8 +686,9 @@ export async function issueAccount(
     // Факта по клетке нет: забора в выдаче не делаем (решение владельца
     // 15.12.2026) — потребитель узнаёт очки у себя, в своей сети.
     fact: null,
-    // Срок жизни access — честные данные для потребителя.
-    tokenExpiresAt: new Date(handover.expires_at_ms).toISOString(),
+    // Срок жизни access — честные данные для потребителя (может быть null:
+    // пары в базе нет — тогда access в ответе тоже не будет).
+    tokenExpiresAt: handover ? new Date(handover.expires_at_ms).toISOString() : null,
     now,
   });
   // Аккаунт только что отдан — в счётчике свободных он больше не числится.
@@ -718,9 +702,16 @@ export async function issueAccount(
   // только по одному токену»). Refresh остаётся у нас: он одноразовый, и второй
   // раз отдать его проект не должен. Цепочка токенов — наша, её продлением
   // занимаемся мы, а не потребитель.
-  await markAccessHandedOver(account.id, now);
-  offer.access_token = handover.access_token;
-  offer.expires_at_ms = handover.expires_at_ms;
+  //
+  // ⚠️ С 17.12.2026 access отдаётся **как есть** (без проверки срока и без
+  // «уже отдан»): проверяет потребитель. Если пары в базе нет — access в ответе
+  // не будет вовсе, и потребитель разберётся сам (у него есть свои учётные
+  // данные этого аккаунта).
+  if (handover) {
+    await markAccessHandedOver(account.id, now);
+    offer.access_token = handover.access_token;
+    offer.expires_at_ms = handover.expires_at_ms;
+  }
 
   // Леджер бонусов НЕ пишем: клетки больше нет (забора в выдаче не делаем —
   // решение владельца 15.12.2026). Строка журнала активации уже записана
@@ -735,11 +726,15 @@ export async function issueAccount(
     caller.roomId,
     caller.tokenId,
     'minimax_account_issued',
-    `выдан аккаунт #${account.id} «${account.title}»: окно ${windowKey} (05:00 → 05:00 МСК), access отдан${
+    `выдан аккаунт #${account.id} «${account.title}»: окно ${windowKey} (05:00 → 05:00 МСК), ${
+      handover ? 'access отдан' : 'access в базе нет'
+    }${
       filters.area ? `, область ${filters.area}` : ''
-    }${filters.project ? `, проект ${filters.project}` : ''}, жизнь access ${Math.round(
-      (handover.expires_at_ms - now.getTime()) / 60000,
-    )} мин`,
+    }${filters.project ? `, проект ${filters.project}` : ''}${
+      handover
+        ? `, жизнь access ${Math.round((handover.expires_at_ms - now.getTime()) / 60000)} мин`
+        : ''
+    }`,
     ip,
     caller.actor,
   );
@@ -751,16 +746,14 @@ export async function issueAccount(
  * Человеческое объяснение пустоты — по причине отказа.
  *
  * Текст один на каждую причину: потребитель должен понимать, что делать дальше
- * (подождать до 05:00, позвать владельца, прислать другой фильтр).
+ * (позвать владельца, прислать другой фильтр).
  */
 function emptyWindowWhy(reason: PoolOffer['reason']): string | null {
   switch (reason) {
-    case 'accounts_exhausted':
-      return 'на сегодня аккаунты кончились — в этом окне (05:00 → 05:00 МСК) все уже отданы; вернутся в 05:00';
-    case 'no_tokens_ready':
-      return 'в пуле есть аккаунты, но ни у кого нет добытой пары токенов — отдавать нечего';
     case 'no_handable_accounts':
-      return 'аккаунты в пуле есть, но ни один не годится: неделя исчерпана или всё отсечено фильтрами запроса';
+      return 'аккаунты в пуле есть, но все отсечены фильтрами запроса (exclude/emails)';
+    case 'no_free_accounts':
+      return 'в пуле комнаты нет ни одного аккаунта';
     default:
       return null;
   }
