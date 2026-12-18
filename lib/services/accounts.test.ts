@@ -226,12 +226,17 @@ describe('мультиаккаунт: активация и тушение до 
     // Очки дня не затерлись: их не передавали — «не меняю».
     expect(rows[0]!.tokens).toBe(400);
 
-    // А момент активации — прежний: сессия та же, окно не сдвинулось.
+    // Окно не сдвинулось: сессия та же (чек-ин в сутки один).
     const [row] = await refs.current!
       .select()
       .from(accountsAccount)
       .where(eq(accountsAccount.id, a));
-    expect(new Date(row!.usedAt!).getTime()).toBe(morning.getTime());
+    expect(row!.usedOn).toBe('2026-11-03');
+    // ⚠️ **Момент последней выдачи — «сейчас»** (это и есть смысл поля
+    // `used_at`; по нему идёт порядок карусели — «кто дольше всех не выдавали,
+    // тот первый»). Заморозка момента останавливала круг выдачи: Карман отдавал
+    // один и тот же аккаунт (живой случай 18.12.2026: 25 одинаковых подряд).
+    expect(new Date(row!.usedAt!).getTime()).toBe(evening.getTime());
   });
 
   it('активация аккаунта, чью сессию сняли (сторож вернул в оборот), — НОВОЕ событие, а не перезапись прежней строки', async () => {
@@ -304,7 +309,7 @@ describe('мультиаккаунт: активация и тушение до 
     expect(row!.usedOn).toBe('2026-11-03');
   });
 
-  it('продолжение сессии не сдвигает окно: used_at остаётся моментом активации', async () => {
+  it('продолжение сессии не сдвигает окно и не плодит строки журнала; момент последней выдачи двигается', async () => {
     const a = await createAccount(owner, { title: 'A', email: 'a@example.test', password: 'p' });
     await activateAccount(owner, { id: a, projectId: null, tokens: 10 }, NOW);
     const [first] = await refs.current!
@@ -315,16 +320,24 @@ describe('мультиаккаунт: активация и тушение до 
     expect(new Date(first!.usedAt!).getTime()).toBe(NOW.getTime());
 
     // Копирование пароля через час — та же сессия.
+    const later = new Date(NOW.getTime() + 60 * 60 * 1000);
     await activateAccount(
       owner,
       { id: a, projectId: null, tokens: undefined },
-      new Date(NOW.getTime() + 60 * 60 * 1000),
+      later,
     );
     const [second] = await refs.current!
       .select()
       .from(accountsAccount)
       .where(eq(accountsAccount.id, a));
-    expect(new Date(second!.usedAt!).getTime()).toBe(NOW.getTime());
+    // Окно — то же: сессия продолжается (окно не сдвигается).
+    expect(second!.usedOn).toBe(first!.usedOn);
+    // ⚠️ **Момент последней выдачи — «сейчас».** Это и есть смысл поля
+    // (`used_at`): по нему строится порядок карусели («кто дольше всех не
+    // выдавали — тот первый»). Заморозка момента при открытой сессии
+    // останавливала круг: Карман отдавал один и тот же аккаунт (живой случай
+    // 18.12.2026: 25 одинаковых аккаунтов подряд).
+    expect(new Date(second!.usedAt!).getTime()).toBe(later.getTime());
     // И в журнале по-прежнему одна строка.
     const rows = await refs.current!.select().from(accountsUsage);
     expect(rows.length).toBe(1);

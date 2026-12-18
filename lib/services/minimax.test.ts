@@ -386,6 +386,30 @@ describe('пул MiniMax: раздача аккаунта проекту', () =>
       expect(await windowOf(second)).toBe(TODAY);
     });
 
+    it('круг двигается внутри окна: ранее отданный аккаунт уезжает в конец', async () => {
+      // ⚠️ Регрессия (живой случай 18.12.2026): оба аккаунта уже отдавались в
+      // этом окне, и метка «когда последний раз отдавали» у них была
+      // заморожена (сессия открыта) ⇒ круг карусели стоял: Карман 25 раз
+      // подряд отдавал один и тот же аккаунт, а владелец ждал круг по всем 210
+      // (заказ 18.12.2026: «карман просто по кругу отдает аккаунты»).
+      const earlier = new Date(NOW.getTime() - 2 * 60 * 60 * 1000);
+      const later = new Date(NOW.getTime() - 60 * 60 * 1000);
+      const stale = await makeAccount('Старый', 'circle-stale@example.test', TODAY, earlier);
+      const fresh = await makeAccount('Поменьше', 'circle-fresh@example.test', TODAY, later);
+      await makeTokenPair(stale, 'ACCESS-STALE');
+      await makeTokenPair(fresh, 'ACCESS-FRESH');
+
+      const one = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
+      const two = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
+      expect(one.ok && two.ok).toBe(true);
+      if (!one.ok || !two.ok) return;
+      // Первый по кругу — тот, кого отдавали дольше всех.
+      expect(one.offer.account?.id).toBe(stale);
+      // Второй запрос — СЛЕДУЮЩИЙ по кругу, а не тот же самый: метка
+      // «когда последний раз отдавали» сдвинулась ⇒ круг пошёл дальше.
+      expect(two.offer.account?.id).toBe(fresh);
+    });
+
     it('тот же аккаунт в одном окне отдаётся снова — круга не останавливает окно', async () => {
       const only = await makeAccount('Единственный', 'only@example.test', null, null);
       await makeTokenPair(only);
