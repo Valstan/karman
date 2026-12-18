@@ -288,9 +288,8 @@ export type IssuableCounts = {
 export function issuableCounts(
   accounts: readonly IssuableAccount[],
   now: Date = new Date(),
-  tokenReadyIds?: ReadonlySet<number> | number[],
 ): IssuableCounts {
-  const readyIds = availableIds(accounts, now, tokenReadyIds);
+  const readyIds = availableIds(accounts);
   let withPoints = 0;
   for (const account of accounts) {
     if (!readyIds.has(account.id)) continue;

@@ -154,36 +154,20 @@ export function MinimaxPanel({
   );
 
   // Сколько аккаунтов готовы к выдаче — для кнопки выдачи (заказ владельца
-  // 20.11: одна карусель без разделения, значит и кнопка одна). В счёт идут
-  // только аккаунты с добытой парой токенов: без пары отдавать нечего (вход в
-  // MiniMax делает владелец).
+  // 20.11: одна карусель без разделения, значит и кнопка одна).
   //
-  // И только те, у кого access ЖИВ: по решению владельца 15.12.2026 refresh не
-  // тратится (истёкший токен — не «оживим», а «не отдаём»: потребитель получил бы
-  // 401), а уже отданный access другому потребителю повторно не отдаётся. Свежая
-  // пара приходит через приём (`POST /api/minimax/accounts/intake`).
-  const tokenReadyIds = useMemo(
-    () =>
-      [...tokenStates.values()]
-        .filter((row) => row.state === 'obtained')
-        .filter((row) => !row.expires_at || new Date(row.expires_at).getTime() > moment.getTime())
-        .filter((row) => !row.handed_over_at)
-        .map((row) => row.account_id),
-    [tokenStates, moment],
-  );
-  const available = useMemo(
-    () => availableCount(accounts, moment, tokenReadyIds),
-    [accounts, moment, tokenReadyIds],
-  );
+  // ⚠️ С 17.12.2026 выдача идёт **по кругу, без проверок** (заказ владельца:
+  // «карман просто по кругу отдает аккаунты без проверки») ⇒ готовы к выдаче
+  // ВСЕ аккаунты пула: ни «есть ли пара», ни «жив ли access», ни «выдавали ли в
+  // этом окне» в счёт не идут.
+  const available = useMemo(() => availableCount(accounts), [accounts]);
 
   /**
-   * Сколько аккаунтов свободны СТРУКТУРНО — без фильтра «есть добытая пара
-   * токенов». Это и есть разница между «свободны» и «готовы к выдаче»: на бою
-   * 15.12 свободны были все 181 аккаунт, а готовы к выдаче — ноль, потому что
-   * пар токенов нет ни у кого. Без этого числа кнопка выдачи выглядит «мёртвой
-   * без причины».
+   * Сколько аккаунтов свободны СТРУКТУРНО. С новым правилом это то же число,
+   * что и «готовы к выдаче» (выдача идёт по кругу) — счётчик оставлен, чтобы
+   * страница не поехала вёрсткой.
    */
-  const idle = useMemo(() => availableCount(accounts, moment), [accounts, moment]);
+  const idle = useMemo(() => availableCount(accounts), [accounts]);
 
   /** Сколько из свободных — с целыми очками (панель/леджер). */
   const whole = useMemo(() => wholePointsCount(accounts, moment), [accounts, moment]);
@@ -191,10 +175,7 @@ export function MinimaxPanel({
   // «Текучка» (заказ владельца 23.11): сколько аккаунтов ещё можно выдать —
   // и сколько из них с целыми очками. Счёт тот же, что у кнопки выдачи, плюс
   // очки: аккаунт может быть свободен, а его очки уже сожжены потребителем.
-  const issuable = useMemo(
-    () => issuableCounts(accounts, moment, tokenReadyIds),
-    [accounts, moment, tokenReadyIds],
-  );
+  const issuable = useMemo(() => issuableCounts(accounts, moment), [accounts, moment]);
 
   // Ни недельной сводки, ни «здоровья когорты» больше нет (заказ владельца
   // 21.11): прогноз «хватит на неделю» убран, а строка «Серии» считала не то —

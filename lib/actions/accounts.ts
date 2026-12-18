@@ -22,7 +22,7 @@ import {
 import { parseAccountImport } from '@/lib/accounts/import';
 import { pickPoolAccount } from '@/lib/accounts/pool';
 import { moscowToday } from '@/lib/accounts/rotation';
-import { ensureLiveAccessToken, tokenBackedAccountIds } from '@/lib/services/account-tokens';
+import { ensureLiveAccessToken } from '@/lib/services/account-tokens';
 import { claimForIssue, markBonusHanded } from '@/lib/services/minimax-daily-bonus';
 import { OWNER_TIMEZONE } from '@/lib/minimax/panel';
 import { isUniqueViolation } from '@/lib/db/pg-error';
@@ -65,14 +65,12 @@ export async function nextAccountAction(): Promise<
   const now = new Date();
   const today = moscowToday(now);
   const accounts = await listAccounts(user, now);
-  const tokenBacked = await tokenBackedAccountIds();
   // Одна карусель (заказ владельца 20.11): класс очков больше не выбираем — ни
   // для владельца, ни для потребителей. Порядок — тот же, что у потребителей.
   const excluded = new Set<number>();
   const pick = () =>
     pickPoolAccount(accounts, now, {
       excludeIds: [...excluded],
-      tokenReadyIds: tokenBacked,
     });
 
   for (let attempt = 0; attempt < 10; attempt += 1) {

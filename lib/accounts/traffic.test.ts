@@ -122,46 +122,43 @@ describe('сколько аккаунтов можно выдать', () => {
         { id: 2, usedOn: null, usedAt: null, bonusOurs: true, bonusRemaining: 1000 },
       ],
       NOW,
-      [1, 2],
     );
     expect(counts.ready).toBe(2);
     expect(counts.withPoints).toBe(2);
   });
 
-  it('аккаунт без добытой пары токенов отдавать нечего', () => {
+  it('наличие пары токенов не проверяется — выдача по кругу (17.12.2026)', () => {
     const counts = issuableCounts(
       [
         { id: 1, usedOn: null, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
         { id: 2, usedOn: null, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
       ],
       NOW,
-      [1],
     );
-    expect(counts.ready).toBe(1);
-    expect(counts.withPoints).toBe(1);
+    expect(counts.ready).toBe(2);
+    expect(counts.withPoints).toBe(2);
   });
 
-  it('отданный в этом окне и с исчерпанной неделей в счёт не идут', () => {
+  it('отданный в этом окне и с исчерпанной неделей в счёт готовых идут', () => {
     const counts = issuableCounts(
       [
-        // Отдан в текущем окне суток — «сегодня его не трогаем» (правило владельца
-        // 15.12.2026: в одном окне один аккаунт не выдаётся дважды).
+        // Отдан в текущем окне суток — с 17.12.2026 это не запрет: выдача идёт
+        // по кругу («карман просто по кругу отдает аккаунты без проверки»).
         { id: 1, usedOn: WINDOW, usedAt: '2026-11-23T09:00:00.000Z', bonusOurs: true },
         { id: 2, usedOn: null, usedAt: null, weekExhausted: true, bonusOurs: true },
         { id: 3, usedOn: null, usedAt: null, bonusOurs: true },
       ],
       NOW,
-      [1, 2, 3],
     );
-    expect(counts.ready).toBe(1);
-    expect(counts.withPoints).toBe(1);
+    expect(counts.ready).toBe(3);
+    // С целыми очками — 2: у отданного в окне очки уже сожжены потребителем.
+    expect(counts.withPoints).toBe(2);
   });
 
   it('отданный в ПРОШЛОМ окне снова доступен', () => {
     const counts = issuableCounts(
       [{ id: 1, usedOn: '2026-11-22', usedAt: '2026-11-22T09:00:00.000Z', bonusOurs: true }],
       NOW,
-      [1],
     );
     expect(counts.ready).toBe(1);
   });
@@ -174,7 +171,6 @@ describe('сколько аккаунтов можно выдать', () => {
         { id: 2, usedOn: null, usedAt: null, bonusOurs: true, bonusRemaining: 400 },
       ],
       NOW,
-      [1, 2],
     );
     expect(counts.ready).toBe(2);
     expect(counts.withPoints).toBe(1);
@@ -195,11 +191,7 @@ describe('сколько аккаунтов можно выдать', () => {
       // Отдан в текущем окне.
       { id: 4, usedOn: WINDOW, usedAt: '2026-11-23T09:00:00.000Z', bonusOurs: true },
     ];
-    for (const tokenReadyIds of [undefined, [1, 2], [1, 2, 3, 4]]) {
-      expect(issuableCounts(accounts, NOW, tokenReadyIds).ready).toBe(
-        availableCount(accounts, NOW, tokenReadyIds),
-      );
-    }
+    expect(issuableCounts(accounts, NOW).ready).toBe(availableCount(accounts));
   });
 });
 

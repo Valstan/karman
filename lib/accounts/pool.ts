@@ -94,18 +94,14 @@ export type PoolHandout = {
 /**
  * Почему аккаунта нет.
  *
- * - `accounts_exhausted` — в текущем окне суток (05:00 → 05:00 МСК) все аккаунты
- *   уже отдавались: «на сегодня аккаунты кончились». Честная причина, а не
- *   маскировка под «вендор недоступен» (живой случай 15.12.2026: пул из 179
- *   аккаунтов, вендор режет заборы по сети — и потребитель получал
- *   `vendor_unavailable`, хотя пул был полон);
- * - `no_tokens_ready` — аккаунты есть, но без добытой пары токенов;
- * - `no_handable_accounts` — аккаунты есть, но ни один не годится (неделя
- *   исчерпана или всё отсечено фильтрами запроса).
+ * - `no_free_accounts` — в пуле комнаты нет ни одного аккаунта;
+ * - `no_handable_accounts` — аккаунты есть, но все отсечены фильтрами запроса
+ *   (`exclude` / `emails`).
  *
- * ⚠️ Причин «вендор недоступен» и «сеть не дошла» здесь больше НЕТ: с 15.12.2026
- * ручка выдачи не ходит к вендору за клеткой (решение владельца 14:54), и вендор
- * в пути выдачи не участвует — отказаться там нечем.
+ * ⚠️ Причин «вендор недоступен», «сеть не дошла», «на сегодня аккаунты
+ * кончились» и «нет пары токенов» здесь больше НЕТ: с 17.12.2026 выдача идёт
+ * **по кругу, без проверок** (заказ владельца: «карман просто по кругу отдает
+ * аккаунты без проверки»), а вендор в пути выдачи не участвует.
  */
 export type PoolReason = IssueWindowReason;
 
@@ -191,14 +187,10 @@ export type PoolFilters = {
   /** Почты, которые у проекта есть: отдаём только такие аккаунты. */
   emails?: string[];
   /**
-   * id аккаунтов, у которых пара токенов уже добыта и её ещё можно отдать.
-   *
-   * Схема 14.11: вход в MiniMax делает владелец (программного логина по паролю у
-   * MiniMax нет — `grant_type=password` → 400), а проект работает с **нашей** парой
-   * токенов. Значит аккаунт без добытой пары проекту бесполезен: отдавать такой нельзя,
-   * иначе проект упрётся в «нет токена» на живом аккаунте.
+   * ⚠️ Поля «есть ли добытая пара токенов» в фильтрах больше нет (17.12.2026):
+   * выдача идёт **по кругу, без проверок** — потребитель проверяет аккаунт у
+   * себя и, если не годится, просит следующий.
    */
-  tokenReadyIds?: number[];
   /**
    * Область потребителя (заголовок `X-MiniMax-Area`) — в аудит: кто и под что брал.
    * В журнал не пишется: журнальный проект — это ПОТРЕБИТЕЛЬ (комната, из которой
@@ -242,13 +234,12 @@ export function pickPoolAccount<T extends PoolRow>(
   reason: PoolReason | null;
 } {
   // Правило выдачи — ОДНО на весь проект (`lib/accounts/issue-window.ts`):
-  // «не отдавали в текущем окне суток» + карусель по времени последней выдачи.
-  // Ни предварительной проверки, ни забора клетки здесь нет (решение владельца
-  // 15.12.2026, 14:54) — проверяет потребитель, у себя в своей сети.
+  // **по кругу, без проверок** (решение владельца 17.12.2026): ни окна, ни
+  // недели, ни наличия пары токенов в отборе нет — проверяет потребитель, у
+  // себя, в своей сети.
   const picked = pickIssuedAccount(accounts, now, {
     excludeIds: filters.excludeIds,
     emails: filters.emails,
-    tokenReadyIds: filters.tokenReadyIds,
   });
   return {
     account: picked.account,
@@ -275,11 +266,10 @@ export type AvailableAccount = IssueWindowRow;
 /**
  * id аккаунтов, готовых к выдаче прямо сейчас.
  *
- * Правило одно на весь проект (решение владельца 15.12.2026, 14:54): «готов» =
- * **в текущем окне суток (05:00 → 05:00 МСК) ещё не отдавали**; неделя не
- * исчерпана (7 из 7 — очки больше не дадут) и — если фильтр задан — есть
- * добытая пара токенов (без неё отдавать нечего: вход в MiniMax делает
- * владелец).
+ * Правило одно на весь проект (решение владельца 17.12.2026): **выдача идёт по
+ * кругу, без проверок** ⇒ «готов» = **есть в пуле**. Ни окна, ни недели, ни
+ * наличия пары токенов в отборе нет: работоспособность проверяет потребитель,
+ * у себя, в своей сети (на боксе вендор режет проверки по IP).
  *
  * Раньше это правило было написано дважды — здесь и в блоке «Текучка»
  * (`lib/accounts/traffic.ts`), а страница «Минимакса» считала оба числа рядом.
@@ -287,17 +277,9 @@ export type AvailableAccount = IssueWindowRow;
  */
 export function availableIds(
   accounts: readonly AvailableAccount[],
-  now: Date = new Date(),
-  tokenReadyIds?: ReadonlySet<number> | number[],
 ): Set<number> {
-  const ready = tokenReadyIds ? new Set(tokenReadyIds) : null;
   const ids = new Set<number>();
   for (const account of accounts) {
-    // Отданное в этом окне — снова не предлагаем: в одном окне один аккаунт
-    // не выдаётся дважды.
-    if (issuedInWindow(account, now)) continue;
-    if (account.weekExhausted === true) continue;
-    if (ready && !ready.has(account.id)) continue;
     ids.add(account.id);
   }
   return ids;
@@ -343,10 +325,8 @@ export function wholePointsCount(
  */
 export function availableCount(
   accounts: readonly AvailableAccount[],
-  now: Date = new Date(),
-  tokenReadyIds?: ReadonlySet<number> | number[],
 ): number {
-  return availableIds(accounts, now, tokenReadyIds).size;
+  return availableIds(accounts).size;
 }
 
 /**
@@ -408,7 +388,7 @@ export function buildOffer(
   if (!account) {
     return {
       account: null,
-      reason: picked.reason ?? 'accounts_exhausted',
+      reason: picked.reason ?? 'no_free_accounts',
       tier: null,
       recommended: false,
       why: context.why ?? null,

@@ -64,24 +64,34 @@ describe('отметка «использован в окне»', () => {
   });
 });
 
-describe('подбор аккаунта к выдаче', () => {
-  it('отданный в этом окне не предлагается', () => {
+describe('подбор аккаунта к выдаче — по кругу, без проверок (17.12.2026)', () => {
+  it('отданный в этом окне НЕ отсекается — круга не останавливает окно', () => {
     const picked = pickIssuedAccount(
       [account(1, WINDOW, '2026-12-15T10:00:00.000Z'), account(2, null)],
       NOW,
     );
+    // Никогда не отданный — самый первый в круге.
     expect(picked.account?.id).toBe(2);
     expect(picked.issued).toBe(1);
-    expect(picked.free).toBe(1);
+    expect(picked.free).toBe(2);
   });
 
-  it('второй вызов в том же окне даёт ДРУГОЙ аккаунт', () => {
+  it('выданный в окне аккаунт отдаётся снова (в круге он уехал в конец)', () => {
+    const pool = [account(1, WINDOW, '2026-12-15T10:00:00.000Z')];
+    const picked = pickIssuedAccount(pool, NOW);
+    expect(picked.account?.id).toBe(1);
+    expect(picked.reason).toBeNull();
+  });
+
+  it('второй вызов в том же окне даёт ДРУГОЙ аккаунт (круг идёт по очереди)', () => {
     const pool = [account(1, null), account(2, null), account(3, null)];
     const first = pickIssuedAccount(pool, NOW);
     expect(first.account?.id).toBe(1);
     // Пометили выданный — как это делает выдача.
     const marked = pool.map((row) =>
-      row.id === first.account!.id ? { ...row, usedOn: WINDOW } : row,
+      row.id === first.account!.id
+        ? { ...row, usedOn: WINDOW, usedAt: '2026-12-15T10:00:00.000Z' }
+        : row,
     );
     const second = pickIssuedAccount(marked, NOW);
     expect(second.account?.id).toBe(2);
@@ -99,27 +109,29 @@ describe('подбор аккаунта к выдаче', () => {
     expect(pickIssuedAccount(withoutNew, NOW).account?.id).toBe(2);
   });
 
-  it('на следующем окне ранее отданный аккаунт снова доступен', () => {
-    const pool = [account(1, WINDOW, '2026-12-15T10:00:00.000Z')];
-    expect(pickIssuedAccount(pool, NOW).account).toBeNull();
-    // 05:00 МСК 16.12 — началось новое окно.
-    const nextWindow = new Date('2026-12-16T02:00:00Z');
-    const picked = pickIssuedAccount(pool, nextWindow);
+  it('наличие пары токенов НЕ проверяется — аккаунт отдаётся и без неё', () => {
+    const picked = pickIssuedAccount([account(1, null)], NOW);
     expect(picked.account?.id).toBe(1);
-    expect(picked.issued).toBe(0);
+    expect(picked.reason).toBeNull();
   });
 
-  it('аккаунт без добытой пары токенов не выдаём — причина «нет пары токенов»', () => {
-    const picked = pickIssuedAccount([account(1, null)], NOW, { tokenReadyIds: [] });
-    expect(picked.account).toBeNull();
-    expect(picked.reason).toBe('no_tokens_ready');
+  it('исчерпанная неделя НЕ отсекается — «будто все полные»', () => {
+    const pool = [{ ...account(1, null), weekExhausted: true }, account(2, null)];
+    expect(pickIssuedAccount(pool, NOW).account?.id).toBe(1);
   });
 
-  it('все аккаунты отданы в этом окне — причина «на сегодня аккаунты кончились»', () => {
-    const picked = pickIssuedAccount([account(1, WINDOW), account(2, WINDOW)], NOW);
+  it('все аккаунты отсечены фильтрами — честная пустота', () => {
+    const picked = pickIssuedAccount([account(1, null), account(2, null)], NOW, {
+      excludeIds: [1, 2],
+    });
     expect(picked.account).toBeNull();
-    expect(picked.reason).toBe('accounts_exhausted');
-    expect(picked.issued).toBe(2);
+    expect(picked.reason).toBe('no_handable_accounts');
+  });
+
+  it('пустой пул — «аккаунтов нет вовсе»', () => {
+    const picked = pickIssuedAccount([], NOW);
+    expect(picked.account).toBeNull();
+    expect(picked.reason).toBe('no_free_accounts');
   });
 
   it('фильтры запроса: exclude и emails', () => {
@@ -130,11 +142,6 @@ describe('подбор аккаунта к выдаче', () => {
     ).toBe(2);
   });
 
-  it('исчерпанная неделя аккаунта — не предлагается', () => {
-    const pool = [{ ...account(1, null), weekExhausted: true }, account(2, null)];
-    expect(pickIssuedAccount(pool, NOW).account?.id).toBe(2);
-  });
-
   it('порядок карусели: никогда не отданный — раньше', () => {
     const a = account(1, '2026-12-14', '2026-12-14T08:00:00.000Z');
     const b = account(2, null);
@@ -143,16 +150,17 @@ describe('подбор аккаунта к выдаче', () => {
   });
 });
 
-describe('счётчики окна для страницы', () => {
+describe('счётчики круга для страницы', () => {
   it('выдано, свободно и готовы — за одно окно', () => {
     const pool = [
       account(1, WINDOW, '2026-12-15T10:00:00.000Z'),
       account(2, null),
       account(3, null),
     ];
-    const counts = issueWindowCounts(pool, NOW, [2]);
+    const counts = issueWindowCounts(pool, NOW);
     expect(counts.issued).toBe(1);
-    expect(counts.free).toBe(2);
-    expect(counts.ready).toBe(1);
+    expect(counts.free).toBe(3);
+    // Готовы = все: выдача идёт по кругу, без проверок.
+    expect(counts.ready).toBe(3);
   });
 });

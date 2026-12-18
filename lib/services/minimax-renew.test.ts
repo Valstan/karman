@@ -390,11 +390,10 @@ describe('продление цепочки MiniMax (D-219)', () => {
  * часов — брак: и выдача, и продление цепочки в этом случае продлевают пару по
  * refresh, а не отдают доживающий токен.
  */
-describe('короткий access не отдаём (находка Мозга 17.11)', () => {
-  it('выдача: access с остатком 30 минут не отдаётся — refresh не тратится', async () => {
-    // Решение владельца 15.12.2026: refresh в выдаче не тратится, а отдать
-    // потребителю почти мёртвый токен — значит угробить его вход. Такой аккаунт
-    // в выдачу не идёт: нужна свежая пара (вход по паролю на стороне подачи + приём).
+describe('короткий access в выдаче — как есть (17.12.2026)', () => {
+  it('выдача: access с остатком 30 минут отдаётся как есть — refresh не тратится', async () => {
+    // С 17.12.2026 выдача без проверок: короткий access отдаём (потребитель сам
+    // увидит, что токен умирает, и попросит следующий). Refresh не тратится.
     const accountId = await makeAccount('Короткий', 'short@example.test');
     await makeCheckIn(accountId, '2026-11-16', 2);
     await makeTokenPair(accountId, 'ACCESS-DYING', 'REFRESH-1', 30 * 60_000);
@@ -402,10 +401,9 @@ describe('короткий access не отдаём (находка Мозга 1
     const issued = await issueAccount(ROOM_TOKEN, '127.0.0.1', {}, NOW);
     expect(issued.ok).toBe(true);
     if (!issued.ok) return;
-    // Аккаунт не выдан: отдать почти мёртвый токен нельзя.
-    expect(issued.offer.account).toBeNull();
-    expect(issued.offer.reason).toBe('no_tokens_ready');
-    // И refresh не обменяли: никакого «оживим цепочку» в выдаче больше нет.
+    expect(issued.offer.account?.id).toBe(accountId);
+    expect(issued.offer.access_token).toBe('ACCESS-DYING');
+    // И refresh не обменяли: никакого «оживим цепочку» в выдаче нет.
     expect(oauth.refreshAccessToken).not.toHaveBeenCalled();
   });
 
