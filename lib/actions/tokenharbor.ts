@@ -7,10 +7,10 @@ import {
 } from '@/lib/validation/tokenharbor';
 import { idValue } from '@/lib/validation/common';
 import {
+  copyTokenHarborKey,
   createTokenHarborAccount,
   createTokenHarborAccounts,
-  getTokenHarborKey,
-  markTokenHarborUsed,
+  releaseTokenHarborAccount,
 } from '@/lib/services/tokenharbor';
 import { currentUserOrNull, revalidateAll, type ActionResult } from './_internal';
 
@@ -54,29 +54,32 @@ export async function createTokenHarborAccountsAction(
   return { ok: true, data: result.data };
 }
 
-export async function markTokenHarborUsedAction(
+/** Копирование ключа: расшифровка и отметка использования одним действием. */
+export async function copyTokenHarborKeyAction(
   id: number,
-): Promise<ActionResult<{ usedAt: string; availableAt: string }>> {
+): Promise<ActionResult<{ apiKey: string; usedAt: string; availableAt: string }>> {
   const user = await currentUserOrNull();
   if (!user) return { ok: false, error: 'Требуется авторизация' };
   if (!user.isSuperuser) return { ok: false, error: 'Недостаточно прав' };
   const parsedId = idValue().safeParse(id);
   if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
-  const result = await markTokenHarborUsed(user, parsedId.data);
+  const result = await copyTokenHarborKey(user, parsedId.data);
   if (!result.ok) return { ok: false, error: result.error };
   revalidateAll();
   return { ok: true, data: result.data };
 }
 
-export async function getTokenHarborKeyAction(
+/** «Освободить»: снять лимит с ключа досрочно. */
+export async function releaseTokenHarborAccountAction(
   id: number,
-): Promise<ActionResult<{ apiKey: string }>> {
+): Promise<ActionResult<{ releasedAt: string }>> {
   const user = await currentUserOrNull();
   if (!user) return { ok: false, error: 'Требуется авторизация' };
   if (!user.isSuperuser) return { ok: false, error: 'Недостаточно прав' };
   const parsedId = idValue().safeParse(id);
   if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
-  const result = await getTokenHarborKey(user, parsedId.data);
+  const result = await releaseTokenHarborAccount(user, parsedId.data);
   if (!result.ok) return { ok: false, error: result.error };
+  revalidateAll();
   return { ok: true, data: result.data };
 }
