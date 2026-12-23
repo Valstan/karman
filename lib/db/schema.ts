@@ -1515,3 +1515,56 @@ export const promptPart = pgTable('prompt_part', {
 });
 
 export type PromptPartRow = typeof promptPart.$inferSelect;
+
+// --- TokenHarbor: пул API-ключей владельца (миграция 0040) -------------------
+//
+// Владелец вносит аккаунты TokenHarbor вручную в UI: один аккаунт — один
+// API-ключ OpenAI-совместимого шлюза. Бесплатный лимит у TokenHarbor скользящий
+// (7×24 ч) и принадлежит аккаунту, поэтому КАРМАН хранит снимок лимита и отдаёт
+// ключи проектам в аренду на 7 дней. Ключ лежит шифротекстом AES-256-GCM с AAD
+// от id строки (см. lib/services/tokenharbor.ts); наружу уходит только хвост
+// (key_hint) и сам ключ — в ответе выдачи проекта.
+
+export type TokenHarborState = 'active' | 'exhausted' | 'invalid' | 'disabled';
+
+export const tokenHarborAccount = pgTable(
+  'tokenharbor_account',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    title: varchar('title', { length: 200 }).notNull().$defaultFn(() => ''),
+    email: varchar('email', { length: 320 }).notNull(),
+    keyCt: text('key_ct').notNull(),
+    keyIv: text('key_iv').notNull(),
+    keyTag: text('key_tag').notNull(),
+    /** Подсказка «••••abcd» — последние 4 символа ключа, никогда не ключ целиком. */
+    keyHint: varchar('key_hint', { length: 40 }).notNull().$defaultFn(() => ''),
+    state: varchar('state', { length: 16 }).$type<TokenHarborState>().notNull().default('active'),
+    busyBy: varchar('busy_by', { length: 80 }),
+    busyAt: tstz('busy_at'),
+    leaseExpiresAt: tstz('lease_expires_at'),
+    lastIssuedAt: tstz('last_issued_at'),
+    usedPct: integer('used_pct').notNull().default(0),
+    exhausted: boolean('exhausted').notNull().default(false),
+    resetAt: tstz('reset_at'),
+    periodStartedAt: tstz('period_started_at'),
+    periodEndsAt: tstz('period_ends_at'),
+    planName: varchar('plan_name', { length: 80 }),
+    onPlan: boolean('on_plan').notNull().default(false),
+    planUsedPct: integer('plan_used_pct').notNull().default(0),
+    planExhausted: boolean('plan_exhausted').notNull().default(false),
+    models: jsonb('models').$type<unknown>(),
+    activated: boolean('activated'),
+    lastCheckedAt: tstz('last_checked_at'),
+    lastCheckError: text('last_check_error'),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
+  },
+  (table) => [
+    uniqueIndex('tokenharbor_account_user_email_uq').on(table.userId, table.email),
+  ],
+);
+
+export type TokenHarborAccountRow = typeof tokenHarborAccount.$inferSelect;

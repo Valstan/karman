@@ -43,6 +43,8 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 - `app/(app)/reminders/` — напоминания: список, форма, журнал.
 - `app/(app)/minimax/`, `app/(app)/minimax/tokens/` — панель «Минимакса»: пул, активации, очки,
   статистика, «Текучка», тысячные; токены аккаунтов.
+- `app/(app)/tokenharbor/` — пул аккаунтов TokenHarbor владельца: добавление
+  аккаунта с одним API-ключом, снимок бесплатного лимита и аренда ключа.
 - `app/(app)/map/` — карта проектов (вкладки из репозитория Мозга) + вкладка «Промты»
   (библиотека промтов).
 - `app/(app)/hotline/` — витрина телефона/релея.
@@ -55,7 +57,8 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 
 Группы: `app/api/auth/`, `app/api/circle/`, `app/api/documents/`, `app/api/export/`,
 `app/api/health/`, `app/api/hotline/`, `app/api/internal/`, `app/api/minimax/`,
-`app/api/prompts/`, `app/api/reminders/`, `app/api/secrets/`, `app/api/telegram/`.
+`app/api/prompts/`, `app/api/reminders/`, `app/api/secrets/`, `app/api/telegram/`,
+`app/api/tokenharbor/`.
 
 - `app/api/auth/` — вход, выход, OIDC (старт и колбэк), TOTP.
 - `app/api/circle/files/` — файлы круга.
@@ -65,8 +68,14 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 - `app/api/health/` — живой health (ходит в БД — на отказе даёт 500, а не 200).
 - `app/api/hotline/` — релей телефона и presence.
 - `app/api/internal/minimax/` — внутренний вызов воркера дневного бонуса.
+- `app/api/internal/tokenharbor/` — внутренняя проверка лимитов пула TokenHarbor
+  (`checkInternalBearer`, как у дневного бонуса).
 - `app/api/minimax/` — машинный доступ проектов к пулу: список доступных, активации,
   продление.
+- `app/api/tokenharbor/` — машинный доступ проектов к пулу ключей TokenHarbor:
+  `keys/available` (выдать/продлить аренду одного ключа потребителю) и `keys/report`
+  (исчерпан / недействителен / освобождён). Авторизация — пишущий токен комнаты;
+  ключ — только в ответе владельцу аренды, в аудит не пишется.
 - `app/api/minimax/accounts/intake/` — **приём аккаунта в пул** (заказ владельца
   15.12.2026): логин, пара токенов вендора, срок, занятость, пароль (необязателен —
   учётные данные аккаунта это его пара). Ручка нужна, чтобы КАРМАН был единым пулом, а
@@ -302,6 +311,13 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
   verification code» есть не на всех экранах): учётные данные нового аккаунта — это его
   пара, а карточка с полной парой и без пароля принимается. Требовать пароль там, где он
   ничего не даёт, — значит блокировать живые аккаунты.
+- `lib/services/tokenharbor.ts` — пул API-ключей TokenHarbor (заказ владельца
+  22.12.2026): шифрованное хранение ключа (AES-256-GCM, AAD от id), read-only
+  проверка лимита `GET https://tokenharbor.ai/api/cli/free-tier`, выдача ключа
+  потребителю в аренду на 7 дней (один потребитель — одна живая аренда; DSH
+  использует один глобальный ключ на все сессии), доклад `exhausted/invalid/released`,
+  аудит без ключа. Ручки — `app/api/tokenharbor/`, форма — `app/(app)/tokenharbor/`,
+  тест — `lib/services/tokenharbor.test.ts`. Домен — `docs/tokenharbor.md`.
 - `lib/secrets/` — криптография, выдачи и их состояние, токены, политики приёма,
   rate-limit, аудит, импорт CSV, бутстрап-код. Отдельно — **правило лимита запросов**:
   счётчики окна живут в карте (`lib/secrets/rate-limit.ts`), и место под новый ключ
@@ -440,7 +456,7 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 - `docs/notes/` — разборы и заметки (сюда пишутся разборы экспертов).
 - `docs/ARCHITECTURE.md`, `docs/OPERATIONS.md`, `docs/gates.md`, `docs/write-paths.md` —
   решения, эксплуатация, гейты, пути записи.
-- `docs/minimax.md`, `docs/prompts.md`, `docs/secrets-manager.md`, `docs/esa-login.md`,
+- `docs/minimax.md`, `docs/tokenharbor.md`, `docs/prompts.md`, `docs/secrets-manager.md`, `docs/esa-login.md`,
   `docs/passport-server.md`, `docs/telegram-reminders.md`, `docs/hotline-relay.md` — домены.
 - `mailbox/to-brain/` — письма мозгу (находки, переносимые за пределы проекта).
 - Память Мозга — читается по индексу, ищется `brain_find.py`; у себя — только указатель.
@@ -457,6 +473,11 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 - **«Минимакс»:** пул аккаунтов в БД → карусель выдачи (`lib/services/minimax.ts`) →
   HTTP-выдача проектам (`app/api/minimax/accounts/available`) → журнал расхода; очки
   считает вендор в момент выдачи, модель по датам — только фолбек.
+- **TokenHarbor:** владелец → форма `/tokenharbor` → шифрованный ключ в
+  `tokenharbor_account` → read-only лимит `/api/cli/free-tier` → аренда
+  потребителю (`app/api/tokenharbor/keys/available`) → доклад `report`; сторож DSH
+  (`@local/minigen-tokenharbor-watch`) меняет `TOKENHARBOR_API_KEY` и шлёт
+  «продолжай» после `free_tier_limit_reached`.
 - **Промты:** Мозг → `POST /api/prompts` → таблица `prompt`; проект забирает свой раздел по
   `GET /api/prompts/section` со своим токеном и архивирует выполненное.
 - **Напоминания:** UI → Server Action → `lib/reminders/*` → воркер

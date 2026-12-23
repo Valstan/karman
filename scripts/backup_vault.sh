@@ -205,6 +205,7 @@ pg_dump "$PG_DSN_NOPASS" --no-owner --no-privileges \
   -t hotline_message -t hotline_presence \
   -t accounts_account -t accounts_project -t accounts_usage \
   -t account_token -t account_panel_state -t accounts_daily_bonus \
+  -t tokenharbor_account \
   -t prompt -t prompt_project -t prompt_part \
   > "$WORK/vault.sql"
 
