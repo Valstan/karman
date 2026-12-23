@@ -1,9 +1,19 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
@@ -14,6 +24,7 @@ import {
   releaseTokenHarborAccountAction,
 } from '@/lib/actions/tokenharbor';
 import type { TokenHarborAccountView } from '@/lib/services/tokenharbor';
+import { cn } from '@/lib/utils';
 
 const MSK_FORMAT = new Intl.DateTimeFormat('ru-RU', {
   timeZone: 'Europe/Moscow',
@@ -24,13 +35,29 @@ const MSK_FORMAT = new Intl.DateTimeFormat('ru-RU', {
   minute: '2-digit',
 });
 
+/** Сколько карточка только что забранного ключа держится наверху списка. */
+const PIN_DURATION_MS = 60_000;
+
+type LocalUse = {
+  usedAt: string;
+  availableAt: string | null;
+};
+
+type CopyReceipt = {
+  name: string;
+  usedAt: string;
+  availableAt: string;
+};
+
 function formatMoscow(value: string | null): string {
   if (!value) return '—';
   return MSK_FORMAT.format(new Date(value));
 }
 
-function isAvailable(availableAt: string | null, now: Date): boolean {
-  return !availableAt || new Date(availableAt).getTime() <= now.getTime();
+function isAvailable(availableAt: string | null, now: Date | number): boolean {
+  if (!availableAt) return true;
+  const nowMs = typeof now === 'number' ? now : now.getTime();
+  return new Date(availableAt).getTime() <= nowMs;
 }
 
 function remainingText(availableAt: string, now: Date): string {
@@ -43,6 +70,35 @@ function remainingText(availableAt: string, now: Date): string {
   return [days ? `${days} д` : '', hours ? `${hours} ч` : '', `${minutes} мин`]
     .filter(Boolean)
     .join(' ');
+}
+
+/** Тот же порядок, что на сервере: свободные сверху, затем ближайшие к освобождению. */
+function sortAccounts(
+  accounts: TokenHarborAccountView[],
+  now: Date,
+): TokenHarborAccountView[] {
+  const nowMs = now.getTime();
+  return [...accounts].sort((a, b) => {
+    const aFree = isAvailable(a.availableAt, nowMs) ? 0 : 1;
+    const bFree = isAvailable(b.availableAt, nowMs) ? 0 : 1;
+    if (aFree !== bFree) return aFree - bFree;
+    const aAt = a.availableAt ? new Date(a.availableAt).getTime() : 0;
+    const bAt = b.availableAt ? new Date(b.availableAt).getTime() : 0;
+    if (aAt !== bAt) return aAt - bAt;
+    return a.name.localeCompare(b.name, 'ru');
+  });
+}
+
+function latestTakenAccount(
+  accounts: TokenHarborAccountView[],
+): TokenHarborAccountView | null {
+  return accounts.reduce<TokenHarborAccountView | null>((latest, account) => {
+    if (!account.usedAt) return latest;
+    if (!latest?.usedAt) return account;
+    return new Date(account.usedAt).getTime() > new Date(latest.usedAt).getTime()
+      ? account
+      : latest;
+  }, null);
 }
 
 export function TokenHarborPanel({
@@ -63,11 +119,70 @@ export function TokenHarborPanel({
   const [batchText, setBatchText] = useState('');
   const [batchAdding, setBatchAdding] = useState(false);
   const [batchFailed, setBatchFailed] = useState<{ name: string; error: string }[]>([]);
+  const [localUses, setLocalUses] = useState<Record<number, LocalUse>>({});
+  const [pinnedId, setPinnedId] = useState<number | null>(null);
+  const [pinUntil, setPinUntil] = useState<number | null>(null);
+  const [copyReceipt, setCopyReceipt] = useState<CopyReceipt | null>(null);
+  const [receiptOpen, setReceiptOpen] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  const previousTops = useRef(new Map<number, number>());
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 15_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (pinnedId === null || pinUntil === null) return;
+    const timer = window.setTimeout(() => {
+      setPinnedId(null);
+      setPinUntil(null);
+    }, Math.max(0, pinUntil - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [pinnedId, pinUntil]);
+
+  /**
+   * FLIP для списка: карточка, закреплённая наверху, через минуту плавно
+   * уезжает на своё место, а остальные поднимаются. Без библиотеки: читаем
+   * позиции до перестановки (из прошлого рендера) и анимируем transform.
+   */
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const containerTop = list.getBoundingClientRect().top;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const nextTops = new Map<number, number>();
+    for (const node of list.querySelectorAll<HTMLElement>('[data-account-id]')) {
+      const id = Number(node.dataset.accountId);
+      if (!Number.isFinite(id)) continue;
+      const top = node.getBoundingClientRect().top - containerTop;
+      nextTops.set(id, top);
+      const previousTop = previousTops.current.get(id);
+      if (reduceMotion || previousTop === undefined) continue;
+      const deltaY = previousTop - top;
+      if (Math.abs(deltaY) < 1) continue;
+      node.animate(
+        [{ transform: `translateY(${deltaY}px)` }, { transform: 'translateY(0)' }],
+        { duration: 280, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' },
+      );
+    }
+    previousTops.current = nextTops;
+  });
+
+  const effectiveAccounts = accounts.map((account) => {
+    const local = localUses[account.id];
+    if (!local) return account;
+    const serverUsedAt = account.usedAt ? new Date(account.usedAt).getTime() : 0;
+    const localUsedAt = new Date(local.usedAt).getTime();
+    return localUsedAt > serverUsedAt ? { ...account, ...local } : account;
+  });
+  const sortedAccounts = sortAccounts(effectiveAccounts, now);
+  const pinnedAccount =
+    pinnedId === null ? null : (sortedAccounts.find((account) => account.id === pinnedId) ?? null);
+  const orderedAccounts = pinnedAccount
+    ? [pinnedAccount, ...sortedAccounts.filter((account) => account.id !== pinnedAccount.id)]
+    : sortedAccounts;
+  const lastTaken = latestTakenAccount(effectiveAccounts);
 
   async function addAccount(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -94,6 +209,15 @@ export function TokenHarborPanel({
       return;
     }
     if (!result.data) return;
+    setLocalUses((previous) => {
+      const local = previous[id];
+      if (!local) return previous;
+      return { ...previous, [id]: { ...local, availableAt: null } };
+    });
+    if (pinnedId === id) {
+      setPinnedId(null);
+      setPinUntil(null);
+    }
     setNow(new Date());
     toast.success('Лимит сброшен — ключ снова доступен');
     router.refresh();
@@ -125,6 +249,8 @@ export function TokenHarborPanel({
   }
 
   async function copyKey(id: number) {
+    if (copyingId !== null) return;
+    const account = effectiveAccounts.find((item) => item.id === id);
     setCopyingId(id);
     const result = await copyTokenHarborKeyAction(id);
     if (!result.ok) {
@@ -136,8 +262,9 @@ export function TokenHarborPanel({
       setCopyingId(null);
       return;
     }
+    const data = result.data;
     try {
-      await navigator.clipboard.writeText(result.data.apiKey);
+      await navigator.clipboard.writeText(data.apiKey);
     } catch {
       // Копирование не удалось — возвращаем лимит, чтобы ключ не сгорел.
       const undo = await releaseTokenHarborAccountAction(id);
@@ -151,9 +278,20 @@ export function TokenHarborPanel({
       );
       return;
     }
+    setLocalUses((previous) => ({
+      ...previous,
+      [id]: { usedAt: data.usedAt, availableAt: data.availableAt },
+    }));
+    setPinnedId(id);
+    setPinUntil(new Date().getTime() + PIN_DURATION_MS);
+    setCopyReceipt({
+      name: account?.name ?? `#${id}`,
+      usedAt: data.usedAt,
+      availableAt: data.availableAt,
+    });
+    setReceiptOpen(true);
     setCopyingId(null);
-    setNow(new Date());
-    toast.success(`Ключ скопирован и закрыт до ${formatMoscow(result.data.availableAt)} (МСК)`);
+    setNow(new Date(data.usedAt));
     router.refresh();
   }
 
@@ -262,18 +400,35 @@ export function TokenHarborPanel({
           </p>
         </div>
 
+        {lastTaken?.usedAt && (
+          <p
+            role="status"
+            aria-live="polite"
+            className="rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-sm"
+          >
+            Последним забран ключ{' '}
+            <span className="font-medium">«{lastTaken.name}»</span> —{' '}
+            {formatMoscow(lastTaken.usedAt)} (МСК).
+          </p>
+        )}
+
         {accounts.length === 0 ? (
           <p className="rounded-lg border border-dashed p-6 text-sm text-muted-foreground">
             В базе пока нет аккаунтов TokenHarbor.
           </p>
         ) : (
-          <div className="flex flex-col gap-3">
-            {accounts.map((account) => {
+          <div ref={listRef} className="flex flex-col gap-3">
+            {orderedAccounts.map((account) => {
               const available = isAvailable(account.availableAt, now);
+              const pinned = pinnedId === account.id;
               return (
                 <article
                   key={account.id}
-                  className="rounded-lg border p-4"
+                  data-account-id={account.id}
+                  className={cn(
+                    'rounded-lg border p-4 transition-[border-color,box-shadow] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]',
+                    pinned && 'border-primary/60 shadow-md',
+                  )}
                 >
                   <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
                     <div className="min-w-0">
@@ -288,6 +443,11 @@ export function TokenHarborPanel({
                         >
                           {available ? 'Свободен' : 'Занят'}
                         </span>
+                        {pinned && (
+                          <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+                            Забран сейчас
+                          </span>
+                        )}
                       </div>
                       <p className="mt-2 text-sm text-muted-foreground">
                         {account.usedAt
@@ -310,7 +470,8 @@ export function TokenHarborPanel({
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={!available || copyingId === account.id || busyId === account.id}
+                        className="min-w-40 transition-[transform,background-color,color,opacity] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
+                        disabled={!available || copyingId !== null || busyId === account.id}
                         onClick={() => copyKey(account.id)}
                         title={
                           available
@@ -318,7 +479,17 @@ export function TokenHarborPanel({
                             : `Ключ будет доступен ${formatMoscow(account.availableAt)} (МСК)`
                         }
                       >
-                        {copyingId === account.id ? 'Копирую…' : 'Скопировать ключ'}
+                        {copyingId === account.id ? (
+                          <>
+                            <Loader2
+                              className="animate-spin motion-reduce:animate-none"
+                              aria-hidden="true"
+                            />
+                            Копирую…
+                          </>
+                        ) : (
+                          'Скопировать ключ'
+                        )}
                       </Button>
                       <Button
                         type="button"
@@ -341,6 +512,29 @@ export function TokenHarborPanel({
           </div>
         )}
       </section>
+
+      <Dialog open={receiptOpen} onOpenChange={setReceiptOpen}>
+        <DialogContent showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle>Ключ скопирован и активирован</DialogTitle>
+            <DialogDescription>
+              {copyReceipt && (
+                <>
+                  Ключ «{copyReceipt.name}» скопирован и активирован{' '}
+                  {formatMoscow(copyReceipt.usedAt)} (МСК). Он закрыт до{' '}
+                  {formatMoscow(copyReceipt.availableAt)} (МСК) — до этого времени взять
+                  его снова нельзя.
+                </>
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button">Закрыть</Button>
+            </DialogClose>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
