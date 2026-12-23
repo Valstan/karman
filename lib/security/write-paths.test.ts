@@ -312,9 +312,9 @@ describe('таблица путей записи (docs/write-paths.md) опис�
     const writes = handlers.filter((h) => (WRITE_METHODS as readonly string[]).includes(h.method));
     const actions = modules.flatMap((m) => m.exports);
 
-    expect(routes.length, 'роутов').toBe(38);
-    expect(handlers.length, 'обработчиков').toBe(50);
-    expect(writes.length, 'пишущих обработчиков').toBe(31);
+    expect(routes.length, 'роутов').toBe(40);
+    expect(handlers.length, 'обработчиков').toBe(52);
+    expect(writes.length, 'пишущих обработчиков').toBe(32);
     expect(modules.length, 'модулей действий').toBe(19);
     expect(actions.length, 'действий').toBe(91);
 

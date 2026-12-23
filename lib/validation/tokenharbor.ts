@@ -31,6 +31,15 @@ export const tokenHarborBatchSchema = z.object({
   text: z.string().max(200_000, 'Список слишком большой'),
 });
 
+/** Доклад потребителя о ключе: исчерпан, недействителен или освобождён. */
+export const tokenHarborReportSchema = z.object({
+  account_id: z.number().int().positive('Некорректный id аккаунта'),
+  outcome: z.enum(['exhausted', 'invalid', 'released']),
+  reset_at: z.string().datetime().optional(),
+});
+
+export type TokenHarborReportInput = z.infer<typeof tokenHarborReportSchema>;
+
 export type TokenHarborBatchParseResult =
   | { ok: true; items: TokenHarborCreateInput[] }
   | { ok: false; error: string };
