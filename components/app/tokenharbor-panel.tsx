@@ -101,6 +101,20 @@ function latestTakenAccount(
   }, null);
 }
 
+/** Последний добавленный аккаунт — свежий по createdAt, при равенстве — с большим id. */
+function latestCreatedAccount(
+  accounts: TokenHarborAccountView[],
+): TokenHarborAccountView | null {
+  return accounts.reduce<TokenHarborAccountView | null>((latest, account) => {
+    if (!latest) return account;
+    const diff =
+      new Date(account.createdAt).getTime() - new Date(latest.createdAt).getTime();
+    if (diff > 0) return account;
+    if (diff < 0) return latest;
+    return account.id > latest.id ? account : latest;
+  }, null);
+}
+
 export function TokenHarborPanel({
   accounts,
   serverNow,
@@ -126,6 +140,7 @@ export function TokenHarborPanel({
   const [receiptOpen, setReceiptOpen] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const previousTops = useRef(new Map<number, number>());
+  const addFormRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 15_000);
@@ -183,6 +198,7 @@ export function TokenHarborPanel({
     ? [pinnedAccount, ...sortedAccounts.filter((account) => account.id !== pinnedAccount.id)]
     : sortedAccounts;
   const lastTaken = latestTakenAccount(effectiveAccounts);
+  const lastAdded = latestCreatedAccount(accounts);
 
   async function addAccount(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -195,6 +211,9 @@ export function TokenHarborPanel({
     }
     setName('');
     setApiKey('');
+    // Сбрасываем и нативную форму: браузерный менеджер паролей может вернуть
+    // значения в поля уже после того, как React очистил состояние.
+    addFormRef.current?.reset();
     toast.success('Ключ добавлен в базу');
     setNow(new Date());
     router.refresh();
@@ -297,6 +316,17 @@ export function TokenHarborPanel({
 
   return (
     <div className="flex flex-col gap-6">
+      {lastAdded && (
+        <p
+          role="status"
+          aria-live="polite"
+          className="rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-sm"
+        >
+          Последний добавленный аккаунт:{' '}
+          <span className="font-medium">«{lastAdded.name}»</span>.
+        </p>
+      )}
+
       <section className="rounded-lg border p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -313,7 +343,12 @@ export function TokenHarborPanel({
             {batchOpen ? 'Скрыть список' : 'Добавить списком'}
           </Button>
         </div>
-        <form onSubmit={addAccount} className="mt-4 grid gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+        <form
+          ref={addFormRef}
+          onSubmit={addAccount}
+          autoComplete="off"
+          className="mt-4 grid gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end"
+        >
           <div className="grid gap-2">
             <Label htmlFor="tokenharbor-name">Название ключа</Label>
             <Input
@@ -333,7 +368,7 @@ export function TokenHarborPanel({
               value={apiKey}
               onChange={(event) => setApiKey(event.target.value)}
               placeholder="Вставьте ключ TokenHarbor"
-              autoComplete="off"
+              autoComplete="new-password"
               required
             />
           </div>
