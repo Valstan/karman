@@ -119,6 +119,35 @@ export async function createTokenHarborAccount(
   }
 }
 
+export type TokenHarborBatchCreateResult =
+  | { ok: true; data: { added: number; failed: { name: string; error: string }[] } }
+  | { ok: false; error: string };
+
+/**
+ * Пакетное добавление аккаунтов (заказ владельца 23.12.2026). Каждый аккаунт
+ * пишется тем же путём, что и одиночный, поэтому шифрование и проверка
+ * уникальности названия остаются прежними. Конфликт названия не роняет пакет:
+ * такие аккаунты возвращаются в `failed`, остальные добавляются.
+ */
+export async function createTokenHarborAccounts(
+  user: SessionUser,
+  items: { name: string; apiKey: string }[],
+): Promise<TokenHarborBatchCreateResult> {
+  if (items.length === 0) return { ok: false, error: 'Список аккаунтов пуст' };
+
+  let added = 0;
+  const failed: { name: string; error: string }[] = [];
+  for (const item of items) {
+    const result = await createTokenHarborAccount(user, item);
+    if (result.ok) {
+      added += 1;
+      continue;
+    }
+    failed.push({ name: item.name.trim(), error: result.error });
+  }
+  return { ok: true, data: { added, failed } };
+}
+
 /**
  * Отметить использование. Атомарно только для свободного ключа: два быстрых
  * нажатия не должны продлевать лимит дважды и не должны давать 500.

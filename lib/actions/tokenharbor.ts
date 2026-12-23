@@ -1,9 +1,14 @@
 'use server';
 
-import { tokenHarborCreateSchema } from '@/lib/validation/tokenharbor';
+import {
+  parseTokenHarborAccountList,
+  tokenHarborBatchSchema,
+  tokenHarborCreateSchema,
+} from '@/lib/validation/tokenharbor';
 import { idValue } from '@/lib/validation/common';
 import {
   createTokenHarborAccount,
+  createTokenHarborAccounts,
   getTokenHarborKey,
   markTokenHarborUsed,
 } from '@/lib/services/tokenharbor';
@@ -27,6 +32,25 @@ export async function createTokenHarborAccountAction(
   const result = await createTokenHarborAccount(user, parsed.data);
   if (!result.ok) return { ok: false, error: result.error };
   revalidateAll();
+  return { ok: true, data: result.data };
+}
+
+/** Пакетное добавление: текст разбирается на сервере, а не в браузере. */
+export async function createTokenHarborAccountsAction(
+  values: unknown,
+): Promise<ActionResult<{ added: number; failed: { name: string; error: string }[] }>> {
+  const user = await currentUserOrNull();
+  if (!user) return { ok: false, error: 'Требуется авторизация' };
+  if (!user.isSuperuser) return { ok: false, error: 'Недостаточно прав' };
+  const parsed = tokenHarborBatchSchema.safeParse(values);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? 'Некорректные данные' };
+  }
+  const list = parseTokenHarborAccountList(parsed.data.text);
+  if (!list.ok) return { ok: false, error: list.error };
+  const result = await createTokenHarborAccounts(user, list.items);
+  if (!result.ok) return { ok: false, error: result.error };
+  if (result.data.added > 0) revalidateAll();
   return { ok: true, data: result.data };
 }
 
