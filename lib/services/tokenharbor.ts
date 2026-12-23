@@ -9,11 +9,10 @@ import { isUniqueViolation } from '@/lib/db/pg-error';
 /**
  * База аккаунтов TokenHarbor (заказ владельца 23.12.2026).
  *
- * Ключ можно использовать не чаще чем раз в 7 суток. После нажатия
- * «Отметить использование» владелец закрывает ключ на 7 суток + 1 час буфера:
- * буфер не даёт взять ключ, который вот-вот освободится, и получить отказ от
- * TokenHarbor. До available_at ключ нельзя скопировать и нельзя отметить
- * использованным повторно.
+ * Ключ можно использовать не чаще чем раз в 7 суток. Копирование ключа сразу
+ * закрывает его на 7 суток + 1 час буфера: буфер не даёт взять ключ, который
+ * вот-вот освободится, и получить отказ от TokenHarbor. До available_at ключ
+ * нельзя скопировать повторно; «Освободить» снимает лимит досрочно.
  */
 
 export const TOKENHARBOR_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
@@ -54,12 +53,20 @@ export type TokenHarborCreateResult =
   | { ok: true; data: { id: number } }
   | { ok: false; error: string };
 
-export type TokenHarborUseResult =
+export type TokenHarborMarkResult =
   | { ok: true; data: { usedAt: string; availableAt: string } }
   | { ok: false; error: string };
 
 export type TokenHarborKeyResult =
   | { ok: true; data: { apiKey: string } }
+  | { ok: false; error: string };
+
+export type TokenHarborUseResult =
+  | { ok: true; data: { apiKey: string; usedAt: string; availableAt: string } }
+  | { ok: false; error: string };
+
+export type TokenHarborReleaseResult =
+  | { ok: true; data: { releasedAt: string } }
   | { ok: false; error: string };
 
 /** Список аккаунтов владельца: свободные сверху, затем ближайшие к освобождению. */
@@ -149,14 +156,15 @@ export async function createTokenHarborAccounts(
 }
 
 /**
- * Отметить использование. Атомарно только для свободного ключа: два быстрых
- * нажатия не должны продлевать лимит дважды и не должны давать 500.
+ * Закрыть ключ на 7 суток + 1 час (вызывается при копировании). Атомарно
+ * только для свободного ключа: два быстрых нажатия не должны продлевать
+ * лимит дважды и не должны давать 500.
  */
 export async function markTokenHarborUsed(
   user: SessionUser,
   id: number,
   now: Date = new Date(),
-): Promise<TokenHarborUseResult> {
+): Promise<TokenHarborMarkResult> {
   const usedAt = now.toISOString();
   const availableAt = tokenHarborAvailableAt(usedAt);
   const [row] = await db
@@ -221,4 +229,46 @@ export async function getTokenHarborKey(
   } catch {
     return { ok: false, error: 'Не удалось расшифровать ключ' };
   }
+}
+
+/**
+ * Взять ключ для копирования и сразу закрыть лимит: кнопка «Скопировать ключ»
+ * означает, что ключ пошёл в работу. Если лимит снять нельзя, ключ не отдаём.
+ */
+export async function copyTokenHarborKey(
+  user: SessionUser,
+  id: number,
+  now: Date = new Date(),
+): Promise<TokenHarborUseResult> {
+  const key = await getTokenHarborKey(user, id, now);
+  if (!key.ok) return key;
+  const used = await markTokenHarborUsed(user, id, now);
+  if (!used.ok) return used;
+  return {
+    ok: true,
+    data: {
+      apiKey: key.data.apiKey,
+      usedAt: used.data.usedAt,
+      availableAt: used.data.availableAt,
+    },
+  };
+}
+
+/**
+ * Снять лимит досрочно: «Освободить» делает ключ доступным прямо сейчас.
+ * used_at остаётся историей последнего использования, available_at очищается.
+ */
+export async function releaseTokenHarborAccount(
+  user: SessionUser,
+  id: number,
+  now: Date = new Date(),
+): Promise<TokenHarborReleaseResult> {
+  const releasedAt = now.toISOString();
+  const [row] = await db
+    .update(tokenHarborAccount)
+    .set({ availableAt: null, updatedAt: releasedAt })
+    .where(and(eq(tokenHarborAccount.id, id), ownership(user, tokenHarborAccount.userId)))
+    .returning({ id: tokenHarborAccount.id });
+  if (!row) return { ok: false, error: 'Ключ не найден' };
+  return { ok: true, data: { releasedAt } };
 }

@@ -8,10 +8,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import {
+  copyTokenHarborKeyAction,
   createTokenHarborAccountAction,
   createTokenHarborAccountsAction,
-  getTokenHarborKeyAction,
-  markTokenHarborUsedAction,
+  releaseTokenHarborAccountAction,
 } from '@/lib/actions/tokenharbor';
 import type { TokenHarborAccountView } from '@/lib/services/tokenharbor';
 
@@ -85,9 +85,9 @@ export function TokenHarborPanel({
     router.refresh();
   }
 
-  async function markUsed(id: number) {
+  async function releaseKey(id: number) {
     setBusyId(id);
-    const result = await markTokenHarborUsedAction(id);
+    const result = await releaseTokenHarborAccountAction(id);
     setBusyId(null);
     if (!result.ok) {
       toast.error(result.error);
@@ -95,7 +95,7 @@ export function TokenHarborPanel({
     }
     if (!result.data) return;
     setNow(new Date());
-    toast.success(`Ключ закрыт до ${formatMoscow(result.data.availableAt)} (МСК)`);
+    toast.success('Лимит сброшен — ключ снова доступен');
     router.refresh();
   }
 
@@ -126,19 +126,35 @@ export function TokenHarborPanel({
 
   async function copyKey(id: number) {
     setCopyingId(id);
-    const result = await getTokenHarborKeyAction(id);
-    setCopyingId(null);
+    const result = await copyTokenHarborKeyAction(id);
     if (!result.ok) {
+      setCopyingId(null);
       toast.error(result.error);
       return;
     }
-    if (!result.data) return;
+    if (!result.data) {
+      setCopyingId(null);
+      return;
+    }
     try {
       await navigator.clipboard.writeText(result.data.apiKey);
-      toast.success('Ключ скопирован');
     } catch {
-      toast.error('Не удалось скопировать ключ — проверьте доступ к буферу обмена');
+      // Копирование не удалось — возвращаем лимит, чтобы ключ не сгорел.
+      const undo = await releaseTokenHarborAccountAction(id);
+      setCopyingId(null);
+      setNow(new Date());
+      router.refresh();
+      toast.error(
+        undo.ok
+          ? 'Не удалось скопировать ключ — лимит не списан'
+          : 'Не удалось скопировать ключ, а лимит уже отмечен. Нажмите «Освободить»',
+      );
+      return;
     }
+    setCopyingId(null);
+    setNow(new Date());
+    toast.success(`Ключ скопирован и закрыт до ${formatMoscow(result.data.availableAt)} (МСК)`);
+    router.refresh();
   }
 
   return (
@@ -241,8 +257,8 @@ export function TokenHarborPanel({
         <div>
           <h2 className="text-lg font-semibold">Аккаунты</h2>
           <p className="text-sm text-muted-foreground">
-            «Отметить использование» закрывает ключ на 7 суток + 1 час буфера. До этого
-            момента копирование недоступно.
+            «Скопировать ключ» сразу закрывает его на 7 суток + 1 час буфера. «Освободить»
+            снимает лимит досрочно.
           </p>
         </div>
 
@@ -259,7 +275,7 @@ export function TokenHarborPanel({
                   key={account.id}
                   className="rounded-lg border p-4"
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="truncate font-medium">{account.name}</h3>
@@ -294,11 +310,11 @@ export function TokenHarborPanel({
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={!available || copyingId === account.id}
+                        disabled={!available || copyingId === account.id || busyId === account.id}
                         onClick={() => copyKey(account.id)}
                         title={
                           available
-                            ? 'Скопировать API-ключ'
+                            ? 'Скопировать API-ключ — он сразу закроется на 7 суток + 1 час'
                             : `Ключ будет доступен ${formatMoscow(account.availableAt)} (МСК)`
                         }
                       >
@@ -307,10 +323,15 @@ export function TokenHarborPanel({
                       <Button
                         type="button"
                         size="sm"
-                        disabled={!available || busyId === account.id}
-                        onClick={() => markUsed(account.id)}
+                        disabled={available || busyId === account.id || copyingId === account.id}
+                        onClick={() => releaseKey(account.id)}
+                        title={
+                          available
+                            ? 'Ключ и так свободен'
+                            : 'Сбросить лимит и открыть ключ сейчас'
+                        }
                       >
-                        {busyId === account.id ? 'Отмечаю…' : 'Отметить использование'}
+                        {busyId === account.id ? 'Освобождаю…' : 'Освободить'}
                       </Button>
                     </div>
                   </div>

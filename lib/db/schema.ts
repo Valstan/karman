@@ -1518,9 +1518,9 @@ export type PromptPartRow = typeof promptPart.$inferSelect;
 
 // --- База API-ключей TokenHarbor (заказ владельца 23.12.2026) ---------------
 // Один аккаунт = название + API-ключ (только шифротекстом AES-256-GCM).
-// Нажатие «Отметить использование» ставит used_at и available_at = used_at +
-// 7 суток + 1 час буфера; до available_at ключ нельзя копировать и нельзя
-// отметить использованным повторно. Схема — миграция 0040_tokenharbor.sql.
+// Копирование ключа ставит used_at и available_at = used_at + 7 суток + 1 час
+// буфера; до available_at ключ нельзя скопировать повторно, «Освободить»
+// очищает available_at досрочно. Схема — миграция 0040_tokenharbor.sql.
 
 export const tokenHarborAccount = pgTable(
   'tokenharbor_account',
