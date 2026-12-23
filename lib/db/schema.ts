@@ -1515,3 +1515,32 @@ export const promptPart = pgTable('prompt_part', {
 });
 
 export type PromptPartRow = typeof promptPart.$inferSelect;
+
+// --- База API-ключей TokenHarbor (заказ владельца 23.12.2026) ---------------
+// Один аккаунт = название + API-ключ (только шифротекстом AES-256-GCM).
+// Нажатие «Отметить использование» ставит used_at и available_at = used_at +
+// 7 суток + 1 час буфера; до available_at ключ нельзя копировать и нельзя
+// отметить использованным повторно. Схема — миграция 0040_tokenharbor.sql.
+
+export const tokenHarborAccount = pgTable(
+  'tokenharbor_account',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 120 }).notNull(),
+    keyCiphertext: text('key_ciphertext').notNull(),
+    keyIv: text('key_iv').notNull(),
+    keyAuthTag: text('key_auth_tag').notNull(),
+    usedAt: tstz('used_at'),
+    availableAt: tstz('available_at'),
+    createdAt: tstz('created_at').notNull().defaultNow(),
+    updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
+  },
+  (table) => [
+    uniqueIndex('tokenharbor_account_user_name_uq').on(table.userId, table.name),
+  ],
+);
+
+export type TokenHarborAccountRow = typeof tokenHarborAccount.$inferSelect;
