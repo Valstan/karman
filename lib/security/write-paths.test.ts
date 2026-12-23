@@ -315,8 +315,8 @@ describe('таблица путей записи (docs/write-paths.md) опис�
     expect(routes.length, 'роутов').toBe(38);
     expect(handlers.length, 'обработчиков').toBe(50);
     expect(writes.length, 'пишущих обработчиков').toBe(31);
-    expect(modules.length, 'модулей действий').toBe(18);
-    expect(actions.length, 'действий').toBe(87);
+    expect(modules.length, 'модулей действий').toBe(19);
+    expect(actions.length, 'действий').toBe(90);
 
     // Числа в prose документа — не украшение: следующий аудит ссылается на них.
     // Форма слова «файл» склоняется (21 файл, 23 файла), поэтому счёт роутов
