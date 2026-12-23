@@ -56,7 +56,8 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 
 Группы: `app/api/auth/`, `app/api/circle/`, `app/api/documents/`, `app/api/export/`,
 `app/api/health/`, `app/api/hotline/`, `app/api/internal/`, `app/api/minimax/`,
-`app/api/prompts/`, `app/api/reminders/`, `app/api/secrets/`, `app/api/telegram/`.
+`app/api/prompts/`, `app/api/reminders/`, `app/api/secrets/`, `app/api/telegram/`,
+`app/api/tokenharbor/`.
 
 - `app/api/auth/` — вход, выход, OIDC (старт и колбэк), TOTP.
 - `app/api/circle/files/` — файлы круга.
@@ -68,6 +69,9 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 - `app/api/internal/minimax/` — внутренний вызов воркера дневного бонуса.
 - `app/api/minimax/` — машинный доступ проектов к пулу: список доступных, активации,
   продление.
+- `app/api/tokenharbor/` — машинный доступ проектов к пулу API-ключей TokenHarbor:
+  `available` выдаёт только свободный ключ и занимает аккаунт на 7 суток + 1 час,
+  `report` помечает исчерпанный/недействительный или освобождает аккаунт.
 - `app/api/minimax/accounts/intake/` — **приём аккаунта в пул** (заказ владельца
   15.12.2026): логин, пара токенов вендора, срок, занятость, пароль (необязателен —
   учётные данные аккаунта это его пара). Ручка нужна, чтобы КАРМАН был единым пулом, а

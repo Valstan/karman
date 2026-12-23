@@ -1,0 +1,216 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PGlite } from '@electric-sql/pglite';
+import { eq } from 'drizzle-orm';
+import type { SessionUser } from '@/lib/auth/rbac';
+import { createTestDb, type TestDb } from '@/lib/db/test-db';
+import { secretsAudit, secretsProject, secretsToken, tokenHarborAccount } from '@/lib/db/schema';
+import { hashToken } from '@/lib/secrets/token';
+import {
+  copyTokenHarborKey,
+  createTokenHarborAccount,
+  issueTokenHarborKeyForConsumer,
+  issueTokenHarborKeyForOwner,
+  listTokenHarborAccounts,
+  reportTokenHarborKeyForOwner,
+  reportTokenHarborKeyForConsumer,
+} from './tokenharbor';
+
+const refs = vi.hoisted(() => ({ current: undefined as TestDb | undefined }));
+vi.mock('@/lib/db/client', () => ({
+  get db() {
+    return refs.current;
+  },
+}));
+
+process.env.SECRETS_MASTER_KEY = Buffer.alloc(32, 7).toString('base64');
+
+const owner: SessionUser = {
+  id: 1,
+  username: 'admin',
+  email: '',
+  firstName: '',
+  lastName: '',
+  isSuperuser: true,
+};
+
+const NOW = new Date('2026-12-23T10:00:00.000Z');
+const ROOM_TOKEN = 'skm_tokenharbor_test_room_0123456789abcdef';
+const COD = 7 * 24 * 60 * 60 * 1000 + 60 * 60 * 1000;
+
+let pg: PGlite | undefined;
+
+beforeAll(async () => {
+  const t = await createTestDb();
+  pg = t.pg;
+  refs.current = t.db;
+});
+
+beforeEach(async () => {
+  await refs.current!.delete(tokenHarborAccount);
+});
+
+afterAll(async () => {
+  refs.current = undefined;
+  await pg?.close();
+});
+
+async function makeKey(name: string, apiKey: string): Promise<number> {
+  const created = await createTokenHarborAccount(owner, { name, apiKey });
+  if (!created.ok) throw new Error(created.error);
+  return created.data.id;
+}
+
+async function makeRoom(slug: string, token: string): Promise<number> {
+  const [room] = await refs.current!
+    .insert(secretsProject)
+    .values({ userId: owner.id, name: slug, slug })
+    .returning({ id: secretsProject.id });
+  await refs.current!.insert(secretsToken).values({
+    projectId: room!.id,
+    name: 'rw',
+    tokenPrefix: token.slice(0, 12),
+    tokenHash: hashToken(token),
+    canWrite: true,
+  });
+  return room!.id;
+}
+
+describe('TokenHarbor: машинная выдача ключей', () => {
+  it('выбирает только свободный аккаунт и закрывает его на 7 суток + 1 час', async () => {
+    const busyId = await makeKey('занятый', 'thk_live_machine_busy');
+    const freeId = await makeKey('свободный', 'thk_live_machine_free');
+    await copyTokenHarborKey(owner, busyId, NOW);
+
+    const offer = await issueTokenHarborKeyForOwner(owner, {
+      consumer: 'MiniGen-DSH',
+      now: new Date(NOW.getTime() + 60_000),
+    });
+    expect('error' in offer).toBe(false);
+    if ('error' in offer) return;
+    expect(offer.key).toBe('thk_live_machine_free');
+    expect(offer.account?.id).toBe(freeId);
+    expect(offer.lease?.consumer).toBe('MiniGen-DSH');
+    expect(offer.lease?.leased_until).toBe(new Date(NOW.getTime() + 60_000 + COD).toISOString());
+
+    const rows = await listTokenHarborAccounts(owner, new Date(NOW.getTime() + 120_000));
+    expect(new Date(rows.find((row) => row.id === busyId)!.availableAt!).getTime()).toBe(
+      NOW.getTime() + COD,
+    );
+    expect(new Date(rows.find((row) => row.id === freeId)!.availableAt!).getTime()).toBe(
+      NOW.getTime() + 60_000 + COD,
+    );
+  });
+
+  it('повторный запрос с current_account_id возвращает тот же ключ и не тратит второй', async () => {
+    const firstId = await makeKey('первый', 'thk_live_machine_first');
+    const secondId = await makeKey('второй', 'thk_live_machine_second');
+
+    const first = await issueTokenHarborKeyForOwner(owner, {
+      consumer: 'MiniGen-DSH',
+      now: NOW,
+    });
+    if ('error' in first) throw new Error(first.error.error);
+    // Второй аккаунт тоже свободен, но сторож уже держит первый.
+    const again = await issueTokenHarborKeyForOwner(owner, {
+      consumer: 'MiniGen-DSH',
+      currentAccountId: first.account?.id,
+      now: new Date(NOW.getTime() + 6 * 60 * 60 * 1000),
+    });
+    if ('error' in again) throw new Error(again.error.error);
+    expect(again.key).toBe(first.key);
+    expect(again.account?.id).toBe(first.account?.id);
+
+    const rows = await listTokenHarborAccounts(owner, NOW);
+    const used = rows.filter((row) => row.availableAt !== null).map((row) => row.id);
+    expect(used).toHaveLength(1);
+    expect(used[0]).toBe(first.account?.id);
+    expect(rows.find((row) => row.id === secondId)?.availableAt).toBeNull();
+    expect(firstId).not.toBe(secondId);
+  });
+
+  it('все заняты → all_busy; пул пуст → no_accounts', async () => {
+    const empty = await issueTokenHarborKeyForOwner(owner, { consumer: 'MiniGen-DSH', now: NOW });
+    if ('error' in empty) throw new Error(empty.error.error);
+    expect(empty.key).toBeNull();
+    expect(empty.reason).toBe('no_accounts');
+
+    const id = await makeKey('единственный', 'thk_live_machine_only');
+    await copyTokenHarborKey(owner, id, NOW);
+    const busy = await issueTokenHarborKeyForOwner(owner, {
+      consumer: 'MiniGen-DSH',
+      now: new Date(NOW.getTime() + 1000),
+    });
+    if ('error' in busy) throw new Error(busy.error.error);
+    expect(busy.key).toBeNull();
+    expect(busy.reason).toBe('all_busy');
+  });
+
+  it('доклад exhausted держит ключ занятым, released освобождает, invalid не отдаёт сразу', async () => {
+    const id = await makeKey('доклад', 'thk_live_machine_report');
+    await issueTokenHarborKeyForOwner(owner, { consumer: 'MiniGen-DSH', now: NOW });
+
+    const afterReset = new Date(NOW.getTime() + COD + 1000);
+    const exhausted = await reportTokenHarborKeyForOwner(owner, {
+      accountId: id,
+      outcome: 'exhausted',
+      consumer: 'MiniGen-DSH',
+      now: afterReset,
+    });
+    expect('error' in exhausted).toBe(false);
+    if ('error' in exhausted) return;
+    expect(exhausted.state).toBe('busy');
+    expect(new Date(exhausted.reset_at!).getTime()).toBe(afterReset.getTime() + COD);
+
+    const released = await reportTokenHarborKeyForOwner(owner, {
+      accountId: id,
+      outcome: 'released',
+      consumer: 'MiniGen-DSH',
+      now: afterReset,
+    });
+    if ('error' in released) throw new Error(released.error.error);
+    expect(released.state).toBe('active');
+    expect(released.reset_at).toBeNull();
+
+    const invalid = await reportTokenHarborKeyForOwner(owner, {
+      accountId: id,
+      outcome: 'invalid',
+      consumer: 'MiniGen-DSH',
+      now: afterReset,
+    });
+    if ('error' in invalid) throw new Error(invalid.error.error);
+    expect(invalid.state).toBe('busy');
+  });
+
+  it('машинный токен комнаты выдаёт ключ и пишет аудит', async () => {
+    const roomId = await makeRoom('tokenharbor-room', ROOM_TOKEN);
+    const id = await makeKey('комнатный', 'thk_live_machine_room');
+
+    const result = await issueTokenHarborKeyForConsumer(ROOM_TOKEN, '127.0.0.1', {
+      project: 'MiniGen-DSH',
+      now: NOW,
+    });
+    if ('error' in result) throw new Error(result.error.error);
+    expect(result.key).toBe('thk_live_machine_room');
+    expect(result.account?.id).toBe(id);
+
+    const audits = await refs.current!
+      .select({ action: secretsAudit.action })
+      .from(secretsAudit)
+      .where(eq(secretsAudit.projectId, roomId));
+    expect(audits.some((row) => row.action === 'tokenharbor_key_issued')).toBe(true);
+
+    const reported = await reportTokenHarborKeyForConsumer(ROOM_TOKEN, '127.0.0.1', {
+      accountId: id,
+      outcome: 'released',
+      project: 'MiniGen-DSH',
+      now: new Date(NOW.getTime() + 1000),
+    });
+    if ('error' in reported) throw new Error(reported.error.error);
+    expect(reported.state).toBe('active');
+
+    const denied = await issueTokenHarborKeyForConsumer('skm_bad_token', '127.0.0.1', {});
+    expect('error' in denied).toBe(true);
+    if (!('error' in denied)) return;
+    expect(denied.error.status).toBe(401);
+  });
+});

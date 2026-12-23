@@ -179,6 +179,15 @@
 <!-- sticker:end -->
 ## Нить 23.12.2026 — TokenHarbor: база ключей и пакетное добавление
 
+- **Машинная выдача сторожу MiniGen v1.0.0 (ветка `feat/tokenharbor-machine-api`):** сторож
+  `@local/minigen-tokenharbor-watch` в DSH получал 404 на
+  `/api/tokenharbor/keys/available` — ветка пула `feat/tokenharbor-pool` в main не вошла, а
+  `#546`–`#550` переписали раздел на простую базу ключей. Добавлены
+  `GET /api/tokenharbor/keys/available` и `POST /api/tokenharbor/keys/report` поверх
+  `used_at/available_at`: выдача берёт только свободный аккаунт, занимает его на 7 суток +
+  1 час, `current_account_id` возвращает тот же ключ; доклад `exhausted`/`invalid` держит
+  занятость, `released` освобождает. Сторож не жжёт ключи на heartbeat/restart и имеет
+  льготное окно после подмены. Проверка — `lib/services/tokenharbor-machine.test.ts`.
 - **#546 задеплоен:** раздел `/tokenharbor` (только владелец), миграция 0040, ключ шифруется
   AES-256-GCM; в первой версии «Отметить использование» закрывала ключ на 7 суток + 1 час,
   «Скопировать ключ» была доступна только после `available_at`.
