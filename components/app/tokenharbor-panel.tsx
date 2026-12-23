@@ -6,8 +6,10 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import {
   createTokenHarborAccountAction,
+  createTokenHarborAccountsAction,
   getTokenHarborKeyAction,
   markTokenHarborUsedAction,
 } from '@/lib/actions/tokenharbor';
@@ -57,6 +59,10 @@ export function TokenHarborPanel({
   const [adding, setAdding] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [copyingId, setCopyingId] = useState<number | null>(null);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchText, setBatchText] = useState('');
+  const [batchAdding, setBatchAdding] = useState(false);
+  const [batchFailed, setBatchFailed] = useState<{ name: string; error: string }[]>([]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 15_000);
@@ -93,6 +99,31 @@ export function TokenHarborPanel({
     router.refresh();
   }
 
+  async function addAccountsBatch(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBatchAdding(true);
+    setBatchFailed([]);
+    const result = await createTokenHarborAccountsAction({ text: batchText });
+    setBatchAdding(false);
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
+    }
+    if (!result.data) return;
+    const { added, failed } = result.data;
+    if (added > 0) {
+      toast.success(`Добавлено аккаунтов: ${added}`);
+      setNow(new Date());
+      router.refresh();
+    }
+    if (failed.length > 0) {
+      setBatchFailed(failed);
+      toast.error(`Не добавлено: ${failed.length}`);
+    }
+    setBatchText('');
+    if (failed.length === 0) setBatchOpen(false);
+  }
+
   async function copyKey(id: number) {
     setCopyingId(id);
     const result = await getTokenHarborKeyAction(id);
@@ -113,10 +144,21 @@ export function TokenHarborPanel({
   return (
     <div className="flex flex-col gap-6">
       <section className="rounded-lg border p-4">
-        <h2 className="text-lg font-semibold">Добавить аккаунт</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Название — для списка. API-ключ хранится в базе только в зашифрованном виде.
-        </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold">Добавить аккаунт</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              Название — для списка. API-ключ хранится в базе только в зашифрованном виде.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setBatchOpen((open) => !open)}
+          >
+            {batchOpen ? 'Скрыть список' : 'Добавить списком'}
+          </Button>
+        </div>
         <form onSubmit={addAccount} className="mt-4 grid gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
           <div className="grid gap-2">
             <Label htmlFor="tokenharbor-name">Название ключа</Label>
@@ -141,10 +183,58 @@ export function TokenHarborPanel({
               required
             />
           </div>
-          <Button type="submit" disabled={adding}>
+          <Button type="submit" disabled={adding || batchAdding}>
             {adding ? 'Добавляю…' : 'Добавить в базу'}
           </Button>
         </form>
+
+        {batchOpen && (
+          <form onSubmit={addAccountsBatch} className="mt-4 flex flex-col gap-3 rounded-md border border-dashed p-3">
+            <div className="grid gap-2">
+              <Label htmlFor="tokenharbor-batch">Список аккаунтов</Label>
+              <Textarea
+                id="tokenharbor-batch"
+                value={batchText}
+                onChange={(event) => setBatchText(event.target.value)}
+                placeholder={'основной\nthk_live_…\n\nрезервный\nthk_live_…'}
+                rows={8}
+                autoComplete="off"
+                spellCheck={false}
+                className="font-mono"
+                required
+              />
+              <p className="text-xs text-muted-foreground">
+                Каждый аккаунт — две строки: название, затем API-ключ. Аккаунты разделяйте пустой
+                строкой. Уже существующие названия будут пропущены.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button type="submit" disabled={batchAdding || adding}>
+                {batchAdding ? 'Добавляю…' : 'Добавить все'}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={batchAdding}
+                onClick={() => {
+                  setBatchText('');
+                  setBatchFailed([]);
+                }}
+              >
+                Очистить
+              </Button>
+            </div>
+            {batchFailed.length > 0 && (
+              <ul className="list-disc pl-5 text-sm text-red-600">
+                {batchFailed.map((item) => (
+                  <li key={item.name}>
+                    {item.name}: {item.error}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </form>
+        )}
       </section>
 
       <section className="flex flex-col gap-3">

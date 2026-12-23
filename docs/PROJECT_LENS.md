@@ -43,7 +43,7 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
 - `app/(app)/reminders/` — напоминания: список, форма, журнал.
 - `app/(app)/minimax/`, `app/(app)/minimax/tokens/` — панель «Минимакса»: пул, активации, очки,
   статистика, «Текучка», тысячные; токены аккаунтов.
-- `app/(app)/tokenharbor/` — база API-ключей TokenHarbor: форма добавления (название, API-ключ), список со статусом и временем освобождения; «Отметить использование» ставит used_at и available_at = +7 суток + 1 час, «Скопировать ключ» доступна только после available_at. Компонент — `components/app/tokenharbor-panel.tsx`, сервис — `lib/services/tokenharbor.ts`.
+- `app/(app)/tokenharbor/` — база API-ключей TokenHarbor: форма добавления (название, API-ключ), кнопка «Добавить списком» (блоки «название / API-ключ» через пустую строку, разбор — `lib/validation/tokenharbor.ts`), список со статусом и временем освобождения; «Отметить использование» ставит used_at и available_at = +7 суток + 1 час, «Скопировать ключ» доступна только после available_at. Компонент — `components/app/tokenharbor-panel.tsx`, сервис — `lib/services/tokenharbor.ts`.
 - `app/(app)/map/` — карта проектов (вкладки из репозитория Мозга) + вкладка «Промты»
   (библиотека промтов).
 - `app/(app)/hotline/` — витрина телефона/релея.

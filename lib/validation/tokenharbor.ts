@@ -23,3 +23,81 @@ export const tokenHarborCreateSchema = z.object({
 });
 
 export type TokenHarborCreateInput = z.infer<typeof tokenHarborCreateSchema>;
+
+/** Пакетное добавление: максимум аккаунтов за один раз. */
+export const TOKENHARBOR_BATCH_MAX = 200;
+
+export const tokenHarborBatchSchema = z.object({
+  text: z.string().max(200_000, 'Список слишком большой'),
+});
+
+export type TokenHarborBatchParseResult =
+  | { ok: true; items: TokenHarborCreateInput[] }
+  | { ok: false; error: string };
+
+/**
+ * Пакетное добавление (заказ владельца 23.12.2026): аккаунты идут блоками,
+ * каждый блок — две строки «название» и «API-ключ», блоки разделены пустой
+ * строкой. Ошибка в любом блоке отменяет весь пакет: иначе владелец не знает,
+ * какой ключ из списка уже лёг в базу.
+ *
+ * Проверка ключа — та же схема, что у одиночной формы, чтобы правила не
+ * разошлись: trim, длина, запрет пробелов.
+ */
+export function parseTokenHarborAccountList(text: string): TokenHarborBatchParseResult {
+  const blocks = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .join('\n')
+    .split(/\n{2,}/)
+    .map((block) => block.split('\n').filter(Boolean))
+    .filter((lines) => lines.length > 0);
+
+  if (blocks.length === 0) {
+    return { ok: false, error: 'Вставьте список аккаунтов' };
+  }
+  if (blocks.length > TOKENHARBOR_BATCH_MAX) {
+    return {
+      ok: false,
+      error: `Слишком много аккаунтов: за раз можно добавить не больше ${TOKENHARBOR_BATCH_MAX}`,
+    };
+  }
+
+  const items: TokenHarborCreateInput[] = [];
+  const seenNames = new Set<string>();
+  const seenKeys = new Set<string>();
+
+  for (const [index, lines] of blocks.entries()) {
+    const number = index + 1;
+    if (lines.length !== 2) {
+      return {
+        ok: false,
+        error: `Аккаунт №${number}: нужно ровно две строки — название и API-ключ (сейчас — ${lines.length})`,
+      };
+    }
+    const parsed = tokenHarborCreateSchema.safeParse({ name: lines[0], apiKey: lines[1] });
+    if (!parsed.success) {
+      return {
+        ok: false,
+        error: `Аккаунт №${number}: ${parsed.error.issues[0]?.message ?? 'некорректные данные'}`,
+      };
+    }
+    if (seenNames.has(parsed.data.name)) {
+      return {
+        ok: false,
+        error: `Аккаунт №${number}: название «${parsed.data.name}» уже встречается в списке`,
+      };
+    }
+    if (seenKeys.has(parsed.data.apiKey)) {
+      return {
+        ok: false,
+        error: `Аккаунт №${number}: этот API-ключ уже встречается в списке`,
+      };
+    }
+    seenNames.add(parsed.data.name);
+    seenKeys.add(parsed.data.apiKey);
+    items.push(parsed.data);
+  }
+
+  return { ok: true, items };
+}
