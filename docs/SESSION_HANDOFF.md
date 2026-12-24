@@ -330,3 +330,4 @@
   `credit.generateSchedule`, `payment.creditId`, `secretCard.projectId`; `document`
   наследует создание), добавлен негативный контроль. Пункт перенесён в
   `docs/pending-archive/2026-12-24-closed.md`.
+- PR — #554.
