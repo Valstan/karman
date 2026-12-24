@@ -320,3 +320,4 @@
   выданные ключи одним `SELECT`; `pushByToken` — один пакетный `INSERT` (атомарно:
   при отказе частичной записи нет). Гейт — `lib/services/n-plus-one.test.ts`
   (5 тестов). Пункт перенесён в `docs/pending-archive/2026-12-24-closed.md`.
+- PR — #553.
