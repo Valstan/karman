@@ -1,5 +1,7 @@
 'use server';
 
+import type { ZodType } from 'zod';
+import type { SessionUser } from '@/lib/auth/rbac';
 import {
   secretProjectCreateSchema,
   secretProjectUpdateSchema,
@@ -38,6 +40,42 @@ import { createBootstrap, revokeBootstrap } from '@/lib/services/bootstrap';
 import { isUniqueViolation } from '@/lib/db/pg-error';
 import { idValue } from '@/lib/validation/common';
 import { requireSecretsAccess, revalidateAll, type ActionResult } from './_internal';
+
+type SecretsGuard = Awaited<ReturnType<typeof requireSecretsAccess>>;
+
+/**
+ * Общий транспорт действий секретов с телом: гейт доступа уже взят в самом
+ * action (его требует `write-paths.test.ts`), здесь — разбор схемы, вызов
+ * сервиса и перечитка страниц только при успехе.
+ */
+async function runSecretsValuesAction<TInput, TData>(
+  guard: SecretsGuard,
+  values: unknown,
+  schema: ZodType<TInput>,
+  run: (user: SessionUser, data: TInput) => Promise<ActionResult<TData>>,
+): Promise<ActionResult<TData>> {
+  if (guard.user === null) return { ok: false, error: guard.error };
+  const parsed = schema.safeParse(values);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? 'Некорректные данные' };
+  }
+  const result = await run(guard.user, parsed.data);
+  if (result.ok) revalidateAll();
+  return result;
+}
+
+/** То же для действий, которые принимают один id. */
+async function runSecretsIdAction<TData>(
+  guard: SecretsGuard,
+  id: number,
+  run: (user: SessionUser, id: number) => Promise<ActionResult<TData>>,
+  options: { revalidate?: boolean } = {},
+): Promise<ActionResult<TData>> {
+  if (guard.user === null) return { ok: false, error: guard.error };
+  const result = await run(guard.user, id);
+  if (result.ok && options.revalidate !== false) revalidateAll();
+  return result;
+}
 
 export async function createProjectAction(values: unknown): Promise<ActionResult<{ id: number }>> {
   const guard = await requireSecretsAccess();
@@ -128,72 +166,62 @@ export async function revealItemAction(id: number): Promise<ActionResult<{ value
 
 export async function createCardAction(values: unknown): Promise<ActionResult<{ id: number }>> {
   const guard = await requireSecretsAccess();
-  if (guard.user === null) return { ok: false, error: guard.error };
-  const user = guard.user;
-  const parsed = secretCardCreateSchema.safeParse(values);
-  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? 'Некорректные данные' };
-  try {
-    const id = await createCard(user, parsed.data);
-    if (id === null) return { ok: false, error: 'Проект не найден' };
-    revalidateAll();
-    return { ok: true, data: { id } };
-  } catch (e) {
-    if (isUniqueViolation(e)) return { ok: false, error: 'Карточка с таким программным обозначением уже есть' };
-    throw e;
-  }
+  return runSecretsValuesAction(guard, values, secretCardCreateSchema, async (user, data) => {
+    try {
+      const id = await createCard(user, data);
+      if (id === null) return { ok: false, error: 'Проект не найден' };
+      return { ok: true, data: { id } };
+    } catch (e) {
+      if (isUniqueViolation(e)) {
+        return { ok: false, error: 'Карточка с таким программным обозначением уже есть' };
+      }
+      throw e;
+    }
+  });
 }
 
 export async function updateCardAction(values: unknown): Promise<ActionResult> {
   const guard = await requireSecretsAccess();
-  if (guard.user === null) return { ok: false, error: guard.error };
-  const user = guard.user;
-  const parsed = secretCardUpdateSchema.safeParse(values);
-  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? 'Некорректные данные' };
-  try {
-    const ok = await updateCard(user, parsed.data);
-    if (!ok) return { ok: false, error: 'Карточка не найдена' };
-    revalidateAll();
-    return { ok: true };
-  } catch (e) {
-    if (isUniqueViolation(e)) return { ok: false, error: 'Карточка с таким программным обозначением уже есть' };
-    throw e;
-  }
+  return runSecretsValuesAction(guard, values, secretCardUpdateSchema, async (user, data) => {
+    try {
+      const ok = await updateCard(user, data);
+      if (!ok) return { ok: false, error: 'Карточка не найдена' };
+      return { ok: true };
+    } catch (e) {
+      if (isUniqueViolation(e)) {
+        return { ok: false, error: 'Карточка с таким программным обозначением уже есть' };
+      }
+      throw e;
+    }
+  });
 }
 
 export async function deleteCardAction(id: number): Promise<ActionResult> {
   const guard = await requireSecretsAccess();
-  if (guard.user === null) return { ok: false, error: guard.error };
-  const user = guard.user;
   const parsedId = idValue().safeParse(id);
   if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
-  const ok = await deleteCard(user, parsedId.data);
-  if (!ok) return { ok: false, error: 'Карточка не найдена' };
-  revalidateAll();
-  return { ok: true };
+  return runSecretsIdAction(guard, parsedId.data, async (user, cardId) => {
+    const ok = await deleteCard(user, cardId);
+    return ok ? { ok: true } : { ok: false, error: 'Карточка не найдена' };
+  });
 }
 
 export async function upsertCardFieldAction(values: unknown): Promise<ActionResult> {
   const guard = await requireSecretsAccess();
-  if (guard.user === null) return { ok: false, error: guard.error };
-  const user = guard.user;
-  const parsed = secretCardFieldUpsertSchema.safeParse(values);
-  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? 'Некорректные данные' };
-  const ok = await upsertCardField(user, parsed.data);
-  if (!ok) return { ok: false, error: 'Карточка не найдена' };
-  revalidateAll();
-  return { ok: true };
+  return runSecretsValuesAction(guard, values, secretCardFieldUpsertSchema, async (user, data) => {
+    const ok = await upsertCardField(user, data);
+    return ok ? { ok: true } : { ok: false, error: 'Карточка не найдена' };
+  });
 }
 
 export async function deleteCardFieldAction(id: number): Promise<ActionResult> {
   const guard = await requireSecretsAccess();
-  if (guard.user === null) return { ok: false, error: guard.error };
-  const user = guard.user;
   const parsedId = idValue().safeParse(id);
   if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
-  const ok = await deleteCardField(user, parsedId.data);
-  if (!ok) return { ok: false, error: 'Поле не найдено' };
-  revalidateAll();
-  return { ok: true };
+  return runSecretsIdAction(guard, parsedId.data, async (user, fieldId) => {
+    const ok = await deleteCardField(user, fieldId);
+    return ok ? { ok: true } : { ok: false, error: 'Поле не найдено' };
+  });
 }
 
 /** Импорт карточек из CSV (браузерный экспорт паролей и т.п.). */
@@ -201,34 +229,37 @@ export async function importCardsAction(
   values: unknown,
 ): Promise<ActionResult<{ imported: number; skipped: number }>> {
   const guard = await requireSecretsAccess();
-  if (guard.user === null) return { ok: false, error: guard.error };
-  const parsed = secretCardImportSchema.safeParse(values);
-  if (!parsed.success) return { ok: false, error: parsed.error.issues[0]?.message ?? 'Некорректные данные' };
-  try {
-    const result = await importCards(guard.user, parsed.data.projectId, parsed.data.csv);
-    if (result === null) return { ok: false, error: 'Проект не найден' };
-    if (result.imported === 0) return { ok: false, error: 'В файле не найдено карточек для импорта' };
-    revalidateAll();
-    return { ok: true, data: result };
-  } catch {
-    return { ok: false, error: 'Сервис секретов недоступен (мастер-ключ?)' };
-  }
+  return runSecretsValuesAction(guard, values, secretCardImportSchema, async (user, data) => {
+    try {
+      const result = await importCards(user, data.projectId, data.csv);
+      if (result === null) return { ok: false, error: 'Проект не найден' };
+      if (result.imported === 0) return { ok: false, error: 'В файле не найдено карточек для импорта' };
+      return { ok: true, data: result };
+    } catch {
+      return { ok: false, error: 'Сервис секретов недоступен (мастер-ключ?)' };
+    }
+  });
 }
 
 /** Расшифровывает значение поля карточки для показа владельцу. */
 export async function revealCardFieldAction(id: number): Promise<ActionResult<{ value: string }>> {
   const guard = await requireSecretsAccess();
-  if (guard.user === null) return { ok: false, error: guard.error };
-  const user = guard.user;
   const parsedId = idValue().safeParse(id);
   if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
-  try {
-    const value = await revealCardField(user, parsedId.data);
-    if (value === null) return { ok: false, error: 'Поле не найдено' };
-    return { ok: true, data: { value } };
-  } catch {
-    return { ok: false, error: 'Сервис секретов недоступен (мастер-ключ?)' };
-  }
+  return runSecretsIdAction(
+    guard,
+    parsedId.data,
+    async (user, fieldId) => {
+      try {
+        const value = await revealCardField(user, fieldId);
+        if (value === null) return { ok: false, error: 'Поле не найдено' };
+        return { ok: true, data: { value } };
+      } catch {
+        return { ok: false, error: 'Сервис секретов недоступен (мастер-ключ?)' };
+      }
+    },
+    { revalidate: false },
+  );
 }
 
 // --- Выдача доступа между комнатами (grant) ----------------------------------
