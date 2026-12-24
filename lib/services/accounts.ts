@@ -11,6 +11,7 @@ import {
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import { decryptSecret, encryptSecret } from '@/lib/secrets/crypto';
 import { isUniqueViolation } from '@/lib/db/pg-error';
+import { deleteRow, rowExists } from '@/lib/db/row-ops';
 import { defaultAccountTitle } from '@/lib/accounts/import';
 import { type DailyUsage } from '@/lib/accounts/stats';
 import {
@@ -639,12 +640,7 @@ export function myAccount(user: SessionUser, accountId: number | PgColumn): SQL 
  * нет» (правда была бы о поле, а не об аккаунте).
  */
 export async function accountExists(user: SessionUser, id: number): Promise<boolean> {
-  const rows = await db
-    .select({ id: accountsAccount.id })
-    .from(accountsAccount)
-    .where(myAccount(user, id))
-    .limit(1);
-  return rows.length > 0;
+  return rowExists(accountsAccount, myAccount(user, id));
 }
 
 /** Аккаунт пользователя (id + строка) или null, если чужой/нет. */
@@ -709,11 +705,7 @@ export async function deleteAccount(user: SessionUser, accountId: number): Promi
   // Владение — В ПРЕДИКАТЕ, а не предварительным SELECT (см. `myAccount`).
   // Число задетых строк смотрится явно: раньше удаление возвращало «да» даже
   // тогда, когда DELETE не задел ни одной строки.
-  const result = await db
-    .delete(accountsAccount)
-    .where(myAccount(user, accountId))
-    .returning({ id: accountsAccount.id });
-  return result.length > 0;
+  return deleteRow(accountsAccount, myAccount(user, accountId));
 }
 
 /**

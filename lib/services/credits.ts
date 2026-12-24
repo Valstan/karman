@@ -4,6 +4,7 @@ import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db } from '@/lib/db/client';
 import { creditsBank, creditsCredit, creditsPayment } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
+import { rowExists } from '@/lib/db/row-ops';
 import { generateSchedule } from './schedule';
 import type { CreditCreateInput, CreditUpdateInput } from '@/lib/validation/credit';
 import type { CreditStatus, PaymentStatus, PaymentType } from '@/lib/db/schema';
@@ -107,12 +108,7 @@ export function myCredit(user: SessionUser, creditId: number | PgColumn): SQL {
  * нет» (правда была бы о поле, а не о кредите).
  */
 export async function creditExists(user: SessionUser, id: number): Promise<boolean> {
-  const rows = await db
-    .select({ id: creditsCredit.id })
-    .from(creditsCredit)
-    .where(myCredit(user, id))
-    .limit(1);
-  return rows.length > 0;
+  return rowExists(creditsCredit, myCredit(user, id));
 }
 
 /**

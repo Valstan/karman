@@ -3,6 +3,7 @@ import { and, asc, desc, eq, exists, sql, type SQL } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import { creditsBank, creditsCredit, creditsPayment } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
+import { deleteRow, rowExists } from '@/lib/db/row-ops';
 import { creditDisplayName, creditExists, myCredit } from '@/lib/services/credits';
 import type { PaymentCreateInput, PaymentUpdateInput } from '@/lib/validation/payment';
 import type { PaymentStatus } from '@/lib/db/schema';
@@ -67,12 +68,7 @@ function myPayment(user: SessionUser, paymentId: number): SQL {
  * платеже).
  */
 async function paymentExists(user: SessionUser, paymentId: number): Promise<boolean> {
-  const rows = await db
-    .select({ id: creditsPayment.id })
-    .from(creditsPayment)
-    .where(myPayment(user, paymentId))
-    .limit(1);
-  return rows.length > 0;
+  return rowExists(creditsPayment, myPayment(user, paymentId));
 }
 
 export async function listPayments(user: SessionUser): Promise<PaymentListItem[]> {
@@ -155,9 +151,5 @@ export async function updatePayment(user: SessionUser, input: PaymentUpdateInput
 }
 
 export async function deletePayment(user: SessionUser, id: number): Promise<boolean> {
-  const result = await db
-    .delete(creditsPayment)
-    .where(myPayment(user, id))
-    .returning({ id: creditsPayment.id });
-  return result.length > 0;
+  return deleteRow(creditsPayment, myPayment(user, id));
 }
