@@ -311,3 +311,4 @@
   без коммитов в `main` чужого репо). Старая формулировка «писать нельзя» в
   `docs/PENDING_FOLLOWUPS.md` исправлена на новую норму.
 - Ack — `mailbox/to-brain/2026-12-24-foreign-repo-write-canon-ack.md`.
+- PR — #552.
