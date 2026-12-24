@@ -475,7 +475,13 @@
   разные `deleteProjectAction` — из `lib/actions/accounts` и из `lib/actions/secrets`),
   `getDocumentOwnerId`/`ownedProjectId` (возвращают разные величины: id владельца
   документа / id комнаты) — сводить НЕЛЬЗЯ. Разбор — `docs/notes/1421-safe-maintenance-2.md`.
-  `added: 2026-12-05` `last-touch: 2026-12-06` `night: ok`
+  **Сделано 24.12:** группа `deleteAccount`/`deletePayment`/`deleteReminder` и
+  `accountExists`/`creditExists`/`paymentExists` сведена к общему модулю
+  `lib/db/row-ops.ts` (`rowExists`/`deleteRow`). Предикат владения приходит снаружи,
+  модуль только одинаково спрашивает базу и возвращает факт; поведение прежнее
+  (пустой патч → `*Exists`; DELETE без задетой строки → false). Остальные группы —
+  по-прежнему по одной теме за раз.
+  `added: 2026-12-05` `last-touch: 2026-12-24` `night: ok`
 
 - **Путь записи по токену ТЕРЯЕТ ключ `__proto__` (06.12, промт КАРМАНА #1421).**
   `secretPushSchema` (`lib/validation/secret.ts`) — это `z.record(secretKeyName,

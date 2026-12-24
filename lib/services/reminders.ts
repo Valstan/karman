@@ -4,6 +4,7 @@ import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db } from '@/lib/db/client';
 import { reminder, reminderSchedule } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
+import { deleteRow } from '@/lib/db/row-ops';
 import { computeNextFire } from '@/lib/reminders/schedule';
 import { buildReminderSpec, mergeScheduleSource } from '@/lib/reminders/spec-build';
 import type { ScheduleSpec } from '@/lib/reminders/types';
@@ -157,11 +158,7 @@ export async function updateReminder(user: SessionUser, input: ReminderUpdateInp
 }
 
 export async function deleteReminder(user: SessionUser, id: number): Promise<boolean> {
-  const result = await db
-    .delete(reminder)
-    .where(myReminder(user, id))
-    .returning({ id: reminder.id });
-  return result.length > 0;
+  return deleteRow(reminder, myReminder(user, id));
 }
 
 export async function setReminderStatus(
