@@ -2,13 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { z } from 'zod';
-import { accountUpdateSchema } from './account';
-import { bankUpdateSchema } from './bank';
-import { creditUpdateSchema } from './credit';
+import { accountCreateSchema, accountUpdateSchema } from './account';
+import { bankCreateSchema, bankUpdateSchema } from './bank';
+import { creditCreateSchema, creditUpdateSchema } from './credit';
+import { documentCreateSchema, documentUpdateSchema } from './document';
 import { familyPersonSchema, familyPersonUpdateSchema } from './family';
-import { paymentUpdateSchema } from './payment';
-import { reminderUpdateSchema } from './reminder';
-import { secretCardUpdateSchema, secretProjectUpdateSchema } from './secret';
+import { paymentCreateSchema, paymentUpdateSchema } from './payment';
+import { reminderCreateSchema, reminderUpdateSchema } from './reminder';
+import {
+  secretCardCreateSchema,
+  secretCardUpdateSchema,
+  secretProjectCreateSchema,
+  secretProjectUpdateSchema,
+} from './secret';
 
 /**
  * Гейт «не передали ≠ стёрли» на весь слой валидации (промт КАРМАНА #1290).
@@ -221,6 +227,90 @@ describe('набор полей создания и правки совпада�
     const create = Object.keys(familyPersonSchema.shape).sort();
     const update = Object.keys(familyPersonUpdateSchema.shape.person.shape).sort();
     expect(update, 'поля человека в правке и в создании разошлись').toEqual(create);
+  });
+
+  /** Разница наборов полей с учётом объявленных исключений. */
+  function fieldSetDiff(
+    createKeys: string[],
+    updateKeys: string[],
+    missingAllowed: string[] = [],
+    extraAllowed: string[] = [],
+  ): { missing: string[]; extra: string[] } {
+    return {
+      missing: createKeys.filter(
+        (key) => !updateKeys.includes(key) && !missingAllowed.includes(key),
+      ),
+      extra: updateKeys.filter(
+        (key) => !createKeys.includes(key) && !extraAllowed.includes(key),
+      ),
+    };
+  }
+
+  /**
+   * Остальные домены. `id` — обязательное поле правки, в создании его нет;
+   * сравниваем без него. Различия, которые законны по смыслу, объявлены
+   * поимённо и с причиной — иначе исключение разрастётся и гейт перестанет
+   * быть гейтом.
+   */
+  const pairs: {
+    createName: string;
+    updateName: string;
+    create: { shape: Record<string, unknown> };
+    update: { shape: Record<string, unknown> };
+    /** Поля создания, которых в правке нет намеренно. */
+    missingInUpdate?: string[];
+    /** Поля правки, которых нет в создании намеренно. */
+    extraInUpdate?: string[];
+  }[] = [
+    // Проект аккаунта назначается позже, правкой, а не при создании.
+    { createName: 'accountCreateSchema', updateName: 'accountUpdateSchema', create: accountCreateSchema, update: accountUpdateSchema, extraInUpdate: ['projectId'] },
+    { createName: 'bankCreateSchema', updateName: 'bankUpdateSchema', create: bankCreateSchema, update: bankUpdateSchema },
+    // Флаг «сгенерировать график» — действие создания, в правке ему не место.
+    { createName: 'creditCreateSchema', updateName: 'creditUpdateSchema', create: creditCreateSchema, update: creditUpdateSchema, missingInUpdate: ['generateSchedule'] },
+    // Документ: правка наследует создание по решению владельца; набор полей тот же.
+    { createName: 'documentCreateSchema', updateName: 'documentUpdateSchema', create: documentCreateSchema, update: documentUpdateSchema },
+    // Владение кредитом задаётся при создании платежа.
+    { createName: 'paymentCreateSchema', updateName: 'paymentUpdateSchema', create: paymentCreateSchema, update: paymentUpdateSchema, missingInUpdate: ['creditId'] },
+    { createName: 'reminderCreateSchema', updateName: 'reminderUpdateSchema', create: reminderCreateSchema, update: reminderUpdateSchema },
+    { createName: 'secretProjectCreateSchema', updateName: 'secretProjectUpdateSchema', create: secretProjectCreateSchema, update: secretProjectUpdateSchema },
+    // Комната карточки задаётся при создании.
+    { createName: 'secretCardCreateSchema', updateName: 'secretCardUpdateSchema', create: secretCardCreateSchema, update: secretCardUpdateSchema, missingInUpdate: ['projectId'] },
+  ];
+
+  for (const pair of pairs) {
+    it(`${pair.createName} → ${pair.updateName}: наборы полей сходятся`, () => {
+      const create = Object.keys(pair.create.shape).sort();
+      const update = Object.keys(pair.update.shape)
+        .filter((key) => key !== 'id')
+        .sort();
+      const { missing, extra } = fieldSetDiff(
+        create,
+        update,
+        pair.missingInUpdate,
+        pair.extraInUpdate,
+      );
+      expect(missing, `${pair.updateName}: поля создания потеряны в правке`).toEqual([]);
+      expect(extra, `${pair.updateName}: в правке появились поля, которых нет в создании`).toEqual([]);
+    });
+
+    it(`${pair.createName} → ${pair.updateName}: объявленные исключения не пустеют`, () => {
+      const create = new Set(Object.keys(pair.create.shape));
+      const update = new Set(Object.keys(pair.update.shape));
+      for (const key of pair.missingInUpdate ?? []) {
+        expect(create.has(key), `${pair.createName}.${key}: исключение «нет в правке» устарело`).toBe(true);
+        expect(update.has(key), `${pair.updateName}.${key}: исключение «нет в правке» устарело`).toBe(false);
+      }
+      for (const key of pair.extraInUpdate ?? []) {
+        expect(create.has(key), `${pair.createName}.${key}: исключение «только в правке» устарело`).toBe(false);
+        expect(update.has(key), `${pair.updateName}.${key}: исключение «только в правке» устарело`).toBe(true);
+      }
+    });
+  }
+
+  it('гейт видит расхождение наборов полей (негативный контроль)', () => {
+    expect(fieldSetDiff(['a', 'b'], ['a'])).toEqual({ missing: ['b'], extra: [] });
+    expect(fieldSetDiff(['a'], ['a', 'b'])).toEqual({ missing: [], extra: ['b'] });
+    expect(fieldSetDiff(['a', 'b'], ['a'], ['b'])).toEqual({ missing: [], extra: [] });
   });
 });
 
