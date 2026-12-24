@@ -475,7 +475,7 @@
   разные `deleteProjectAction` — из `lib/actions/accounts` и из `lib/actions/secrets`),
   `getDocumentOwnerId`/`ownedProjectId` (возвращают разные величины: id владельца
   документа / id комнаты) — сводить НЕЛЬЗЯ. Разбор — `docs/notes/1421-safe-maintenance-2.md`.
-  **Сделано 24.12:** группа `deleteAccount`/`deletePayment`/`deleteReminder` и
+  **Сделано 24.12 (PR #555):** группа `deleteAccount`/`deletePayment`/`deleteReminder` и
   `accountExists`/`creditExists`/`paymentExists` сведена к общему модулю
   `lib/db/row-ops.ts` (`rowExists`/`deleteRow`). Предикат владения приходит снаружи,
   модуль только одинаково спрашивает базу и возвращает факт; поведение прежнее
