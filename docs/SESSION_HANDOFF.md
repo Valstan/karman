@@ -14,7 +14,7 @@
 
 **Status:** WORKING
 **Updated:** 2026-12-24
-**Ветка:** `perf/n-plus-one-queries` — N+1: запросы по строке.
+**Ветка:** `test/update-schema-fields` — схема правки: поля.
 #1570): канон вендора исправлен по перепроверке 16.12, требования к вендору уточнены до
 четырёх пунктов, пул проверен живой пробой (237/238/239 — пары целы, расшифровка сходится).
 Разбор — `docs/notes/2026-12-16-minimax-vendor-registration-refix.md`, канон —
@@ -321,3 +321,12 @@
   при отказе частичной записи нет). Гейт — `lib/services/n-plus-one.test.ts`
   (5 тестов). Пункт перенесён в `docs/pending-archive/2026-12-24-closed.md`.
 - PR — #553.
+
+## Нить 24.12.2026 — наборы полей создания и правки
+
+- Гейт `lib/validation/update-schema.test.ts` расширен на все парные домены:
+  `account`, `bank`, `credit`, `document`, `payment`, `reminder`, `secretProject`,
+  `secretCard`. Законные различия объявлены поимённо (`account.projectId`,
+  `credit.generateSchedule`, `payment.creditId`, `secretCard.projectId`; `document`
+  наследует создание), добавлен негативный контроль. Пункт перенесён в
+  `docs/pending-archive/2026-12-24-closed.md`.
