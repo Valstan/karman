@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, desc, eq, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import { db } from '@/lib/db/client';
 import {
@@ -213,7 +213,10 @@ function pointsNext(
  * Журнал — единственный источник: у аккаунта хранится только ПОСЛЕДНЯЯ
  * активация, а недельная квота считается по всей его истории.
  */
-async function accountCheckIns(user: SessionUser): Promise<Map<number, WeeklyCheckIn[]>> {
+async function accountCheckIns(
+  user: SessionUser,
+  accountId?: number,
+): Promise<Map<number, WeeklyCheckIn[]>> {
   const rows = await db
     .select({
       accountId: accountsUsage.accountId,
@@ -225,7 +228,11 @@ async function accountCheckIns(user: SessionUser): Promise<Map<number, WeeklyChe
       createdAt: accountsUsage.createdAt,
     })
     .from(accountsUsage)
-    .where(ownership(user, accountsUsage.userId));
+    .where(
+      accountId === undefined
+        ? ownership(user, accountsUsage.userId)
+        : and(ownership(user, accountsUsage.userId), eq(accountsUsage.accountId, accountId)),
+    );
   const byAccount = new Map<number, WeeklyCheckIn[]>();
   for (const row of rows) {
     const list = byAccount.get(row.accountId) ?? [];
@@ -365,6 +372,7 @@ function bonusCellDay(now: Date): string {
 async function dailyBonusStates(
   userId: number,
   today: string,
+  accountId?: number,
 ): Promise<
   Map<
     number,
@@ -391,7 +399,15 @@ async function dailyBonusStates(
       claimedAt: accountsDailyBonus.claimedAt,
     })
     .from(accountsDailyBonus)
-    .where(and(eq(accountsDailyBonus.userId, userId), eq(accountsDailyBonus.usedOn, today)));
+    .where(
+      accountId === undefined
+        ? and(eq(accountsDailyBonus.userId, userId), eq(accountsDailyBonus.usedOn, today))
+        : and(
+            eq(accountsDailyBonus.userId, userId),
+            eq(accountsDailyBonus.usedOn, today),
+            eq(accountsDailyBonus.accountId, accountId),
+          ),
+    );
   const out = new Map<
     number,
     {
@@ -529,9 +545,9 @@ export async function listAccount(
   if (!row) return null;
   const [stats, checkIns, panelStates, bonusStates] = await Promise.all([
     accountUsageStats(user, accountId),
-    accountCheckIns(user),
+    accountCheckIns(user, accountId),
     readPanelStates(user.id, timezoneId, [accountId]),
-    dailyBonusStates(user.id, bonusCellDay(now)),
+    dailyBonusStates(user.id, bonusCellDay(now), accountId),
   ]);
   const state = weekStates(checkIns, today).get(accountId);
   const panel = panelStates.get(accountId);
@@ -1204,15 +1220,23 @@ export async function importAccounts(
   items: { title?: string; email: string; password: string }[],
 ): Promise<AccountImportResult> {
   const result: AccountImportResult = { created: 0, skipped: [], failed: [] };
-
-  for (const item of items) {
-    const email = item.email.trim().toLowerCase();
-    const [existing] = await db
-      .select({ id: accountsAccount.id })
+  const normalized = items.map((item) => ({
+    ...item,
+    email: item.email.trim().toLowerCase(),
+  }));
+  const emails = [...new Set(normalized.map((item) => item.email))];
+  const existing = new Set<string>();
+  if (emails.length > 0) {
+    const rows = await db
+      .select({ email: accountsAccount.email })
       .from(accountsAccount)
-      .where(and(ownership(user, accountsAccount.userId), eq(accountsAccount.email, email)))
-      .limit(1);
-    if (existing) {
+      .where(and(ownership(user, accountsAccount.userId), inArray(accountsAccount.email, emails)));
+    for (const row of rows) existing.add(row.email);
+  }
+
+  for (const item of normalized) {
+    const email = item.email;
+    if (existing.has(email)) {
       result.skipped.push(email);
       continue;
     }
@@ -1222,9 +1246,11 @@ export async function importAccounts(
         email,
         password: item.password,
       });
+      existing.add(email);
       result.created += 1;
     } catch (e) {
       if (isUniqueViolation(e)) {
+        existing.add(email);
         result.skipped.push(email);
       } else {
         result.failed.push(`${email}: ${e instanceof Error ? e.message : 'неизвестная ошибка'}`);
