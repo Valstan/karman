@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, isNotNull, isNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { db } from '@/lib/db/client';
 import {
   passportIdentity,
@@ -160,15 +160,37 @@ export async function pullByToken(
     // существовать — тогда выдача просто не даёт значения.
     const granted = await activeGrantsFor(tok.projectId);
     const delivered: GrantAlias[] = [];
-    for (const g of resolveGrants([...secrets.keys()], granted).applied) {
-      const [src] = await db
-        .select({ ciphertext: secretsItem.ciphertext, iv: secretsItem.iv, authTag: secretsItem.authTag })
+    const applied = resolveGrants([...secrets.keys()], granted).applied;
+    if (applied.length > 0) {
+      // Одним запросом на все выданные ключи, а не по запросу на ключ.
+      const sourceRows = await db
+        .select({
+          projectId: secretsItem.projectId,
+          key: secretsItem.key,
+          ciphertext: secretsItem.ciphertext,
+          iv: secretsItem.iv,
+          authTag: secretsItem.authTag,
+        })
         .from(secretsItem)
-        .where(and(eq(secretsItem.projectId, g.sourceProjectId), eq(secretsItem.key, g.sourceKey)))
-        .limit(1);
-      if (!src) continue;
-      secrets.set(g.aliasKey, decryptSecret(src, secretAad(g.sourceProjectId, g.sourceKey)));
-      delivered.push(g);
+        .where(
+          or(
+            ...applied.map((g) =>
+              and(
+                eq(secretsItem.projectId, g.sourceProjectId),
+                eq(secretsItem.key, g.sourceKey),
+              ),
+            ),
+          ),
+        );
+      const bySource = new Map(
+        sourceRows.map((row) => [JSON.stringify([row.projectId, row.key]), row]),
+      );
+      for (const g of applied) {
+        const src = bySource.get(JSON.stringify([g.sourceProjectId, g.sourceKey]));
+        if (!src) continue;
+        secrets.set(g.aliasKey, decryptSecret(src, secretAad(g.sourceProjectId, g.sourceKey)));
+        delivered.push(g);
+      }
     }
 
     await db.update(secretsToken).set({ lastUsedAt: isoNow() }).where(eq(secretsToken.id, tok.id));
@@ -278,22 +300,33 @@ export async function pushByToken(
     // `written` — по ФАКТУ записанного, а не по числу присланных ключей:
     // ответ должен говорить, сколько секретов лежит в комнате сейчас.
     let written = 0;
-    for (const [key, value] of entries) {
-      const enc = encryptSecret(value, secretAad(tok.projectId, key));
-      await db
-        .insert(secretsItem)
-        .values({
+    if (entries.length > 0) {
+      // Пакетный INSERT на весь словарь. Он атомарен: при отказе комната не
+      // остаётся частично записанной (раньше уже записанные ключи оставались,
+      // хотя ответ был 500).
+      const rows = entries.map(([key, value]) => {
+        const enc = encryptSecret(value, secretAad(tok.projectId, key));
+        return {
           projectId: tok.projectId,
           key,
           ciphertext: enc.ciphertext,
           iv: enc.iv,
           authTag: enc.authTag,
-        })
+        };
+      });
+      await db
+        .insert(secretsItem)
+        .values(rows)
         .onConflictDoUpdate({
           target: [secretsItem.projectId, secretsItem.key],
-          set: { ciphertext: enc.ciphertext, iv: enc.iv, authTag: enc.authTag, updatedAt: isoNow() },
+          set: {
+            ciphertext: sql`excluded.ciphertext`,
+            iv: sql`excluded.iv`,
+            authTag: sql`excluded.auth_tag`,
+            updatedAt: isoNow(),
+          },
         });
-      written += 1;
+      written = rows.length;
     }
     await db.update(secretsToken).set({ lastUsedAt: isoNow() }).where(eq(secretsToken.id, tok.id));
     await logAudit(tok.projectId, tok.id, 'push', `${written} ключей`, ip, actor);

@@ -14,7 +14,7 @@
 
 **Status:** WORKING
 **Updated:** 2026-12-24
-**Ветка:** `docs/canon-foreign-repo-write` — канон записи в чужой репозиторий.
+**Ветка:** `perf/n-plus-one-queries` — N+1: запросы по строке.
 #1570): канон вендора исправлен по перепроверке 16.12, требования к вендору уточнены до
 четырёх пунктов, пул проверен живой пробой (237/238/239 — пары целы, расшифровка сходится).
 Разбор — `docs/notes/2026-12-16-minimax-vendor-registration-refix.md`, канон —
@@ -312,3 +312,12 @@
   `docs/PENDING_FOLLOWUPS.md` исправлена на новую норму.
 - Ack — `mailbox/to-brain/2026-12-24-foreign-repo-write-canon-ack.md`.
 - PR — #552.
+
+## Нить 24.12.2026 — N+1: запросы по строке
+
+- Закрыт тех-долг от 16.12: `importAccounts` — один `SELECT` по `email IN (...)`;
+  `listAccount` — чек-ины и клетки бонуса только своего аккаунта; `pullByToken` —
+  выданные ключи одним `SELECT`; `pushByToken` — один пакетный `INSERT` (атомарно:
+  при отказе частичной записи нет). Гейт — `lib/services/n-plus-one.test.ts`
+  (5 тестов). Пункт перенесён в `docs/pending-archive/2026-12-24-closed.md`.
+- PR — #553.
