@@ -484,6 +484,10 @@
   **Сделано 24.12 (PR #556):** семь действий `lib/actions/circle.ts` сведены к одному
   `runCircleAction` (сессия → схема → сервис → перечитка); поведение и тексты
   ошибок прежние, контракт держит `lib/actions/circle.test.ts`.
+  **Сделано 24.12 (PR #557):** семь карточных действий `lib/actions/secrets.ts`
+  сведены к `runSecretsValuesAction`/`runSecretsIdAction`; `requireSecretsAccess()`
+  остаётся в каждом action, перечитка — только после успешной записи, расшифровка
+  страницы не перечитывает. Контракт держит `lib/actions/secrets-cards.test.ts`.
   `added: 2026-12-05` `last-touch: 2026-12-24` `night: ok`
 
 - **Путь записи по токену ТЕРЯЕТ ключ `__proto__` (06.12, промт КАРМАНА #1421).**
