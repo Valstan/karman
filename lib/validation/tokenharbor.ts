@@ -24,6 +24,26 @@ export const tokenHarborCreateSchema = z.object({
 
 export type TokenHarborCreateInput = z.infer<typeof tokenHarborCreateSchema>;
 
+/**
+ * Проект активации — свободный текст (сарафан, матрица РМЗ, …). Пустая
+ * строка означает «проект не указан»; длиннее 120 символов не пишем.
+ */
+export const tokenHarborProjectSchema = z
+  .string()
+  .trim()
+  .max(120, 'Проект — не длиннее 120 символов');
+
+/** Общий пароль аккаунтов TokenHarbor (один на владельца). */
+export const tokenHarborPasswordSchema = z.object({
+  password: z
+    .string()
+    .min(1, 'Введите пароль')
+    .max(500, 'Пароль слишком длинный')
+    .refine((value) => value.trim().length > 0, 'Введите пароль'),
+});
+
+export type TokenHarborPasswordInput = z.infer<typeof tokenHarborPasswordSchema>;
+
 /** Пакетное добавление: максимум аккаунтов за один раз. */
 export const TOKENHARBOR_BATCH_MAX = 200;
 

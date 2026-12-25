@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { parseTokenHarborAccountList, TOKENHARBOR_BATCH_MAX } from './tokenharbor';
+import {
+  parseTokenHarborAccountList,
+  TOKENHARBOR_BATCH_MAX,
+  tokenHarborPasswordSchema,
+  tokenHarborProjectSchema,
+} from './tokenharbor';
 
 const key = (n: number) => `thk_live_test_key_${n}`;
 
@@ -82,5 +87,20 @@ describe('TokenHarbor: разбор списка аккаунтов', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error).toContain(String(TOKENHARBOR_BATCH_MAX));
+  });
+});
+
+describe('TokenHarbor: проект и общий пароль', () => {
+  it('проект обрезает пробелы и ограничен 120 символами', () => {
+    expect(tokenHarborProjectSchema.parse('  сарафан  ')).toBe('сарафан');
+    expect(tokenHarborProjectSchema.safeParse('x'.repeat(121)).success).toBe(false);
+  });
+
+  it('пароль не пустой и не длиннее 500 символов', () => {
+    expect(tokenHarborPasswordSchema.safeParse({ password: 'standard-pass' }).success).toBe(true);
+    expect(tokenHarborPasswordSchema.safeParse({ password: '   ' }).success).toBe(false);
+    expect(tokenHarborPasswordSchema.safeParse({ password: 'x'.repeat(501) }).success).toBe(
+      false,
+    );
   });
 });

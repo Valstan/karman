@@ -13,8 +13,8 @@
 <!-- sticker:start -->
 
 **Status:** WORKING
-**Updated:** 2026-12-24
-**Ветка:** `refactor/secrets-card-actions` — транспорт карточек.
+**Updated:** 2026-12-25
+**Ветка:** `feat/tokenharbor-allowance` — остаток TokenHarbor.
 #1570): канон вендора исправлен по перепроверке 16.12, требования к вендору уточнены до
 четырёх пунктов, пул проверен живой пробой (237/238/239 — пары целы, расшифровка сходится).
 Разбор — `docs/notes/2026-12-16-minimax-vendor-registration-refix.md`, канон —
@@ -177,6 +177,28 @@
 - `docs/gates.md` — реестр гейтов; `docs/deadcode.md` — журнал мёртвого кода;
 - `docs/PROJECT_LENS.md` — карта модулей; `docs/EXPERT_COUNCIL.md` — реестр экспертов.
 <!-- sticker:end -->
+## Нить 25.12.2026 — TokenHarbor: остаток лимита, окно и проекты
+
+- **Мониторинг остатка:** `GET https://tokenharbor.ai/api/cli/free-tier` по API-ключу
+  (Bearer) отдаёт `used_pct`, `exhausted`, `reset_at`, план. Обход раз в 5 минут: воркер
+  `scripts/reminders-worker.mjs` → `POST /api/internal/tokenharbor/allowance` (внутренний
+  Bearer) → `refreshTokenHarborAllowances` под advisory-блокировкой. Страница показывает
+  полоску «использовано / осталось», план, время проверки и ошибку.
+- **Окно 7 суток + 1 час** (`window_started_at/window_ends_at`) отделено от занятости
+  (`available_at`): первое копирование запускает окно, повторное и «Освободить» его не
+  сбрасывают. «Скопировать ключ» доступна всегда; «Освободить» снимает только занятость.
+- **Проект и статистика:** `project` на аккаунте + `tokenharbor_activation` (строка на
+  старт окна или смену проекта); на странице — таблица «проект / активаций / сейчас в
+  окне». Машинная выдача пишет проект потребителя, сначала докармливает аккаунт с идущим
+  окном; `current_account_id` возвращает тот же ключ и окно не сбрасывает.
+- **Общий пароль:** `tokenharbor_setting` (шифротекст AES-256-GCM), поле и кнопка
+  «Скопировать пароль» на странице.
+- **Миграция:** `lib/db/migrations/0041_tokenharbor_allowance.sql` (аддитивная) — применить
+  через `apply-migration.yml` до деплоя. Разбор и решения —
+  `docs/notes/2026-12-25-tokenharbor-allowance.md`.
+- **Дальше — за владельцем:** применить миграцию, проверить на проде, настроить клиентов
+  (Сарафан, Матрица РМЗ, DSH/MiniGen) на `GET /api/tokenharbor/keys/available`.
+
 ## Нить 23.12.2026 — TokenHarbor: база ключей и пакетное добавление
 
 - **Машинная выдача сторожу MiniGen v1.0.0 (ветка `feat/tokenharbor-machine-api`):** сторож

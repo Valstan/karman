@@ -1,22 +1,33 @@
 import { notFound } from 'next/navigation';
 import { requireUser } from '@/lib/auth/current-user';
-import { listTokenHarborAccounts } from '@/lib/services/tokenharbor';
+import {
+  hasTokenHarborPassword,
+  listTokenHarborAccounts,
+  listTokenHarborProjectStats,
+} from '@/lib/services/tokenharbor';
 import { TokenHarborPanel } from '@/components/app/tokenharbor-panel';
 
 /**
- * «ТокенХарбор» — база API-ключей TokenHarbor (заказ владельца 23.12.2026):
- * владелец вручную добавляет название и ключ, копирование закрывает ключ на
- * 7 суток + 1 час буфера, а «Освободить» снимает лимит досрочно.
+ * «ТокенХарбор» — база API-ключей TokenHarbor (заказ владельца 23.12.2026;
+ * мониторинг остатка и окно 7 суток + 1 час — 25.12.2026):
+ * владелец вручную добавляет название и ключ; первое копирование запускает
+ * окно 7 суток + 1 час, повторное его не сбрасывает; «Освободить» снимает
+ * занятость, но окно не трогает. Остаток бесплатного лимита TokenHarbor
+ * читается фоновым обходом раз в 5 минут и показывается полоской.
  *
- * Раздел только владельца: в нём секреты (API-ключи), поэтому проверка стоит
- * и на странице, и в каждом server action.
+ * Раздел только владельца: в нём секреты (API-ключи и общий пароль), поэтому
+ * проверка стоит и на странице, и в каждом server action.
  */
 export default async function TokenHarborPage() {
   const user = await requireUser();
   if (!user.isSuperuser) notFound();
 
   const now = new Date();
-  const accounts = await listTokenHarborAccounts(user, now);
+  const [accounts, stats, passwordSet] = await Promise.all([
+    listTokenHarborAccounts(user, now),
+    listTokenHarborProjectStats(user, now),
+    hasTokenHarborPassword(user),
+  ]);
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
@@ -24,10 +35,16 @@ export default async function TokenHarborPage() {
         <h1 className="text-2xl font-semibold">ТокенХарбор</h1>
         <p className="text-sm text-muted-foreground">
           База аккаунтов TokenHarbor: добавляйте название и API-ключ. Копирование
-          закрывает ключ на 7 суток + 1 час, «Освободить» снимает лимит досрочно.
+          запускает окно 7 суток + 1 час и не сбрасывает его при повторном
+          копировании. Остаток бесплатного лимита проверяется раз в 5 минут.
         </p>
       </div>
-      <TokenHarborPanel accounts={accounts} serverNow={now.toISOString()} />
+      <TokenHarborPanel
+        accounts={accounts}
+        stats={stats}
+        passwordSet={passwordSet}
+        serverNow={now.toISOString()}
+      />
     </div>
   );
 }

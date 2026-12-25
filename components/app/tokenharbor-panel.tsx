@@ -19,11 +19,16 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import {
   copyTokenHarborKeyAction,
+  copyTokenHarborPasswordAction,
   createTokenHarborAccountAction,
   createTokenHarborAccountsAction,
   releaseTokenHarborAccountAction,
+  saveTokenHarborPasswordAction,
 } from '@/lib/actions/tokenharbor';
-import type { TokenHarborAccountView } from '@/lib/services/tokenharbor';
+import type {
+  TokenHarborAccountView,
+  TokenHarborProjectStat,
+} from '@/lib/services/tokenharbor';
 import { cn } from '@/lib/utils';
 
 const MSK_FORMAT = new Intl.DateTimeFormat('ru-RU', {
@@ -41,12 +46,18 @@ const PIN_DURATION_MS = 60_000;
 type LocalUse = {
   usedAt: string;
   availableAt: string | null;
+  windowStartedAt?: string | null;
+  windowEndsAt?: string | null;
+  project?: string | null;
 };
 
 type CopyReceipt = {
   name: string;
   usedAt: string;
-  availableAt: string;
+  windowStartedAt: string;
+  windowEndsAt: string;
+  project: string | null;
+  windowStarted: boolean;
 };
 
 function formatMoscow(value: string | null): string {
@@ -60,8 +71,19 @@ function isAvailable(availableAt: string | null, now: Date | number): boolean {
   return new Date(availableAt).getTime() <= nowMs;
 }
 
-function remainingText(availableAt: string, now: Date): string {
-  const ms = new Date(availableAt).getTime() - now.getTime();
+function isWindowActive(windowEndsAt: string | null, now: Date): boolean {
+  if (!windowEndsAt) return false;
+  return new Date(windowEndsAt).getTime() > now.getTime();
+}
+
+function isExhausted(account: TokenHarborAccountView, now: Date): boolean {
+  if (account.allowanceExhausted !== true) return false;
+  if (!account.allowanceResetAt) return true;
+  return new Date(account.allowanceResetAt).getTime() > now.getTime();
+}
+
+function remainingText(target: string, now: Date): string {
+  const ms = new Date(target).getTime() - now.getTime();
   if (ms <= 0) return '';
   const totalMinutes = Math.ceil(ms / 60_000);
   const days = Math.floor(totalMinutes / 1_440);
@@ -115,12 +137,89 @@ function latestCreatedAccount(
   }, null);
 }
 
+/** Полоска остатка: использованное залито тёмным, неиспользованное — светлое. */
+function AllowanceBar({
+  account,
+  now,
+}: {
+  account: TokenHarborAccountView;
+  now: Date;
+}) {
+  const used = account.allowanceUsedPct;
+  const exhausted = isExhausted(account, now);
+
+  if (used === null) {
+    return (
+      <div className="mt-2 text-sm text-muted-foreground">
+        {account.allowanceError ? (
+          <span className="text-red-600">
+            Остаток не проверен: {account.allowanceError}
+            {account.allowanceErrorAt
+              ? ` (${formatMoscow(account.allowanceErrorAt)} МСК)`
+              : ''}
+          </span>
+        ) : account.allowancePlan ? (
+          `Остаток: ${account.allowancePlan}`
+        ) : (
+          'Остаток ещё не проверялся'
+        )}
+      </div>
+    );
+  }
+
+  const remaining = Math.max(0, 100 - used);
+  return (
+    <div className="mt-2">
+      <div className="flex items-center justify-between gap-3 text-xs">
+        <span className="font-medium">Использовано {used}%</span>
+        <span className="text-muted-foreground">Осталось {remaining}%</span>
+      </div>
+      <div
+        role="progressbar"
+        aria-valuenow={used}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-label={`Использовано ${used}% бесплатного лимита`}
+        className="mt-1 h-2 w-full overflow-hidden rounded-full bg-muted"
+      >
+        <div
+          className="h-full rounded-full bg-foreground transition-[width] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"
+          style={{ width: `${Math.min(100, Math.max(0, used))}%` }}
+        />
+      </div>
+      <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span>
+          {account.allowancePlan ? `${account.allowancePlan} · ` : ''}
+          {account.allowanceCheckedAt
+            ? `проверено ${formatMoscow(account.allowanceCheckedAt)} (МСК)`
+            : 'ещё не проверялось'}
+        </span>
+        {exhausted && (
+          <span className="font-medium text-amber-800">Лимит исчерпан</span>
+        )}
+      </div>
+      {account.allowanceError && (
+        <p className="mt-1 text-xs text-red-600">
+          Последняя проверка не удалась: {account.allowanceError}
+          {account.allowanceErrorAt
+            ? ` (${formatMoscow(account.allowanceErrorAt)} МСК)`
+            : ''}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function TokenHarborPanel({
   accounts,
   serverNow,
+  stats = [],
+  passwordSet = false,
 }: {
   accounts: TokenHarborAccountView[];
   serverNow: string;
+  stats?: TokenHarborProjectStat[];
+  passwordSet?: boolean;
 }) {
   const router = useRouter();
   const [now, setNow] = useState(() => new Date(serverNow));
@@ -138,6 +237,14 @@ export function TokenHarborPanel({
   const [pinUntil, setPinUntil] = useState<number | null>(null);
   const [copyReceipt, setCopyReceipt] = useState<CopyReceipt | null>(null);
   const [receiptOpen, setReceiptOpen] = useState(false);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [passwordSaved, setPasswordSaved] = useState(false);
+  const hasPassword = passwordSet || passwordSaved;
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [copyingPassword, setCopyingPassword] = useState(false);
+  const [projectDrafts, setProjectDrafts] = useState<Record<number, string>>(() =>
+    Object.fromEntries(accounts.map((account) => [account.id, account.project ?? ''])),
+  );
   const listRef = useRef<HTMLDivElement>(null);
   const previousTops = useRef(new Map<number, number>());
   const addFormRef = useRef<HTMLFormElement>(null);
@@ -187,9 +294,7 @@ export function TokenHarborPanel({
   const effectiveAccounts = accounts.map((account) => {
     const local = localUses[account.id];
     if (!local) return account;
-    const serverUsedAt = account.usedAt ? new Date(account.usedAt).getTime() : 0;
-    const localUsedAt = new Date(local.usedAt).getTime();
-    return localUsedAt > serverUsedAt ? { ...account, ...local } : account;
+    return { ...account, ...local };
   });
   const sortedAccounts = sortAccounts(effectiveAccounts, now);
   const pinnedAccount =
@@ -197,6 +302,12 @@ export function TokenHarborPanel({
   const orderedAccounts = pinnedAccount
     ? [pinnedAccount, ...sortedAccounts.filter((account) => account.id !== pinnedAccount.id)]
     : sortedAccounts;
+  const activeAccounts = effectiveAccounts
+    .filter((account) => isWindowActive(account.windowEndsAt, now))
+    .sort(
+      (a, b) =>
+        new Date(a.windowEndsAt!).getTime() - new Date(b.windowEndsAt!).getTime(),
+    );
   const lastTaken = latestTakenAccount(effectiveAccounts);
   const lastAdded = latestCreatedAccount(accounts);
 
@@ -238,7 +349,7 @@ export function TokenHarborPanel({
       setPinUntil(null);
     }
     setNow(new Date());
-    toast.success('Лимит сброшен — ключ снова доступен');
+    toast.success('Занятость снята — ключ снова доступен для выдачи. Окно не сброшено');
     router.refresh();
   }
 
@@ -270,8 +381,9 @@ export function TokenHarborPanel({
   async function copyKey(id: number) {
     if (copyingId !== null) return;
     const account = effectiveAccounts.find((item) => item.id === id);
+    const project = projectDrafts[id] ?? account?.project ?? '';
     setCopyingId(id);
-    const result = await copyTokenHarborKeyAction(id);
+    const result = await copyTokenHarborKeyAction(id, project);
     if (!result.ok) {
       setCopyingId(null);
       toast.error(result.error);
@@ -285,28 +397,46 @@ export function TokenHarborPanel({
     try {
       await navigator.clipboard.writeText(data.apiKey);
     } catch {
-      // Копирование не удалось — возвращаем лимит, чтобы ключ не сгорел.
-      const undo = await releaseTokenHarborAccountAction(id);
+      // Окно уже отмечено на сервере; повторное копирование его не сбросит.
       setCopyingId(null);
-      setNow(new Date());
+      setLocalUses((previous) => ({
+        ...previous,
+        [id]: {
+          usedAt: data.usedAt,
+          availableAt: data.availableAt,
+          windowStartedAt: data.windowStartedAt,
+          windowEndsAt: data.windowEndsAt,
+          project: data.project,
+        },
+      }));
+      setProjectDrafts((previous) => ({ ...previous, [id]: data.project ?? '' }));
+      setNow(new Date(data.usedAt));
       router.refresh();
       toast.error(
-        undo.ok
-          ? 'Не удалось скопировать ключ — лимит не списан'
-          : 'Не удалось скопировать ключ, а лимит уже отмечен. Нажмите «Освободить»',
+        'Ключ отмечен, но браузер не дал скопировать. Нажмите «Скопировать ключ» ещё раз — окно не сбросится',
       );
       return;
     }
     setLocalUses((previous) => ({
       ...previous,
-      [id]: { usedAt: data.usedAt, availableAt: data.availableAt },
+      [id]: {
+        usedAt: data.usedAt,
+        availableAt: data.availableAt,
+        windowStartedAt: data.windowStartedAt,
+        windowEndsAt: data.windowEndsAt,
+        project: data.project,
+      },
     }));
+    setProjectDrafts((previous) => ({ ...previous, [id]: data.project ?? '' }));
     setPinnedId(id);
     setPinUntil(new Date().getTime() + PIN_DURATION_MS);
     setCopyReceipt({
       name: account?.name ?? `#${id}`,
       usedAt: data.usedAt,
-      availableAt: data.availableAt,
+      windowStartedAt: data.windowStartedAt,
+      windowEndsAt: data.windowEndsAt,
+      project: data.project,
+      windowStarted: data.windowStarted,
     });
     setReceiptOpen(true);
     setCopyingId(null);
@@ -314,8 +444,110 @@ export function TokenHarborPanel({
     router.refresh();
   }
 
+  async function savePassword(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!passwordInput.trim()) {
+      toast.error('Введите пароль');
+      return;
+    }
+    setSavingPassword(true);
+    const result = await saveTokenHarborPasswordAction({ password: passwordInput });
+    setSavingPassword(false);
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
+    }
+    setPasswordInput('');
+    setPasswordSaved(true);
+    toast.success('Пароль сохранён');
+    router.refresh();
+  }
+
+  async function copyPassword() {
+    if (copyingPassword) return;
+    setCopyingPassword(true);
+    const result = await copyTokenHarborPasswordAction();
+    if (!result.ok) {
+      setCopyingPassword(false);
+      toast.error(result.error);
+      return;
+    }
+    if (!result.data) {
+      setCopyingPassword(false);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(result.data.password);
+      toast.success('Пароль скопирован');
+    } catch {
+      toast.error('Не удалось скопировать пароль в буфер');
+    }
+    setCopyingPassword(false);
+  }
+
   return (
     <div className="flex flex-col gap-6">
+      <section className="rounded-lg border p-4">
+        <div>
+          <h2 className="text-lg font-semibold">Общий пароль аккаунтов</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Один пароль для всех аккаунтов TokenHarbor. Хранится в базе только в
+            зашифрованном виде.
+          </p>
+        </div>
+        <form
+          onSubmit={savePassword}
+          autoComplete="off"
+          className="mt-3 flex flex-wrap items-end gap-2"
+        >
+          <div className="grid gap-2">
+            <Label htmlFor="tokenharbor-password">Пароль</Label>
+            <Input
+              id="tokenharbor-password"
+              type="password"
+              value={passwordInput}
+              onChange={(event) => setPasswordInput(event.target.value)}
+              placeholder={
+                hasPassword ? 'Введите новый пароль, чтобы заменить' : 'Введите общий пароль'
+              }
+              autoComplete="new-password"
+              className="min-w-64"
+            />
+          </div>
+          <Button type="submit" disabled={savingPassword || !passwordInput.trim()}>
+            {savingPassword ? 'Сохраняю…' : 'Сохранить пароль'}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!hasPassword || copyingPassword}
+            onClick={copyPassword}
+            title={
+              hasPassword
+                ? 'Скопировать общий пароль аккаунтов в буфер'
+                : 'Сначала сохраните пароль'
+            }
+          >
+            {copyingPassword ? (
+              <>
+                <Loader2
+                  className="animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+                Копирую…
+              </>
+            ) : (
+              'Скопировать пароль'
+            )}
+          </Button>
+        </form>
+        <p className="mt-2 text-xs text-muted-foreground">
+          {hasPassword
+            ? 'Пароль сохранён. Кнопка «Скопировать пароль» отдаёт его в буфер.'
+            : 'Пароль ещё не задан.'}
+        </p>
+      </section>
+
       {lastAdded && (
         <p
           role="status"
@@ -428,10 +660,82 @@ export function TokenHarborPanel({
 
       <section className="flex flex-col gap-3">
         <div>
+          <h2 className="text-lg font-semibold">Активированные аккаунты</h2>
+          <p className="text-sm text-muted-foreground">
+            Идёт отсчёт 7 суток + 1 час с первого копирования. Повторное копирование
+            его не сбрасывает.
+          </p>
+        </div>
+
+        {activeAccounts.length === 0 ? (
+          <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+            Сейчас нет аккаунтов с идущим окном. Первое копирование запустит отсчёт.
+          </p>
+        ) : (
+          <div className="flex flex-col gap-2">
+            {activeAccounts.map((account) => (
+              <article key={account.id} className="rounded-lg border p-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="truncate font-medium">{account.name}</h3>
+                      {account.project && (
+                        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+                          {account.project}
+                        </span>
+                      )}
+                      {isExhausted(account, now) && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
+                          Лимит исчерпан
+                        </span>
+                      )}
+                      {account.allowanceInvalid && (
+                        <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">
+                          Ключ отклонён
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      Окно до {formatMoscow(account.windowEndsAt)} (МСК) — через{' '}
+                      {remainingText(account.windowEndsAt!, now)}
+                    </p>
+                    <AllowanceBar account={account} now={now} />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={copyingId !== null || busyId === account.id}
+                    onClick={() => copyKey(account.id)}
+                    title="Скопировать ключ. Окно 7 суток + 1 час уже идёт и не сбрасывается"
+                  >
+                    {copyingId === account.id ? (
+                      <>
+                        <Loader2
+                          className="animate-spin motion-reduce:animate-none"
+                          aria-hidden="true"
+                        />
+                        Копирую…
+                      </>
+                    ) : (
+                      'Скопировать ключ'
+                    )}
+                  </Button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="flex flex-col gap-3">
+        <div>
           <h2 className="text-lg font-semibold">Аккаунты</h2>
           <p className="text-sm text-muted-foreground">
-            «Скопировать ключ» сразу закрывает его на 7 суток + 1 час буфера. «Освободить»
-            снимает лимит досрочно.
+            «Скопировать ключ» доступна всегда: первое копирование запускает окно 7
+            суток + 1 час, повторное — продолжает его. «Освободить» снимает
+            занятость для других проектов, но окно не сбрасывает. Остаток
+            бесплатного лимита TokenHarbor проверяется раз в 5 минут.
           </p>
         </div>
 
@@ -456,6 +760,8 @@ export function TokenHarborPanel({
             {orderedAccounts.map((account) => {
               const available = isAvailable(account.availableAt, now);
               const pinned = pinnedId === account.id;
+              const windowActive = isWindowActive(account.windowEndsAt, now);
+              const exhausted = isExhausted(account, now);
               return (
                 <article
                   key={account.id}
@@ -466,7 +772,7 @@ export function TokenHarborPanel({
                   )}
                 >
                   <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="truncate font-medium">{account.name}</h3>
                         <span
@@ -478,6 +784,21 @@ export function TokenHarborPanel({
                         >
                           {available ? 'Свободен' : 'Занят'}
                         </span>
+                        {windowActive && (
+                          <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-800">
+                            В окне 7 суток
+                          </span>
+                        )}
+                        {exhausted && (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
+                            Лимит исчерпан
+                          </span>
+                        )}
+                        {account.allowanceInvalid && (
+                          <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">
+                            Ключ отклонён
+                          </span>
+                        )}
                         {pinned && (
                           <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
                             Забран сейчас
@@ -485,20 +806,64 @@ export function TokenHarborPanel({
                         )}
                       </div>
                       <p className="mt-2 text-sm text-muted-foreground">
+                        Проект:{' '}
+                        <span className="font-medium text-foreground">
+                          {account.project ?? 'не указан'}
+                        </span>
+                      </p>
+                      <p className="mt-1 text-sm text-muted-foreground">
                         {account.usedAt
-                          ? `Последнее использование: ${formatMoscow(account.usedAt)} (МСК)`
+                          ? `Последнее копирование: ${formatMoscow(account.usedAt)} (МСК)`
                           : 'Ещё не использовался'}
                       </p>
                       <p className="mt-1 text-sm">
-                        {available ? (
-                          <span className="text-emerald-700">Доступен для использования сейчас</span>
+                        {windowActive ? (
+                          <span className="text-sky-800">
+                            Окно 7 суток + 1 час: до {formatMoscow(account.windowEndsAt)} (МСК) —
+                            через {remainingText(account.windowEndsAt!, now)}
+                          </span>
+                        ) : account.windowEndsAt ? (
+                          <span className="text-muted-foreground">
+                            Окно истекло {formatMoscow(account.windowEndsAt)} (МСК) — следующее
+                            копирование запустит новое
+                          </span>
                         ) : (
-                          <span className="text-amber-800">
-                            Освободится: {formatMoscow(account.availableAt)} (МСК) — через{' '}
-                            {remainingText(account.availableAt!, now)}
+                          <span className="text-muted-foreground">
+                            Окно не запущено — первое копирование запустит 7 суток + 1 час
                           </span>
                         )}
                       </p>
+                      {account.allowanceResetAt && (
+                        <p className="mt-1 text-sm text-muted-foreground">
+                          Сброс лимита TokenHarbor:{' '}
+                          {formatMoscow(account.allowanceResetAt)} (МСК)
+                          {new Date(account.allowanceResetAt).getTime() > now.getTime()
+                            ? ` — через ${remainingText(account.allowanceResetAt, now)}`
+                            : ' — уже прошёл, ждём обновления'}
+                        </p>
+                      )}
+                      <AllowanceBar account={account} now={now} />
+                      <div className="mt-3 grid gap-2 sm:max-w-sm">
+                        <Label htmlFor={`tokenharbor-project-${account.id}`}>
+                          Проект активации
+                        </Label>
+                        <Input
+                          id={`tokenharbor-project-${account.id}`}
+                          value={projectDrafts[account.id] ?? account.project ?? ''}
+                          onChange={(event) =>
+                            setProjectDrafts((previous) => ({
+                              ...previous,
+                              [account.id]: event.target.value,
+                            }))
+                          }
+                          placeholder="сарафан, матрица РМЗ…"
+                          autoComplete="off"
+                          maxLength={120}
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          Сохраняется при нажатии «Скопировать ключ».
+                        </p>
+                      </div>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <Button
@@ -506,13 +871,9 @@ export function TokenHarborPanel({
                         variant="outline"
                         size="sm"
                         className="min-w-40 transition-[transform,background-color,color,opacity] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
-                        disabled={!available || copyingId !== null || busyId === account.id}
+                        disabled={copyingId !== null || busyId === account.id}
                         onClick={() => copyKey(account.id)}
-                        title={
-                          available
-                            ? 'Скопировать API-ключ — он сразу закроется на 7 суток + 1 час'
-                            : `Ключ будет доступен ${formatMoscow(account.availableAt)} (МСК)`
-                        }
+                        title="Скопировать API-ключ. Окно 7 суток + 1 час не сбрасывается, если уже идёт"
                       >
                         {copyingId === account.id ? (
                           <>
@@ -534,7 +895,7 @@ export function TokenHarborPanel({
                         title={
                           available
                             ? 'Ключ и так свободен'
-                            : 'Сбросить лимит и открыть ключ сейчас'
+                            : 'Снять занятость для других проектов. Окно 7 суток + 1 час не сбрасывается'
                         }
                       >
                         {busyId === account.id ? 'Освобождаю…' : 'Освободить'}
@@ -548,17 +909,62 @@ export function TokenHarborPanel({
         )}
       </section>
 
+      <section className="flex flex-col gap-3">
+        <div>
+          <h2 className="text-lg font-semibold">Статистика по проектам</h2>
+          <p className="text-sm text-muted-foreground">
+            Для каких проектов аккаунты активировали чаще всего и сколько аккаунтов
+            сейчас в идущем окне.
+          </p>
+        </div>
+        {stats.length === 0 ? (
+          <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+            Пока нет активаций с указанным проектом.
+          </p>
+        ) : (
+          <div className="overflow-x-auto rounded-lg border">
+            <table className="w-full text-sm">
+              <thead className="bg-muted/50 text-left">
+                <tr>
+                  <th className="px-3 py-2 font-medium">Проект</th>
+                  <th className="px-3 py-2 text-right font-medium">Активаций</th>
+                  <th className="px-3 py-2 text-right font-medium">Сейчас в окне</th>
+                  <th className="px-3 py-2 font-medium">Последняя активация</th>
+                </tr>
+              </thead>
+              <tbody>
+                {stats.map((stat) => (
+                  <tr key={stat.project} className="border-t">
+                    <td className="px-3 py-2">{stat.project}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{stat.activations}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{stat.active}</td>
+                    <td className="px-3 py-2 text-muted-foreground">
+                      {stat.lastActivatedAt
+                        ? `${formatMoscow(stat.lastActivatedAt)} (МСК)`
+                        : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       <Dialog open={receiptOpen} onOpenChange={setReceiptOpen}>
         <DialogContent showCloseButton={false}>
           <DialogHeader>
-            <DialogTitle>Ключ скопирован и активирован</DialogTitle>
+            <DialogTitle>Ключ скопирован</DialogTitle>
             <DialogDescription>
               {copyReceipt && (
                 <>
-                  Ключ «{copyReceipt.name}» скопирован и активирован{' '}
-                  {formatMoscow(copyReceipt.usedAt)} (МСК). Он закрыт до{' '}
-                  {formatMoscow(copyReceipt.availableAt)} (МСК) — до этого времени взять
-                  его снова нельзя.
+                  Ключ «{copyReceipt.name}» скопирован {formatMoscow(copyReceipt.usedAt)} (МСК).{' '}
+                  {copyReceipt.windowStarted
+                    ? `Запущено окно 7 суток + 1 час: с ${formatMoscow(copyReceipt.windowStartedAt)} до `
+                    : 'Окно 7 суток + 1 час уже идёт: до '}
+                  {formatMoscow(copyReceipt.windowEndsAt)} (МСК). Повторное копирование
+                  отсчёт не сбрасывает.
+                  {copyReceipt.project ? ` Проект: ${copyReceipt.project}.` : ''}
                 </>
               )}
             </DialogDescription>

@@ -8,8 +8,19 @@ vi.mock('next/navigation', () => ({
 }));
 
 const base = {
+  project: null,
   usedAt: null,
   availableAt: null,
+  windowStartedAt: null,
+  windowEndsAt: null,
+  allowanceUsedPct: null,
+  allowanceExhausted: null,
+  allowanceResetAt: null,
+  allowancePlan: null,
+  allowanceCheckedAt: null,
+  allowanceError: null,
+  allowanceErrorAt: null,
+  allowanceInvalid: false,
 };
 
 const accounts: TokenHarborAccountView[] = [
@@ -32,5 +43,75 @@ describe('TokenHarborPanel: последний добавленный аккау
       <TokenHarborPanel accounts={[]} serverNow="2026-12-23T13:00:00.000Z" />,
     );
     expect(html).not.toContain('Последний добавленный аккаунт:');
+  });
+});
+
+describe('TokenHarborPanel: окно, остаток и проект', () => {
+  const active: TokenHarborAccountView = {
+    id: 4,
+    name: 'в окне',
+    project: 'сарафан',
+    createdAt: '2026-12-23T09:00:00.000Z',
+    usedAt: '2026-12-23T10:00:00.000Z',
+    availableAt: '2026-12-30T11:00:00.000Z',
+    windowStartedAt: '2026-12-23T10:00:00.000Z',
+    windowEndsAt: '2026-12-30T11:00:00.000Z',
+    allowanceUsedPct: 48,
+    allowanceExhausted: false,
+    allowanceResetAt: '2026-12-30T10:00:00.000Z',
+    allowancePlan: 'Free tier',
+    allowanceCheckedAt: '2026-12-23T12:55:00.000Z',
+    allowanceError: null,
+    allowanceErrorAt: null,
+    allowanceInvalid: false,
+  };
+
+  it('показывает активированный аккаунт, проект и полоску остатка', () => {
+    const html = renderToStaticMarkup(
+      <TokenHarborPanel
+        accounts={[active]}
+        serverNow="2026-12-23T13:00:00.000Z"
+        passwordSet
+        stats={[
+          {
+            project: 'сарафан',
+            activations: 3,
+            active: 1,
+            lastActivatedAt: '2026-12-23T12:00:00.000Z',
+          },
+        ]}
+      />,
+    );
+    expect(html).toContain('Активированные аккаунты');
+    expect(html).toContain('сарафан');
+    expect(html).toContain('Использовано 48%');
+    expect(html).toContain('Осталось 52%');
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain('aria-valuenow="48"');
+    expect(html).toContain('Скопировать пароль');
+    expect(html).toContain('Статистика по проектам');
+    expect(html).toContain('Сейчас в окне');
+  });
+
+  it('показывает исчерпанный лимит, но кнопку копирования не прячет', () => {
+    const exhausted: TokenHarborAccountView = {
+      ...active,
+      allowanceUsedPct: 100,
+      allowanceExhausted: true,
+      allowanceResetAt: '2026-12-30T10:00:00.000Z',
+    };
+    const html = renderToStaticMarkup(
+      <TokenHarborPanel
+        accounts={[exhausted]}
+        serverNow="2026-12-23T13:00:00.000Z"
+      />,
+    );
+    expect(html).toContain('Лимит исчерпан');
+    expect(html).toContain('Скопировать ключ');
+    const copyButtons = html.match(/<button[^>]*>[^<]*Скопировать ключ<\/button>/g) ?? [];
+    expect(copyButtons.length).toBeGreaterThan(0);
+    for (const button of copyButtons) {
+      expect(button).not.toMatch(/\sdisabled(?:=|>|\s)/);
+    }
   });
 });

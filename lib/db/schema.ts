@@ -23,6 +23,7 @@ import {
   bigint,
   boolean,
   date,
+  index,
   integer,
   jsonb,
   numeric,
@@ -1518,9 +1519,16 @@ export type PromptPartRow = typeof promptPart.$inferSelect;
 
 // --- База API-ключей TokenHarbor (заказ владельца 23.12.2026) ---------------
 // Один аккаунт = название + API-ключ (только шифротекстом AES-256-GCM).
-// Копирование ключа ставит used_at и available_at = used_at + 7 суток + 1 час
-// буфера; до available_at ключ нельзя скопировать повторно, «Освободить»
-// очищает available_at досрочно. Схема — миграция 0040_tokenharbor.sql.
+//
+// С 25.12.2026 (миграция 0041) окно 7 суток + 1 час живёт отдельно от
+// занятости: window_started_at/window_ends_at запускаются ПЕРВЫМ копированием
+// после сброса и не сбрасываются повторным копированием или «Освободить».
+// available_at — только занятость (кому ключ выдан / до какого времени занят).
+// Остаток бесплатного лимита TokenHarbor складывается в allowance_*; общий
+// пароль аккаунтов — в tokenharbor_setting; история активаций — в
+// tokenharbor_activation. Схема — миграции 0040 и 0041.
+
+export type TokenHarborActivationSource = 'manual' | 'machine';
 
 export const tokenHarborAccount = pgTable(
   'tokenharbor_account',
@@ -1533,8 +1541,19 @@ export const tokenHarborAccount = pgTable(
     keyCiphertext: text('key_ciphertext').notNull(),
     keyIv: text('key_iv').notNull(),
     keyAuthTag: text('key_auth_tag').notNull(),
+    project: varchar('project', { length: 120 }),
     usedAt: tstz('used_at'),
     availableAt: tstz('available_at'),
+    windowStartedAt: tstz('window_started_at'),
+    windowEndsAt: tstz('window_ends_at'),
+    allowanceUsedPct: integer('allowance_used_pct'),
+    allowanceExhausted: boolean('allowance_exhausted'),
+    allowanceResetAt: tstz('allowance_reset_at'),
+    allowancePlan: varchar('allowance_plan', { length: 120 }),
+    allowanceCheckedAt: tstz('allowance_checked_at'),
+    allowanceError: text('allowance_error'),
+    allowanceErrorAt: tstz('allowance_error_at'),
+    allowanceInvalid: boolean('allowance_invalid').notNull().default(false),
     createdAt: tstz('created_at').notNull().defaultNow(),
     updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
   },
@@ -1544,3 +1563,40 @@ export const tokenHarborAccount = pgTable(
 );
 
 export type TokenHarborAccountRow = typeof tokenHarborAccount.$inferSelect;
+
+/** История активаций: на старте окна или смене проекта (для статистики). */
+export const tokenHarborActivation = pgTable(
+  'tokenharbor_activation',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedByDefaultAsIdentity(),
+    accountId: bigint('account_id', { mode: 'number' })
+      .notNull()
+      .references(() => tokenHarborAccount.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => authUser.id, { onDelete: 'cascade' }),
+    project: varchar('project', { length: 120 }).notNull().default(''),
+    consumer: varchar('consumer', { length: 64 }),
+    source: varchar('source', { length: 16 }).$type<TokenHarborActivationSource>().notNull(),
+    activatedAt: tstz('activated_at').notNull().defaultNow(),
+  },
+  (table) => [
+    index('tokenharbor_activation_user_idx').on(table.userId, table.activatedAt),
+    index('tokenharbor_activation_account_idx').on(table.accountId),
+  ],
+);
+
+export type TokenHarborActivationRow = typeof tokenHarborActivation.$inferSelect;
+
+/** Общий пароль всех аккаунтов TokenHarbor (только шифротекст). */
+export const tokenHarborSetting = pgTable('tokenharbor_setting', {
+  userId: integer('user_id')
+    .primaryKey()
+    .references(() => authUser.id, { onDelete: 'cascade' }),
+  passwordCiphertext: text('password_ciphertext').notNull(),
+  passwordIv: text('password_iv').notNull(),
+  passwordAuthTag: text('password_auth_tag').notNull(),
+  updatedAt: tstz('updated_at').notNull().defaultNow().$onUpdate(isoNow),
+});
+
+export type TokenHarborSettingRow = typeof tokenHarborSetting.$inferSelect;

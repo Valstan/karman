@@ -3,7 +3,13 @@ import type { PGlite } from '@electric-sql/pglite';
 import { eq } from 'drizzle-orm';
 import type { SessionUser } from '@/lib/auth/rbac';
 import { createTestDb, type TestDb } from '@/lib/db/test-db';
-import { secretsAudit, secretsProject, secretsToken, tokenHarborAccount } from '@/lib/db/schema';
+import {
+  secretsAudit,
+  secretsProject,
+  secretsToken,
+  tokenHarborAccount,
+  tokenHarborActivation,
+} from '@/lib/db/schema';
 import { hashToken } from '@/lib/secrets/token';
 import {
   copyTokenHarborKey,
@@ -11,6 +17,7 @@ import {
   issueTokenHarborKeyForConsumer,
   issueTokenHarborKeyForOwner,
   listTokenHarborAccounts,
+  releaseTokenHarborAccount,
   reportTokenHarborKeyForOwner,
   reportTokenHarborKeyForConsumer,
 } from './tokenharbor';
@@ -212,5 +219,88 @@ describe('TokenHarbor: машинная выдача ключей', () => {
     expect('error' in denied).toBe(true);
     if (!('error' in denied)) return;
     expect(denied.error.status).toBe(401);
+  });
+
+  it('current_account_id после освобождения возвращает тот же ключ и не сбрасывает окно', async () => {
+    const id = await makeKey('текущий', 'thk_live_machine_current');
+    const first = await issueTokenHarborKeyForOwner(owner, {
+      consumer: 'MiniGen-DSH',
+      now: NOW,
+    });
+    if ('error' in first) throw new Error(first.error.error);
+    const windowEnd = first.account?.window_ends_at;
+    expect(windowEnd).toBe(new Date(NOW.getTime() + COD).toISOString());
+
+    await releaseTokenHarborAccount(owner, id, new Date(NOW.getTime() + 1000));
+    const again = await issueTokenHarborKeyForOwner(owner, {
+      consumer: 'MiniGen-DSH',
+      currentAccountId: id,
+      now: new Date(NOW.getTime() + 2000),
+    });
+    if ('error' in again) throw new Error(again.error.error);
+    expect(again.key).toBe(first.key);
+    expect(again.account?.id).toBe(id);
+    expect(again.account?.window_ends_at).toBe(windowEnd);
+    expect(again.lease?.leased_until).toBe(windowEnd);
+
+    const activations = await refs.current!
+      .select({ project: tokenHarborActivation.project })
+      .from(tokenHarborActivation)
+      .where(eq(tokenHarborActivation.accountId, id));
+    expect(activations.map((row) => row.project)).toEqual(['MiniGen-DSH']);
+  });
+
+  it('исчерпанный аккаунт не выдаётся до reset_at, а после — снова', async () => {
+    const id = await makeKey('исчерпанный', 'thk_live_machine_exhausted');
+    const resetAt = new Date(NOW.getTime() + COD + 60_000);
+    await refs.current!
+      .update(tokenHarborAccount)
+      .set({
+        usedAt: NOW.toISOString(),
+        windowStartedAt: NOW.toISOString(),
+        windowEndsAt: new Date(NOW.getTime() + COD).toISOString(),
+        allowanceUsedPct: 100,
+        allowanceExhausted: true,
+        allowanceResetAt: resetAt.toISOString(),
+        availableAt: null,
+      })
+      .where(eq(tokenHarborAccount.id, id));
+
+    const blocked = await issueTokenHarborKeyForOwner(owner, {
+      consumer: 'MiniGen-DSH',
+      now: new Date(NOW.getTime() + COD + 1000),
+    });
+    if ('error' in blocked) throw new Error(blocked.error.error);
+    expect(blocked.key).toBeNull();
+    expect(blocked.reason).toBe('all_busy');
+
+    const afterReset = await issueTokenHarborKeyForOwner(owner, {
+      consumer: 'MiniGen-DSH',
+      now: new Date(resetAt.getTime() + 1000),
+    });
+    if ('error' in afterReset) throw new Error(afterReset.error.error);
+    expect(afterReset.key).toBe('thk_live_machine_exhausted');
+    expect(afterReset.account?.id).toBe(id);
+    expect(afterReset.account?.window_ends_at).toBe(
+      new Date(resetAt.getTime() + 1000 + COD).toISOString(),
+    );
+  });
+
+  it('сначала докармливает аккаунт с идущим окном, потом берёт свободный', async () => {
+    const activeId = await makeKey('в окне', 'thk_live_machine_active');
+    const freeId = await makeKey('свободный', 'thk_live_machine_free_2');
+    await copyTokenHarborKey(owner, activeId, NOW, 'сарафан');
+    await releaseTokenHarborAccount(owner, activeId, new Date(NOW.getTime() + 1000));
+
+    const offer = await issueTokenHarborKeyForOwner(owner, {
+      consumer: 'MiniGen-DSH',
+      now: new Date(NOW.getTime() + 2000),
+    });
+    if ('error' in offer) throw new Error(offer.error.error);
+    expect(offer.account?.id).toBe(activeId);
+    expect(offer.key).toBe('thk_live_machine_active');
+
+    const rows = await listTokenHarborAccounts(owner, NOW);
+    expect(rows.find((row) => row.id === freeId)?.availableAt).toBeNull();
   });
 });
