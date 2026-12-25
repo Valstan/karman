@@ -1,20 +1,43 @@
 import 'server-only';
 import { and, asc, eq, isNull, lte, or, sql } from 'drizzle-orm';
-import { db } from '@/lib/db/client';
-import { tokenHarborAccount, type TokenHarborAccountRow } from '@/lib/db/schema';
+import { db, pool } from '@/lib/db/client';
+import {
+  tokenHarborAccount,
+  tokenHarborActivation,
+  tokenHarborSetting,
+  type TokenHarborAccountRow,
+  type TokenHarborActivationSource,
+} from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import { decryptSecret, encryptSecret } from '@/lib/secrets/crypto';
 import { isUniqueViolation } from '@/lib/db/pg-error';
+import { pgAdvisoryLockPool, withSessionAdvisoryLock } from '@/lib/db/advisory-lock';
 import { resolvePoolOwner } from '@/lib/services/minimax';
 import { logAudit } from '@/lib/services/secrets/internal';
 
 /**
- * База аккаунтов TokenHarbor (заказ владельца 23.12.2026).
+ * База аккаунтов TokenHarbor (заказ владельца 23.12.2026; мониторинг остатка
+ * и окно 7 суток + 1 час — заказ владельца 25.12.2026).
  *
- * Ключ можно использовать не чаще чем раз в 7 суток. Копирование ключа сразу
- * закрывает его на 7 суток + 1 час буфера: буфер не даёт взять ключ, который
- * вот-вот освободится, и получить отказ от TokenHarbor. До available_at ключ
- * нельзя скопировать повторно; «Освободить» снимает лимит досрочно.
+ * ## Два разных срока
+ *
+ * У TokenHarbor бесплатные модели живут в личном окне 7 суток: оно стартует
+ * с ПЕРВОГО запроса и не прерывается, если ключ скопировали ещё раз. Поэтому
+ * здесь два независимых поля:
+ *
+ *  - `window_started_at` / `window_ends_at` — окно КАРМАНА (7 суток + 1 час
+ *    буфера). Запускается первым копированием после сброса. Повторное
+ *    копирование и «Освободить» его НЕ сбрасывают. По прошествии окна
+ *    следующее копирование запускает новое;
+ *  - `available_at` — только занятость: до какого времени ключ выдан/занят.
+ *    «Освободить» и доклад `released` очищают её, но окно не трогают.
+ *
+ * ## Остаток
+ *
+ * Фоновый обход раз в 5 минут читает `GET /api/cli/free-tier` по каждому
+ * API-ключу и складывает `used_pct`, `exhausted`, `reset_at` и план в
+ * `allowance_*`. Это единственный источник процента остатка: страница не
+ * ходит к вендору на каждый рендер.
  */
 
 export const TOKENHARBOR_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
@@ -22,20 +45,30 @@ export const TOKENHARBOR_BUFFER_MS = 60 * 60 * 1000;
 export const TOKENHARBOR_COOLDOWN_MS = TOKENHARBOR_LIMIT_MS + TOKENHARBOR_BUFFER_MS;
 export const TOKENHARBOR_BASE_URL = 'https://tokenharbor.ai/v1';
 export const TOKENHARBOR_MODEL_HINT = 'deepseek-v4.1-flash:free';
+export const TOKENHARBOR_ALLOWANCE_URL = 'https://tokenharbor.ai/api/cli/free-tier';
+export const TOKENHARBOR_ALLOWANCE_TIMEOUT_MS = 10_000;
+export const TOKENHARBOR_ALLOWANCE_CONCURRENCY = 5;
+/** Произвольная константа advisory-lock: один обход остатков за раз. */
+export const TOKENHARBOR_ALLOWANCE_LOCK_KEY = 738_202;
 
 /** AAD шифротекста: привязывает ключ к владельцу и названию записи. */
 export function tokenHarborAad(userId: number, name: string): string {
   return `tokenharbor:account:${userId}:${name}`;
 }
 
-/** Когда ключ снова станет доступен: usedAt + 7 суток + 1 час. */
+/** AAD общего пароля аккаунтов: один пароль на владельца. */
+export function tokenHarborPasswordAad(userId: number): string {
+  return `tokenharbor:password:${userId}`;
+}
+
+/** Когда окно снова откроется: usedAt + 7 суток + 1 час. */
 export function tokenHarborAvailableAt(usedAt: Date | string): string {
   const ms = new Date(usedAt).getTime();
   if (!Number.isFinite(ms)) throw new Error('Некорректное время использования ключа');
   return new Date(ms + TOKENHARBOR_COOLDOWN_MS).toISOString();
 }
 
-/** Свободен ли ключ: никогда не использовался или буфер уже прошёл. */
+/** Занятость снята: ключ никогда не выдавался или срок занятости прошёл. */
 export function isTokenHarborAvailable(
   availableAt: string | null | undefined,
   now: Date | string | number = new Date(),
@@ -45,11 +78,57 @@ export function isTokenHarborAvailable(
   return new Date(availableAt).getTime() <= nowMs;
 }
 
+/** Идёт ли сейчас окно 7 суток + 1 час (по КАРМАНУ). */
+export function isTokenHarborWindowActive(
+  windowEndsAt: string | null | undefined,
+  now: Date | string | number = new Date(),
+): boolean {
+  if (!windowEndsAt) return false;
+  const nowMs = typeof now === 'number' ? now : new Date(now).getTime();
+  return new Date(windowEndsAt).getTime() > nowMs;
+}
+
+/**
+ * Исчерпан ли лимит по последним данным вендора. Если `reset_at` уже прошёл,
+ * старые данные больше не считаем исчерпанием: следующий обход уточнит.
+ */
+export function effectiveTokenHarborExhausted(
+  row: { allowanceExhausted: boolean | null; allowanceResetAt: string | null },
+  now: Date | string | number = new Date(),
+): boolean {
+  if (row.allowanceExhausted !== true) return false;
+  if (!row.allowanceResetAt) return true;
+  const nowMs = typeof now === 'number' ? now : new Date(now).getTime();
+  return new Date(row.allowanceResetAt).getTime() > nowMs;
+}
+
+function normalizeProject(value: string | null | undefined): string | null {
+  const trimmed = value?.trim().slice(0, 120) ?? '';
+  return trimmed || null;
+}
+
+function isoOrNull(value: Date | string | null | undefined): string | null {
+  if (!value) return null;
+  const ms = value instanceof Date ? value.getTime() : new Date(value).getTime();
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
 export type TokenHarborAccountView = {
   id: number;
   name: string;
+  project: string | null;
   usedAt: string | null;
   availableAt: string | null;
+  windowStartedAt: string | null;
+  windowEndsAt: string | null;
+  allowanceUsedPct: number | null;
+  allowanceExhausted: boolean | null;
+  allowanceResetAt: string | null;
+  allowancePlan: string | null;
+  allowanceCheckedAt: string | null;
+  allowanceError: string | null;
+  allowanceErrorAt: string | null;
+  allowanceInvalid: boolean;
   createdAt: string;
 };
 
@@ -57,21 +136,43 @@ export type TokenHarborCreateResult =
   | { ok: true; data: { id: number } }
   | { ok: false; error: string };
 
-export type TokenHarborMarkResult =
-  | { ok: true; data: { usedAt: string; availableAt: string } }
-  | { ok: false; error: string };
-
 export type TokenHarborKeyResult =
   | { ok: true; data: { apiKey: string } }
   | { ok: false; error: string };
 
 export type TokenHarborUseResult =
-  | { ok: true; data: { apiKey: string; usedAt: string; availableAt: string } }
+  | {
+      ok: true;
+      data: {
+        apiKey: string;
+        usedAt: string;
+        availableAt: string;
+        windowStartedAt: string;
+        windowEndsAt: string;
+        project: string | null;
+        windowStarted: boolean;
+      };
+    }
   | { ok: false; error: string };
 
 export type TokenHarborReleaseResult =
   | { ok: true; data: { releasedAt: string } }
   | { ok: false; error: string };
+
+export type TokenHarborPasswordResult =
+  | { ok: true; data: { password: string } }
+  | { ok: false; error: string };
+
+export type TokenHarborPasswordSaveResult =
+  | { ok: true; data: { updatedAt: string } }
+  | { ok: false; error: string };
+
+export type TokenHarborProjectStat = {
+  project: string;
+  activations: number;
+  active: number;
+  lastActivatedAt: string | null;
+};
 
 /** Список аккаунтов владельца: свободные сверху, затем ближайшие к освобождению. */
 export async function listTokenHarborAccounts(
@@ -82,15 +183,38 @@ export async function listTokenHarborAccounts(
     .select({
       id: tokenHarborAccount.id,
       name: tokenHarborAccount.name,
+      project: tokenHarborAccount.project,
       usedAt: tokenHarborAccount.usedAt,
       availableAt: tokenHarborAccount.availableAt,
+      windowStartedAt: tokenHarborAccount.windowStartedAt,
+      windowEndsAt: tokenHarborAccount.windowEndsAt,
+      allowanceUsedPct: tokenHarborAccount.allowanceUsedPct,
+      allowanceExhausted: tokenHarborAccount.allowanceExhausted,
+      allowanceResetAt: tokenHarborAccount.allowanceResetAt,
+      allowancePlan: tokenHarborAccount.allowancePlan,
+      allowanceCheckedAt: tokenHarborAccount.allowanceCheckedAt,
+      allowanceError: tokenHarborAccount.allowanceError,
+      allowanceErrorAt: tokenHarborAccount.allowanceErrorAt,
+      allowanceInvalid: tokenHarborAccount.allowanceInvalid,
       createdAt: tokenHarborAccount.createdAt,
     })
     .from(tokenHarborAccount)
     .where(ownership(user, tokenHarborAccount.userId));
 
+  const normalized = rows.map((row) => ({
+    ...row,
+    usedAt: isoOrNull(row.usedAt),
+    availableAt: isoOrNull(row.availableAt),
+    windowStartedAt: isoOrNull(row.windowStartedAt),
+    windowEndsAt: isoOrNull(row.windowEndsAt),
+    allowanceResetAt: isoOrNull(row.allowanceResetAt),
+    allowanceCheckedAt: isoOrNull(row.allowanceCheckedAt),
+    allowanceErrorAt: isoOrNull(row.allowanceErrorAt),
+    createdAt: isoOrNull(row.createdAt) ?? row.createdAt,
+  }));
+
   const nowMs = now.getTime();
-  return rows.sort((a, b) => {
+  return normalized.sort((a, b) => {
     const aFree = isTokenHarborAvailable(a.availableAt, nowMs) ? 0 : 1;
     const bFree = isTokenHarborAvailable(b.availableAt, nowMs) ? 0 : 1;
     if (aFree !== bFree) return aFree - bFree;
@@ -159,49 +283,82 @@ export async function createTokenHarborAccounts(
   return { ok: true, data: { added, failed } };
 }
 
-/**
- * Закрыть ключ на 7 суток + 1 час (вызывается при копировании). Атомарно
- * только для свободного ключа: два быстрых нажатия не должны продлевать
- * лимит дважды и не должны давать 500.
- */
-export async function markTokenHarborUsed(
-  user: SessionUser,
-  id: number,
-  now: Date = new Date(),
-): Promise<TokenHarborMarkResult> {
-  const usedAt = now.toISOString();
-  const availableAt = tokenHarborAvailableAt(usedAt);
+/** Есть ли уже сохранённый общий пароль (без расшифровки — для страницы). */
+export async function hasTokenHarborPassword(user: SessionUser): Promise<boolean> {
   const [row] = await db
-    .update(tokenHarborAccount)
-    .set({ usedAt, availableAt, updatedAt: usedAt })
-    .where(
-      and(
-        eq(tokenHarborAccount.id, id),
-        ownership(user, tokenHarborAccount.userId),
-        or(
-          isNull(tokenHarborAccount.availableAt),
-          lte(tokenHarborAccount.availableAt, usedAt),
-        ),
-      ),
-    )
-    .returning({ id: tokenHarborAccount.id });
-
-  if (row) return { ok: true, data: { usedAt, availableAt } };
-
-  const [existing] = await db
-    .select({ id: tokenHarborAccount.id, availableAt: tokenHarborAccount.availableAt })
-    .from(tokenHarborAccount)
-    .where(and(eq(tokenHarborAccount.id, id), ownership(user, tokenHarborAccount.userId)))
+    .select({ userId: tokenHarborSetting.userId })
+    .from(tokenHarborSetting)
+    .where(ownership(user, tokenHarborSetting.userId))
     .limit(1);
-  if (!existing) return { ok: false, error: 'Ключ не найден' };
-  return { ok: false, error: 'Лимит ещё не сброшен — ключ пока нельзя использовать повторно' };
+  return Boolean(row);
 }
 
-/** Отдать ключ для копирования: только владельцу и только когда лимит сброшен. */
+/** Сохранить/обновить общий пароль аккаунтов (шифруется до записи). */
+export async function setTokenHarborPassword(
+  user: SessionUser,
+  password: string,
+  now: Date = new Date(),
+): Promise<TokenHarborPasswordSaveResult> {
+  if (!password.trim()) return { ok: false, error: 'Введите пароль' };
+  const encrypted = encryptSecret(password, tokenHarborPasswordAad(user.id));
+  const updatedAt = now.toISOString();
+  await db
+    .insert(tokenHarborSetting)
+    .values({
+      userId: user.id,
+      passwordCiphertext: encrypted.ciphertext,
+      passwordIv: encrypted.iv,
+      passwordAuthTag: encrypted.authTag,
+      updatedAt,
+    })
+    .onConflictDoUpdate({
+      target: tokenHarborSetting.userId,
+      set: {
+        passwordCiphertext: encrypted.ciphertext,
+        passwordIv: encrypted.iv,
+        passwordAuthTag: encrypted.authTag,
+        updatedAt,
+      },
+    });
+  return { ok: true, data: { updatedAt } };
+}
+
+/** Отдать общий пароль владельцу для копирования в буфер. */
+export async function getTokenHarborPassword(
+  user: SessionUser,
+): Promise<TokenHarborPasswordResult> {
+  const [row] = await db
+    .select({
+      passwordCiphertext: tokenHarborSetting.passwordCiphertext,
+      passwordIv: tokenHarborSetting.passwordIv,
+      passwordAuthTag: tokenHarborSetting.passwordAuthTag,
+    })
+    .from(tokenHarborSetting)
+    .where(ownership(user, tokenHarborSetting.userId))
+    .limit(1);
+  if (!row) return { ok: false, error: 'Пароль ещё не задан' };
+  try {
+    const password = decryptSecret(
+      {
+        ciphertext: row.passwordCiphertext,
+        iv: row.passwordIv,
+        authTag: row.passwordAuthTag,
+      },
+      tokenHarborPasswordAad(user.id),
+    );
+    return { ok: true, data: { password } };
+  } catch {
+    return { ok: false, error: 'Не удалось расшифровать пароль' };
+  }
+}
+
+/**
+ * Расшифровать ключ. Занятость здесь НЕ проверяется: копирование доступно
+ * всегда, а окно 7 суток + 1 час ведёт `copyTokenHarborKey`.
+ */
 export async function getTokenHarborKey(
   user: SessionUser,
   id: number,
-  now: Date = new Date(),
 ): Promise<TokenHarborKeyResult> {
   const [row] = await db
     .select({
@@ -210,16 +367,12 @@ export async function getTokenHarborKey(
       keyCiphertext: tokenHarborAccount.keyCiphertext,
       keyIv: tokenHarborAccount.keyIv,
       keyAuthTag: tokenHarborAccount.keyAuthTag,
-      availableAt: tokenHarborAccount.availableAt,
     })
     .from(tokenHarborAccount)
     .where(and(eq(tokenHarborAccount.id, id), ownership(user, tokenHarborAccount.userId)))
     .limit(1);
 
   if (!row) return { ok: false, error: 'Ключ не найден' };
-  if (!isTokenHarborAvailable(row.availableAt, now)) {
-    return { ok: false, error: 'Лимит ещё не сброшен — ключ пока нельзя использовать' };
-  }
   try {
     const apiKey = decryptSecret(
       {
@@ -236,31 +389,102 @@ export async function getTokenHarborKey(
 }
 
 /**
- * Взять ключ для копирования и сразу закрыть лимит: кнопка «Скопировать ключ»
- * означает, что ключ пошёл в работу. Если лимит снять нельзя, ключ не отдаём.
+ * Скопировать ключ и отметить использование. Кнопка доступна ВСЕГДА:
+ *  - если окно 7 суток + 1 час уже идёт, оно не сбрасывается;
+ *  - если окно ещё не начиналось или уже прошло, запускается новое;
+ *  - `project` — для какого проекта ключ активирован (пустая строка очищает).
+ *
+ * Строка блокируется на время транзакции, чтобы два быстрых нажатия не
+ * запустили два окна и не записали две активации.
  */
 export async function copyTokenHarborKey(
   user: SessionUser,
   id: number,
   now: Date = new Date(),
+  project?: string,
 ): Promise<TokenHarborUseResult> {
-  const key = await getTokenHarborKey(user, id, now);
-  if (!key.ok) return key;
-  const used = await markTokenHarborUsed(user, id, now);
-  if (!used.ok) return used;
-  return {
-    ok: true,
-    data: {
-      apiKey: key.data.apiKey,
-      usedAt: used.data.usedAt,
-      availableAt: used.data.availableAt,
-    },
-  };
+  const nowIso = now.toISOString();
+  const requestedProject = project === undefined ? undefined : normalizeProject(project);
+
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(tokenHarborAccount)
+      .where(and(eq(tokenHarborAccount.id, id), ownership(user, tokenHarborAccount.userId)))
+      .limit(1)
+      .for('update');
+    if (!row) return { ok: false, error: 'Ключ не найден' };
+
+    let apiKey: string;
+    try {
+      apiKey = decryptSecret(
+        {
+          ciphertext: row.keyCiphertext,
+          iv: row.keyIv,
+          authTag: row.keyAuthTag,
+        },
+        tokenHarborAad(user.id, row.name),
+      );
+    } catch {
+      return { ok: false, error: 'Не удалось расшифровать ключ' };
+    }
+
+    const existingWindowEnd = isoOrNull(row.windowEndsAt);
+    const windowActive = isTokenHarborWindowActive(existingWindowEnd, now);
+    const windowStarted = !windowActive;
+    const windowStartedAt = windowActive
+      ? (isoOrNull(row.windowStartedAt) ?? nowIso)
+      : nowIso;
+    const windowEndsAt = windowActive
+      ? existingWindowEnd!
+      : tokenHarborAvailableAt(nowIso);
+    const nextProject = requestedProject === undefined ? row.project : requestedProject;
+    const projectChanged = (row.project ?? '') !== (nextProject ?? '');
+
+    const [updated] = await tx
+      .update(tokenHarborAccount)
+      .set({
+        usedAt: nowIso,
+        availableAt: windowEndsAt,
+        windowStartedAt,
+        windowEndsAt,
+        project: nextProject,
+        updatedAt: nowIso,
+      })
+      .where(eq(tokenHarborAccount.id, row.id))
+      .returning();
+    if (!updated) return { ok: false, error: 'Не удалось отметить использование ключа' };
+
+    if (windowStarted || projectChanged) {
+      await tx.insert(tokenHarborActivation).values({
+        accountId: row.id,
+        userId: user.id,
+        project: nextProject ?? '',
+        consumer: null,
+        source: 'manual',
+        activatedAt: nowIso,
+      });
+    }
+
+    return {
+      ok: true,
+      data: {
+        apiKey,
+        usedAt: nowIso,
+        availableAt: windowEndsAt,
+        windowStartedAt,
+        windowEndsAt,
+        project: nextProject,
+        windowStarted,
+      },
+    };
+  });
 }
 
 /**
- * Снять лимит досрочно: «Освободить» делает ключ доступным прямо сейчас.
- * used_at остаётся историей последнего использования, available_at очищается.
+ * Снять занятость досрочно: «Освободить» делает ключ доступным для выдачи
+ * другим проектам. Окно 7 суток + 1 час и `used_at` НЕ трогаются — у вендора
+ * отсчёт не прерывается.
  */
 export async function releaseTokenHarborAccount(
   user: SessionUser,
@@ -290,6 +514,12 @@ export type TokenHarborOffer = {
     email: null;
     used_at: string | null;
     available_at: string | null;
+    project: string | null;
+    window_started_at: string | null;
+    window_ends_at: string | null;
+    used_pct: number | null;
+    exhausted: boolean;
+    invalid: boolean;
   } | null;
   lease: { consumer: string; leased_until: string | null } | null;
   base_url: string;
@@ -305,15 +535,10 @@ export type TokenHarborReportResult =
       outcome: TokenHarborReportOutcome;
       state: 'active' | 'busy';
       exhausted: boolean;
+      invalid: boolean;
       reset_at: string | null;
     }
   | TokenHarborMachineError;
-
-function isoOrNull(value: Date | string | null | undefined): string | null {
-  if (!value) return null;
-  const ms = value instanceof Date ? value.getTime() : new Date(value).getTime();
-  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
-}
 
 /** Имя потребителя: `X-TokenHarbor-Project` (trim, ≤64) или slug комнаты. */
 export function tokenHarborConsumer(
@@ -328,6 +553,7 @@ function offerFromRow(
   owner: SessionUser,
   row: TokenHarborAccountRow,
   consumer: string,
+  now: Date,
 ): TokenHarborOffer | TokenHarborMachineError {
   let apiKey: string;
   try {
@@ -352,6 +578,12 @@ function offerFromRow(
       email: null,
       used_at: isoOrNull(row.usedAt),
       available_at: availableAt,
+      project: row.project,
+      window_started_at: isoOrNull(row.windowStartedAt),
+      window_ends_at: isoOrNull(row.windowEndsAt),
+      used_pct: row.allowanceUsedPct,
+      exhausted: effectiveTokenHarborExhausted(row, now),
+      invalid: row.allowanceInvalid,
     },
     lease: { consumer, leased_until: availableAt },
     base_url: TOKENHARBOR_BASE_URL,
@@ -363,14 +595,19 @@ function offerFromRow(
 /**
  * Машинная выдача ключа без разбора токена (ядро для тестов и роута).
  *
- * Свободным считается только аккаунт, у которого `available_at` пуст или уже
- * прошёл: «погашенный на 7 суток» ключ не выбирается. При выдаче аккаунт сразу
- * закрывается на 7 суток + 1 час — это и есть переход в «Занят» с обратным
- * отсчётом в разделе `/tokenharbor`.
+ * Свободным считается аккаунт, у которого `available_at` пуст или уже прошёл,
+ * ключ не отклонён вендором и лимит не исчерпан (или уже должен был
+ * сброситься). Сначала выбираются аккаунты с идущим окном — их можно
+ * докопировать до конца, — затем остальные.
+ *
+ * При выдаче аккаунт занимается до конца окна. Если окно уже идёт, оно НЕ
+ * перезапускается; если окно прошло/не начиналось, запускается новое
+ * (7 суток + 1 час). `project` аккаунта становится именем потребителя.
  *
  * `currentAccountId` — необязательная подсказка сторожа: если он уже держит
  * этот аккаунт, ему возвращается тот же ключ, а не тратится следующий. Если
- * срок аккаунта истёк, аренда продлевается новым 7-суточным окном.
+ * окно истекло, запускается новое; если аккаунт исчерпан/отклонён — сторож
+ * получает следующий свободный.
  */
 export async function issueTokenHarborKeyForOwner(
   owner: SessionUser,
@@ -382,50 +619,59 @@ export async function issueTokenHarborKeyForOwner(
   const currentAccountId = input.currentAccountId ?? null;
 
   if (currentAccountId && Number.isInteger(currentAccountId) && currentAccountId > 0) {
-    const [current] = await db
-      .select()
-      .from(tokenHarborAccount)
-      .where(
-        and(
-          eq(tokenHarborAccount.id, currentAccountId),
-          ownership(owner, tokenHarborAccount.userId),
-        ),
-      )
-      .limit(1);
-
-    if (current) {
-      if (!isTokenHarborAvailable(current.availableAt, now)) {
-        return offerFromRow(owner, current, consumer);
-      }
-      const availableAt = tokenHarborAvailableAt(nowIso);
-      const [renewed] = await db
-        .update(tokenHarborAccount)
-        .set({ usedAt: nowIso, availableAt, updatedAt: nowIso })
-        .where(
-          and(
-            eq(tokenHarborAccount.id, current.id),
-            ownership(owner, tokenHarborAccount.userId),
-            or(
-              isNull(tokenHarborAccount.availableAt),
-              lte(tokenHarborAccount.availableAt, nowIso),
-            ),
-          ),
-        )
-        .returning();
-      if (renewed) return offerFromRow(owner, renewed, consumer);
-      // Параллельный запрос успел занять аккаунт — отдаём его же как занятый.
-      const [again] = await db
+    const currentOffer = await db.transaction(async (tx) => {
+      const [current] = await tx
         .select()
         .from(tokenHarborAccount)
         .where(
           and(
-            eq(tokenHarborAccount.id, current.id),
+            eq(tokenHarborAccount.id, currentAccountId),
             ownership(owner, tokenHarborAccount.userId),
           ),
         )
-        .limit(1);
-      if (again) return offerFromRow(owner, again, consumer);
-    }
+        .limit(1)
+        .for('update');
+      if (!current) return null;
+      if (current.allowanceInvalid) return null;
+      if (effectiveTokenHarborExhausted(current, now)) return null;
+
+      const existingWindowEnd = isoOrNull(current.windowEndsAt);
+      const windowActive = isTokenHarborWindowActive(existingWindowEnd, now);
+      const windowStartedAt = windowActive
+        ? (isoOrNull(current.windowStartedAt) ?? nowIso)
+        : nowIso;
+      const windowEndsAt = windowActive
+        ? existingWindowEnd!
+        : tokenHarborAvailableAt(nowIso);
+      const projectChanged = (current.project ?? '') !== consumer;
+
+      const [updated] = await tx
+        .update(tokenHarborAccount)
+        .set({
+          usedAt: nowIso,
+          availableAt: windowEndsAt,
+          windowStartedAt,
+          windowEndsAt,
+          project: consumer,
+          updatedAt: nowIso,
+        })
+        .where(eq(tokenHarborAccount.id, current.id))
+        .returning();
+      if (!updated) return null;
+
+      if (!windowActive || projectChanged) {
+        await tx.insert(tokenHarborActivation).values({
+          accountId: current.id,
+          userId: owner.id,
+          project: consumer,
+          consumer,
+          source: 'machine' satisfies TokenHarborActivationSource,
+          activatedAt: nowIso,
+        });
+      }
+      return offerFromRow(owner, updated, consumer, now);
+    });
+    if (currentOffer) return currentOffer;
   }
 
   const selected = await db.transaction(async (tx) => {
@@ -439,25 +685,62 @@ export async function issueTokenHarborKeyForOwner(
             isNull(tokenHarborAccount.availableAt),
             lte(tokenHarborAccount.availableAt, nowIso),
           ),
+          eq(tokenHarborAccount.allowanceInvalid, false),
+          or(
+            isNull(tokenHarborAccount.allowanceExhausted),
+            eq(tokenHarborAccount.allowanceExhausted, false),
+            lte(tokenHarborAccount.allowanceResetAt, nowIso),
+          ),
         ),
       )
-      .orderBy(sql`${tokenHarborAccount.usedAt} asc nulls first`, asc(tokenHarborAccount.id))
+      .orderBy(
+        sql`CASE WHEN ${tokenHarborAccount.windowEndsAt} IS NOT NULL AND ${tokenHarborAccount.windowEndsAt} > ${nowIso} THEN 0 ELSE 1 END`,
+        sql`${tokenHarborAccount.windowEndsAt} asc nulls last`,
+        sql`${tokenHarborAccount.usedAt} asc nulls first`,
+        asc(tokenHarborAccount.id),
+      )
       .limit(1)
       .for('update');
     if (!row) return null;
+
+    const existingWindowEnd = isoOrNull(row.windowEndsAt);
+    const windowActive = isTokenHarborWindowActive(existingWindowEnd, now);
+    const windowStartedAt = windowActive
+      ? (isoOrNull(row.windowStartedAt) ?? nowIso)
+      : nowIso;
+    const windowEndsAt = windowActive
+      ? existingWindowEnd!
+      : tokenHarborAvailableAt(nowIso);
+    const projectChanged = (row.project ?? '') !== consumer;
+
     const [updated] = await tx
       .update(tokenHarborAccount)
       .set({
         usedAt: nowIso,
-        availableAt: tokenHarborAvailableAt(nowIso),
+        availableAt: windowEndsAt,
+        windowStartedAt,
+        windowEndsAt,
+        project: consumer,
         updatedAt: nowIso,
       })
       .where(eq(tokenHarborAccount.id, row.id))
       .returning();
-    return updated ?? null;
+    if (!updated) return null;
+
+    if (!windowActive || projectChanged) {
+      await tx.insert(tokenHarborActivation).values({
+        accountId: row.id,
+        userId: owner.id,
+        project: consumer,
+        consumer,
+        source: 'machine' satisfies TokenHarborActivationSource,
+        activatedAt: nowIso,
+      });
+    }
+    return offerFromRow(owner, updated, consumer, now);
   });
 
-  if (selected) return offerFromRow(owner, selected, consumer);
+  if (selected) return selected;
 
   const [any] = await db
     .select({ id: tokenHarborAccount.id })
@@ -518,7 +801,7 @@ export async function issueTokenHarborKeyForConsumer(
  *
  * `exhausted`/`invalid` не дают ключу вернуться в оборот сразу: если окно уже
  * истекло, аккаунт закрывается ещё на 7 суток + час. `released` снимает
- * занятость досрочно, как кнопка «Освободить» в интерфейсе.
+ * занятость досрочно, как кнопка «Освободить» в интерфейсе, но окно не трогает.
  */
 export async function reportTokenHarborKeyForConsumer(
   rawToken: string,
@@ -589,14 +872,44 @@ export async function reportTokenHarborKeyForOwner(
       .where(eq(tokenHarborAccount.id, row.id))
       .returning();
     if (released) updated = released;
-  } else if (isTokenHarborAvailable(row.availableAt, now)) {
+  } else {
+    const existingWindowEnd = isoOrNull(row.windowEndsAt);
+    const windowActive = isTokenHarborWindowActive(existingWindowEnd, now);
+    const windowStartedAt = windowActive
+      ? (isoOrNull(row.windowStartedAt) ?? nowIso)
+      : nowIso;
+    const windowEndsAt = windowActive
+      ? existingWindowEnd!
+      : tokenHarborAvailableAt(nowIso);
     const [blocked] = await db
       .update(tokenHarborAccount)
-      .set({
-        usedAt: nowIso,
-        availableAt: tokenHarborAvailableAt(nowIso),
-        updatedAt: nowIso,
-      })
+      .set(
+        input.outcome === 'exhausted'
+          ? {
+              usedAt: nowIso,
+              availableAt: windowEndsAt,
+              windowStartedAt,
+              windowEndsAt,
+              allowanceUsedPct: 100,
+              allowanceExhausted: true,
+              allowanceResetAt: windowEndsAt,
+              allowanceCheckedAt: nowIso,
+              allowanceError: null,
+              allowanceErrorAt: null,
+              allowanceInvalid: false,
+              updatedAt: nowIso,
+            }
+          : {
+              usedAt: nowIso,
+              availableAt: windowEndsAt,
+              windowStartedAt,
+              windowEndsAt,
+              allowanceInvalid: true,
+              allowanceError: 'Ключ отклонён TokenHarbor',
+              allowanceErrorAt: nowIso,
+              updatedAt: nowIso,
+            },
+      )
       .where(eq(tokenHarborAccount.id, row.id))
       .returning();
     if (blocked) updated = blocked;
@@ -607,7 +920,409 @@ export async function reportTokenHarborKeyForOwner(
     account_id: row.id,
     outcome: input.outcome,
     state: busy ? 'busy' : 'active',
-    exhausted: input.outcome === 'exhausted',
+    exhausted: effectiveTokenHarborExhausted(updated, now),
+    invalid: updated.allowanceInvalid,
     reset_at: isoOrNull(updated.availableAt),
   };
+}
+
+// --- Остаток бесплатного лимита TokenHarbor ---------------------------------
+
+export type TokenHarborAllowance = {
+  plan: string;
+  usedPct: number | null;
+  exhausted: boolean | null;
+  resetAt: string | null;
+  source: 'free' | 'plan' | 'none';
+  activated: boolean;
+  modelsEnabled: boolean;
+  onPlan: boolean;
+  planName: string | null;
+};
+
+export type TokenHarborAllowanceFetchResult =
+  | { ok: true; data: TokenHarborAllowance }
+  | { ok: false; error: string; status?: number };
+
+export type TokenHarborAllowanceSweepResult = {
+  total: number;
+  checked: number;
+  updated: number;
+  failed: number;
+  skipped: number;
+  locked: boolean;
+};
+
+function allowancePercentage(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  if (value < 0 || value > 100) return null;
+  return Math.round(value);
+}
+
+function allowanceTimestamp(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim()) {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const ms = value < 1e12 ? value * 1000 : value;
+    return new Date(ms).toISOString();
+  }
+  return null;
+}
+
+function allowanceLabel(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const label = value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120);
+  return label || null;
+}
+
+/**
+ * Разобрать ответ `GET /api/cli/free-tier`. Форма — как у официального
+ * клиента TokenHarbor: `on_plan`, `activated`, `models_enabled`, `used_pct`,
+ * `exhausted`, `reset_at`, `plan_name`, `plan_used_pct`, `plan_exhausted`.
+ *
+ * Сначала берём бесплатное окно (`activated && models_enabled`), затем
+ * платное (`on_plan`). Если вендор говорит «модели выключены» или «плана
+ * нет», процент остаётся пустым, но статус сохраняется — UI показывает его
+ * словами, а не выдуманным нулём.
+ */
+export function parseTokenHarborAllowance(
+  payload: unknown,
+): { ok: true; data: TokenHarborAllowance } | { ok: false; error: string } {
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { ok: false, error: 'TokenHarbor вернул некорректный ответ' };
+  }
+  const record = payload as Record<string, unknown>;
+  const onPlan = record.on_plan;
+  const activated = record.activated;
+  const modelsEnabled = record.models_enabled;
+  if (
+    typeof onPlan !== 'boolean' ||
+    typeof activated !== 'boolean' ||
+    typeof modelsEnabled !== 'boolean'
+  ) {
+    return { ok: false, error: 'TokenHarbor вернул неполные данные' };
+  }
+
+  const planName = allowanceLabel(record.plan_name);
+  const resetAt = allowanceTimestamp(record.reset_at) ?? allowanceTimestamp(record.period_ends_at);
+  const freePct = allowancePercentage(record.used_pct);
+  const freeExhausted = typeof record.exhausted === 'boolean' ? record.exhausted : null;
+  const planPct = allowancePercentage(record.plan_used_pct);
+  const planExhausted =
+    typeof record.plan_exhausted === 'boolean' ? record.plan_exhausted : null;
+
+  if (activated && modelsEnabled) {
+    if (freePct === null || freeExhausted === null) {
+      return { ok: false, error: 'TokenHarbor вернул неполные данные' };
+    }
+    return {
+      ok: true,
+      data: {
+        plan: onPlan && planName ? `${planName} · free tier` : 'Free tier',
+        usedPct: freePct,
+        exhausted: freeExhausted,
+        resetAt,
+        source: 'free',
+        activated,
+        modelsEnabled,
+        onPlan,
+        planName,
+      },
+    };
+  }
+
+  if (onPlan) {
+    if (planPct === null || planExhausted === null) {
+      return { ok: false, error: 'TokenHarbor вернул неполные данные' };
+    }
+    return {
+      ok: true,
+      data: {
+        plan: planName ?? 'Pass',
+        usedPct: planPct,
+        exhausted: planExhausted,
+        resetAt,
+        source: 'plan',
+        activated,
+        modelsEnabled,
+        onPlan,
+        planName,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      plan: activated ? 'Free models disabled' : 'No active plan',
+      usedPct: null,
+      exhausted: null,
+      resetAt,
+      source: 'none',
+      activated,
+      modelsEnabled,
+      onPlan,
+      planName,
+    },
+  };
+}
+
+/** Запросить остаток у TokenHarbor по API-ключу. */
+export async function fetchTokenHarborAllowance(
+  apiKey: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<TokenHarborAllowanceFetchResult> {
+  if (!apiKey) return { ok: false, error: 'API-ключ пуст' };
+  let response: Response;
+  try {
+    response = await fetchImpl(TOKENHARBOR_ALLOWANCE_URL, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: 'application/json',
+      },
+      redirect: 'error',
+      signal: AbortSignal.timeout(TOKENHARBOR_ALLOWANCE_TIMEOUT_MS),
+    });
+  } catch {
+    return { ok: false, error: 'TokenHarbor не ответил (сеть или таймаут)' };
+  }
+  if (response.status === 401 || response.status === 403) {
+    return {
+      ok: false,
+      error: `Ключ отклонён TokenHarbor (HTTP ${response.status})`,
+      status: response.status,
+    };
+  }
+  if (response.status === 429) {
+    return {
+      ok: false,
+      error: 'TokenHarbor ограничил частоту запросов (HTTP 429)',
+      status: response.status,
+    };
+  }
+  if (!response.ok) {
+    return {
+      ok: false,
+      error: `TokenHarbor вернул ошибку HTTP ${response.status}`,
+      status: response.status,
+    };
+  }
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    return { ok: false, error: 'TokenHarbor вернул некорректный ответ' };
+  }
+  return parseTokenHarborAllowance(payload);
+}
+
+async function recordAllowanceError(
+  accountId: number,
+  error: string,
+  nowIso: string,
+  invalid = false,
+): Promise<void> {
+  const patch: {
+    allowanceError: string;
+    allowanceErrorAt: string;
+    updatedAt: string;
+    allowanceInvalid?: boolean;
+  } = { allowanceError: error, allowanceErrorAt: nowIso, updatedAt: nowIso };
+  if (invalid) patch.allowanceInvalid = true;
+  await db
+    .update(tokenHarborAccount)
+    .set(patch)
+    .where(eq(tokenHarborAccount.id, accountId));
+}
+
+/**
+ * Обход всех аккаунтов: расшифровать ключ → `GET /api/cli/free-tier` →
+ * записать процент/исчерпание/сброс. Успешная проверка очищает ошибку и
+ * снимает отметку «ключ отклонён»; временная ошибка прошлые данные не стирает.
+ *
+ * Без advisory-блокировки — её берёт `refreshTokenHarborAllowances`; эта
+ * функция вынесена для тестов (PGlite) и ручных прогонов.
+ */
+export async function runTokenHarborAllowanceSweep(
+  options: { now?: Date; fetchImpl?: typeof fetch; concurrency?: number } = {},
+): Promise<TokenHarborAllowanceSweepResult> {
+  const now = options.now ?? new Date();
+  const nowIso = now.toISOString();
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const concurrency = Math.max(
+    1,
+    Math.min(options.concurrency ?? TOKENHARBOR_ALLOWANCE_CONCURRENCY, 20),
+  );
+
+  const rows = await db
+    .select({
+      id: tokenHarborAccount.id,
+      userId: tokenHarborAccount.userId,
+      name: tokenHarborAccount.name,
+      keyCiphertext: tokenHarborAccount.keyCiphertext,
+      keyIv: tokenHarborAccount.keyIv,
+      keyAuthTag: tokenHarborAccount.keyAuthTag,
+    })
+    .from(tokenHarborAccount);
+
+  let checked = 0;
+  let updated = 0;
+  let failed = 0;
+  let cursor = 0;
+
+  async function worker(): Promise<void> {
+    for (;;) {
+      const index = cursor;
+      cursor += 1;
+      const row = rows[index];
+      if (!row) return;
+
+      let apiKey: string;
+      try {
+        apiKey = decryptSecret(
+          {
+            ciphertext: row.keyCiphertext,
+            iv: row.keyIv,
+            authTag: row.keyAuthTag,
+          },
+          tokenHarborAad(row.userId, row.name),
+        );
+      } catch {
+        await recordAllowanceError(row.id, 'Не удалось расшифровать ключ', nowIso);
+        failed += 1;
+        continue;
+      }
+
+      const result = await fetchTokenHarborAllowance(apiKey, fetchImpl);
+      if (!result.ok) {
+        await recordAllowanceError(
+          row.id,
+          result.error,
+          nowIso,
+          result.status === 401 || result.status === 403,
+        );
+        failed += 1;
+        continue;
+      }
+
+      await db
+        .update(tokenHarborAccount)
+        .set({
+          allowanceUsedPct: result.data.usedPct,
+          allowanceExhausted: result.data.exhausted,
+          allowanceResetAt: result.data.resetAt,
+          allowancePlan: result.data.plan,
+          allowanceCheckedAt: nowIso,
+          allowanceError: null,
+          allowanceErrorAt: null,
+          allowanceInvalid: false,
+          updatedAt: nowIso,
+        })
+        .where(eq(tokenHarborAccount.id, row.id));
+      checked += 1;
+      updated += 1;
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, Math.max(rows.length, 1)) }, () => worker()),
+  );
+
+  return {
+    total: rows.length,
+    checked,
+    updated,
+    failed,
+    skipped: 0,
+    locked: false,
+  };
+}
+
+/**
+ * Тот же обход, но под сессионной advisory-блокировкой: пересекающиеся тики
+ * воркера не пойдут к вендору дважды. Если блокировку держит другой проход,
+ * возвращается `locked: true` без работы.
+ */
+export async function refreshTokenHarborAllowances(
+  options: { now?: Date; fetchImpl?: typeof fetch; concurrency?: number } = {},
+): Promise<TokenHarborAllowanceSweepResult> {
+  const outcome = await withSessionAdvisoryLock(
+    pgAdvisoryLockPool(pool),
+    TOKENHARBOR_ALLOWANCE_LOCK_KEY,
+    () => runTokenHarborAllowanceSweep(options),
+  );
+  if (!outcome.acquired) {
+    return { total: 0, checked: 0, updated: 0, failed: 0, skipped: 0, locked: true };
+  }
+  return outcome.value!;
+}
+
+/**
+ * Статистика по проектам: сколько раз аккаунт активировали для проекта и
+ * сколько аккаунтов сейчас в идущем окне. История — `tokenharbor_activation`
+ * (строка на старт окна или смену проекта), текущее окно — `window_ends_at`.
+ * Названия сравниваются без учёта регистра и лишних пробелов.
+ */
+export async function listTokenHarborProjectStats(
+  user: SessionUser,
+  now: Date = new Date(),
+): Promise<TokenHarborProjectStat[]> {
+  const [activations, accounts] = await Promise.all([
+    db
+      .select({
+        project: tokenHarborActivation.project,
+        activatedAt: tokenHarborActivation.activatedAt,
+      })
+      .from(tokenHarborActivation)
+      .where(ownership(user, tokenHarborActivation.userId)),
+    db
+      .select({
+        project: tokenHarborAccount.project,
+        windowEndsAt: tokenHarborAccount.windowEndsAt,
+      })
+      .from(tokenHarborAccount)
+      .where(ownership(user, tokenHarborAccount.userId)),
+  ]);
+
+  const stats = new Map<string, TokenHarborProjectStat>();
+  const keyOf = (value: string | null | undefined) => (value ?? '').trim().toLowerCase();
+  const displayOf = (value: string | null | undefined) => (value ?? '').trim() || 'Без проекта';
+  const touch = (value: string | null | undefined): TokenHarborProjectStat => {
+    const key = keyOf(value);
+    let entry = stats.get(key);
+    if (!entry) {
+      entry = { project: displayOf(value), activations: 0, active: 0, lastActivatedAt: null };
+      stats.set(key, entry);
+    } else if (entry.project === 'Без проекта' && (value ?? '').trim()) {
+      entry.project = displayOf(value);
+    }
+    return entry;
+  };
+
+  for (const row of activations) {
+    const entry = touch(row.project);
+    const activatedAt = isoOrNull(row.activatedAt) ?? row.activatedAt;
+    entry.activations += 1;
+    if (!entry.lastActivatedAt || activatedAt > entry.lastActivatedAt) {
+      entry.lastActivatedAt = activatedAt;
+    }
+  }
+
+  const nowMs = now.getTime();
+  for (const row of accounts) {
+    const windowEndsAt = isoOrNull(row.windowEndsAt);
+    if (!windowEndsAt) continue;
+    if (new Date(windowEndsAt).getTime() <= nowMs) continue;
+    touch(row.project).active += 1;
+  }
+
+  return [...stats.values()].sort(
+    (a, b) =>
+      b.activations - a.activations ||
+      b.active - a.active ||
+      a.project.localeCompare(b.project, 'ru'),
+  );
 }

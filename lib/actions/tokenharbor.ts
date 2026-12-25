@@ -4,13 +4,17 @@ import {
   parseTokenHarborAccountList,
   tokenHarborBatchSchema,
   tokenHarborCreateSchema,
+  tokenHarborPasswordSchema,
+  tokenHarborProjectSchema,
 } from '@/lib/validation/tokenharbor';
 import { idValue } from '@/lib/validation/common';
 import {
   copyTokenHarborKey,
   createTokenHarborAccount,
   createTokenHarborAccounts,
+  getTokenHarborPassword,
   releaseTokenHarborAccount,
+  setTokenHarborPassword,
 } from '@/lib/services/tokenharbor';
 import { currentUserOrNull, revalidateAll, type ActionResult } from './_internal';
 
@@ -54,22 +58,47 @@ export async function createTokenHarborAccountsAction(
   return { ok: true, data: result.data };
 }
 
-/** Копирование ключа: расшифровка и отметка использования одним действием. */
+/**
+ * Копирование ключа: расшифровка и отметка использования одним действием.
+ * Доступно всегда; повторное копирование окно 7 суток + 1 час не сбрасывает.
+ * `project` — для какого проекта активируем (пустая строка очищает проект).
+ */
 export async function copyTokenHarborKeyAction(
   id: number,
-): Promise<ActionResult<{ apiKey: string; usedAt: string; availableAt: string }>> {
+  project?: string,
+): Promise<
+  ActionResult<{
+    apiKey: string;
+    usedAt: string;
+    availableAt: string;
+    windowStartedAt: string;
+    windowEndsAt: string;
+    project: string | null;
+    windowStarted: boolean;
+  }>
+> {
   const user = await currentUserOrNull();
   if (!user) return { ok: false, error: 'Требуется авторизация' };
   if (!user.isSuperuser) return { ok: false, error: 'Недостаточно прав' };
   const parsedId = idValue().safeParse(id);
   if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
-  const result = await copyTokenHarborKey(user, parsedId.data);
+
+  let projectValue: string | undefined;
+  if (project !== undefined) {
+    const parsedProject = tokenHarborProjectSchema.safeParse(project);
+    if (!parsedProject.success) {
+      return { ok: false, error: parsedProject.error.issues[0]?.message ?? 'Некорректный проект' };
+    }
+    projectValue = parsedProject.data;
+  }
+
+  const result = await copyTokenHarborKey(user, parsedId.data, new Date(), projectValue);
   if (!result.ok) return { ok: false, error: result.error };
   revalidateAll();
   return { ok: true, data: result.data };
 }
 
-/** «Освободить»: снять лимит с ключа досрочно. */
+/** «Освободить»: снять занятость с ключа досрочно, окно не сбрасывая. */
 export async function releaseTokenHarborAccountAction(
   id: number,
 ): Promise<ActionResult<{ releasedAt: string }>> {
@@ -81,5 +110,34 @@ export async function releaseTokenHarborAccountAction(
   const result = await releaseTokenHarborAccount(user, parsedId.data);
   if (!result.ok) return { ok: false, error: result.error };
   revalidateAll();
+  return { ok: true, data: result.data };
+}
+
+/** Сохранить общий пароль всех аккаунтов (шифруется в сервисе). */
+export async function saveTokenHarborPasswordAction(
+  values: unknown,
+): Promise<ActionResult<{ updatedAt: string }>> {
+  const user = await currentUserOrNull();
+  if (!user) return { ok: false, error: 'Требуется авторизация' };
+  if (!user.isSuperuser) return { ok: false, error: 'Недостаточно прав' };
+  const parsed = tokenHarborPasswordSchema.safeParse(values);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? 'Некорректные данные' };
+  }
+  const result = await setTokenHarborPassword(user, parsed.data.password);
+  if (!result.ok) return { ok: false, error: result.error };
+  revalidateAll();
+  return { ok: true, data: result.data };
+}
+
+/** Отдать общий пароль для кнопки «Скопировать пароль». */
+export async function copyTokenHarborPasswordAction(): Promise<
+  ActionResult<{ password: string }>
+> {
+  const user = await currentUserOrNull();
+  if (!user) return { ok: false, error: 'Требуется авторизация' };
+  if (!user.isSuperuser) return { ok: false, error: 'Недостаточно прав' };
+  const result = await getTokenHarborPassword(user);
+  if (!result.ok) return { ok: false, error: result.error };
   return { ok: true, data: result.data };
 }

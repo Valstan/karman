@@ -1,14 +1,25 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
+import { eq } from 'drizzle-orm';
 import type { SessionUser } from '@/lib/auth/rbac';
 import { createTestDb, type TestDb } from '@/lib/db/test-db';
+import {
+  tokenHarborAccount,
+  tokenHarborActivation,
+  tokenHarborSetting,
+} from '@/lib/db/schema';
 import {
   copyTokenHarborKey,
   createTokenHarborAccount,
   getTokenHarborKey,
+  getTokenHarborPassword,
+  hasTokenHarborPassword,
   isTokenHarborAvailable,
   listTokenHarborAccounts,
+  listTokenHarborProjectStats,
   releaseTokenHarborAccount,
+  setTokenHarborPassword,
+  tokenHarborAvailableAt,
 } from './tokenharbor';
 
 const refs = vi.hoisted(() => ({ current: undefined as TestDb | undefined }));
@@ -30,6 +41,9 @@ const owner: SessionUser = {
   isSuperuser: true,
 };
 
+const NOW = new Date('2026-12-23T10:00:00.000Z');
+const WINDOW_END = '2026-12-30T11:00:00.000Z';
+
 let pg: PGlite | undefined;
 
 beforeAll(async () => {
@@ -38,63 +52,146 @@ beforeAll(async () => {
   refs.current = t.db;
 });
 
+beforeEach(async () => {
+  await refs.current!.delete(tokenHarborActivation);
+  await refs.current!.delete(tokenHarborSetting);
+  await refs.current!.delete(tokenHarborAccount);
+});
+
 afterAll(async () => {
   refs.current = undefined;
   await pg?.close();
 });
 
-describe('TokenHarbor: копирование закрывает лимит, «Освободить» снимает его', () => {
-  it('копирование сразу закрывает ключ на 7 суток + 1 час', async () => {
-    const created = await createTokenHarborAccount(owner, {
-      name: 'копирование',
-      apiKey: 'thk_live_use_key_1',
-    });
-    expect(created.ok).toBe(true);
-    if (!created.ok) return;
+async function makeKey(name: string, apiKey: string): Promise<number> {
+  const created = await createTokenHarborAccount(owner, { name, apiKey });
+  if (!created.ok) throw new Error(created.error);
+  return created.data.id;
+}
 
-    const now = new Date('2026-12-23T10:00:00.000Z');
-    expect(await copyTokenHarborKey(owner, created.data.id, now)).toEqual({
+describe('TokenHarbor: окно 7 суток + 1 час не сбрасывается повторным копированием', () => {
+  it('первое копирование запускает окно, повторное — продолжает его', async () => {
+    const id = await makeKey('копирование', 'thk_live_use_key_1');
+
+    expect(await copyTokenHarborKey(owner, id, NOW, 'сарафан')).toEqual({
       ok: true,
       data: {
         apiKey: 'thk_live_use_key_1',
-        usedAt: '2026-12-23T10:00:00.000Z',
-        availableAt: '2026-12-30T11:00:00.000Z',
+        usedAt: NOW.toISOString(),
+        availableAt: WINDOW_END,
+        windowStartedAt: NOW.toISOString(),
+        windowEndsAt: WINDOW_END,
+        project: 'сарафан',
+        windowStarted: true,
       },
     });
 
-    expect(await copyTokenHarborKey(owner, created.data.id, now)).toEqual({
-      ok: false,
-      error: 'Лимит ещё не сброшен — ключ пока нельзя использовать',
+    const later = new Date('2026-12-23T12:00:00.000Z');
+    expect(await copyTokenHarborKey(owner, id, later, 'сарафан')).toEqual({
+      ok: true,
+      data: {
+        apiKey: 'thk_live_use_key_1',
+        usedAt: later.toISOString(),
+        availableAt: WINDOW_END,
+        windowStartedAt: NOW.toISOString(),
+        windowEndsAt: WINDOW_END,
+        project: 'сарафан',
+        windowStarted: false,
+      },
     });
+
+    const activations = await refs.current!
+      .select({ id: tokenHarborActivation.id })
+      .from(tokenHarborActivation)
+      .where(eq(tokenHarborActivation.userId, owner.id));
+    expect(activations).toHaveLength(1);
   });
 
-  it('«Освободить» снимает лимит сразу и сохраняет историю использования', async () => {
-    const created = await createTokenHarborAccount(owner, {
-      name: 'освобождение',
-      apiKey: 'thk_live_use_key_2',
+  it('смена проекта пишет отдельную активацию и видна в статистике', async () => {
+    const id = await makeKey('проекты', 'thk_live_use_key_2');
+    await copyTokenHarborKey(owner, id, NOW, 'сарафан');
+    await copyTokenHarborKey(owner, id, new Date('2026-12-23T11:00:00.000Z'), 'матрица РМЗ');
+
+    const activations = await refs.current!
+      .select({ project: tokenHarborActivation.project })
+      .from(tokenHarborActivation)
+      .where(eq(tokenHarborActivation.userId, owner.id));
+    expect(activations.map((row) => row.project).sort()).toEqual(
+      ['матрица РМЗ', 'сарафан'].sort(),
+    );
+
+    const stats = await listTokenHarborProjectStats(owner, new Date('2026-12-23T12:00:00.000Z'));
+    expect(stats.find((stat) => stat.project === 'матрица РМЗ')).toEqual({
+      project: 'матрица РМЗ',
+      activations: 1,
+      active: 1,
+      lastActivatedAt: '2026-12-23T11:00:00.000Z',
     });
-    expect(created.ok).toBe(true);
-    if (!created.ok) return;
+    expect(stats.find((stat) => stat.project === 'сарафан')?.activations).toBe(1);
+  });
 
-    const now = new Date('2026-12-23T11:00:00.000Z');
-    expect((await copyTokenHarborKey(owner, created.data.id, now)).ok).toBe(true);
+  it('после окончания окна следующее копирование запускает новое', async () => {
+    const id = await makeKey('сброс', 'thk_live_use_key_3');
+    const first = await copyTokenHarborKey(owner, id, NOW);
+    if (!first.ok) throw new Error(first.error);
 
-    expect(await releaseTokenHarborAccount(owner, created.data.id, now)).toEqual({
+    const after = new Date(new Date(first.data.windowEndsAt).getTime() + 1000);
+    const second = await copyTokenHarborKey(owner, id, after, 'сарафан');
+    if (!second.ok) throw new Error(second.error);
+    expect(second.data.windowStarted).toBe(true);
+    expect(second.data.windowStartedAt).toBe(after.toISOString());
+    expect(second.data.windowEndsAt).toBe(tokenHarborAvailableAt(after));
+    expect(second.data.windowEndsAt).not.toBe(first.data.windowEndsAt);
+  });
+
+  it('исчерпанный лимит не мешает скопировать ключ', async () => {
+    const id = await makeKey('исчерпан', 'thk_live_use_key_4');
+    await refs.current!
+      .update(tokenHarborAccount)
+      .set({ allowanceUsedPct: 100, allowanceExhausted: true, allowanceResetAt: WINDOW_END })
+      .where(eq(tokenHarborAccount.id, id));
+
+    const copied = await copyTokenHarborKey(owner, id, NOW);
+    expect(copied.ok).toBe(true);
+    if (!copied.ok) return;
+    expect(copied.data.apiKey).toBe('thk_live_use_key_4');
+  });
+});
+
+describe('TokenHarbor: «Освободить» снимает занятость, но не сбрасывает окно', () => {
+  it('после освобождения ключ доступен, а окно идёт с прежнего момента', async () => {
+    const id = await makeKey('освобождение', 'thk_live_use_key_5');
+    const first = await copyTokenHarborKey(owner, id, NOW);
+    if (!first.ok) throw new Error(first.error);
+
+    const releasedAt = new Date('2026-12-23T11:00:00.000Z');
+    expect(await releaseTokenHarborAccount(owner, id, releasedAt)).toEqual({
       ok: true,
-      data: { releasedAt: now.toISOString() },
+      data: { releasedAt: releasedAt.toISOString() },
     });
 
-    const accounts = await listTokenHarborAccounts(owner, now);
-    const row = accounts.find((account) => account.id === created.data.id);
+    const accounts = await listTokenHarborAccounts(owner, releasedAt);
+    const row = accounts.find((account) => account.id === id);
     expect(row).toBeDefined();
-    expect(row?.usedAt ? new Date(row.usedAt).getTime() : NaN).toBe(now.getTime());
+    expect(row?.usedAt ? new Date(row.usedAt).getTime() : NaN).toBe(NOW.getTime());
     expect(row?.availableAt).toBeNull();
-    expect(isTokenHarborAvailable(row?.availableAt, now)).toBe(true);
+    expect(row?.windowEndsAt).toBe(first.data.windowEndsAt);
+    expect(isTokenHarborAvailable(row?.availableAt, releasedAt)).toBe(true);
 
-    expect(await getTokenHarborKey(owner, created.data.id, now)).toEqual({
+    expect(await getTokenHarborKey(owner, id)).toEqual({
       ok: true,
-      data: { apiKey: 'thk_live_use_key_2' },
+      data: { apiKey: 'thk_live_use_key_5' },
     });
+
+    const again = await copyTokenHarborKey(
+      owner,
+      id,
+      new Date('2026-12-23T12:00:00.000Z'),
+      'сарафан',
+    );
+    if (!again.ok) throw new Error(again.error);
+    expect(again.data.windowStarted).toBe(false);
+    expect(again.data.windowEndsAt).toBe(first.data.windowEndsAt);
   });
 
   it('освободить несуществующий ключ нельзя', async () => {
@@ -102,5 +199,29 @@ describe('TokenHarbor: копирование закрывает лимит, «�
       ok: false,
       error: 'Ключ не найден',
     });
+  });
+});
+
+describe('TokenHarbor: общий пароль аккаунтов', () => {
+  it('сохраняет, читает и не хранит открытым текстом', async () => {
+    expect(await hasTokenHarborPassword(owner)).toBe(false);
+    expect(await getTokenHarborPassword(owner)).toEqual({
+      ok: false,
+      error: 'Пароль ещё не задан',
+    });
+
+    const saved = await setTokenHarborPassword(owner, 'standard-pass', NOW);
+    expect(saved).toEqual({ ok: true, data: { updatedAt: NOW.toISOString() } });
+    expect(await hasTokenHarborPassword(owner)).toBe(true);
+    expect(await getTokenHarborPassword(owner)).toEqual({
+      ok: true,
+      data: { password: 'standard-pass' },
+    });
+
+    const [row] = await refs.current!
+      .select()
+      .from(tokenHarborSetting)
+      .where(eq(tokenHarborSetting.userId, owner.id));
+    expect(row?.passwordCiphertext).not.toBe('standard-pass');
   });
 });

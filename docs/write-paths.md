@@ -25,7 +25,7 @@
 «на странице». Гейт страницы не прикрывает ни Server Action (его зовут POST'ом по
 собственному идентификатору из чужого браузера), ни HTTP-роут.
 
-## 2. Server Actions — `lib/actions/*.ts` (19 модулей, 91 действий)
+## 2. Server Actions — `lib/actions/*.ts` (19 модулей, 93 действий)
 
 | Модуль | Пишет | Право, которое требует сервер |
 |---|---|---|
@@ -46,7 +46,7 @@
 | `twofactor.ts` (4) | `twofactor_secret`, `auth_audit`, `auth_user.session_epoch`, `auth_recovery_code` | **step-up** (`requireAccountSecurity`): включение, выключение 2FA и перевыпуск recovery-кодов меняют безопасность учётки. Перевыпуск дополнительно требует действующий TOTP-код — иначе новый запасной путь входа выдавала бы украденная сессия |
 | `telegram-link.ts` (1) | привязка Telegram к своему uid | сессия, только свой uid |
 | `map.ts` (1) | ничего (инвалидация кэша) | сессия (`requireUser`) |
-| `tokenharbor.ts` (4) | `tokenharbor_account` (название, шифротекст API-ключа, `used_at`, `available_at`) | сессия + **только владелец** (`currentUserOrNull()` + `isSuperuser` в каждом действии; сервис ограничивает `ownership()`). Копирование ключа отдаёт расшифровку и сразу ставит лимит 7 суток + 1 час; «Освободить» сбрасывает `available_at`; пакетное добавление — тем же гейтом |
+| `tokenharbor.ts` (6) | `tokenharbor_account` (название, шифротекст API-ключа, проект, окно 7 суток + 1 час, занятость), `tokenharbor_activation` (история активаций для статистики), `tokenharbor_setting` (общий пароль шифротекстом) | сессия + **только владелец** (`currentUserOrNull()` + `isSuperuser` в каждом действии; сервис ограничивает `ownership()`). Копирование ключа отдаёт расшифровку и всегда доступно: первое копирование запускает окно 7 суток + 1 час, повторное его не сбрасывает; «Освободить» снимает только `available_at`; «Сохранить пароль» и «Скопировать пароль» — тем же гейтом |
 | `accounts.ts` (10) | `accounts_account`, `accounts_project`, `accounts_usage` | **суперпользователь** (раздел с паролями от внешних сервисов — только владелец: `accounts.ts` + `ownership()` по `user_id`). `revealAccountPasswordAction` — **step-up** (`requireSecretsAccess`): пароль уходит в буфер обмена, поэтому гейт «суперпользователь» на операции, возвращающей пароль открытым текстом, не удерживал ничего — тот же класс, что `resetAccountPassword`. `nextAccountAction` перечитывает список, чтобы взять СВЕЖЕГО следующего аккаунта (страница могла устареть), и **пишет**: забор бонуса в момент выдачи (`accounts_daily_bonus`) и активацию аккаунта (`accounts_usage`) — как и выдача по запросу потребителя (заказ владельца 20.11). `correctActivationIndexAction` правит номер активации в журнале (заказ владельца 08.11) — пишет только в строку своего аккаунта (`ownership()`) |
 | `prompts.ts` (5) | `prompt` | **владелец строки** (`ownership()` по `user_id`): библиотека ЛИЧНАЯ — каждый вошедший управляет СВОИМИ промтами, чужие закрыты `ownership()` без исключения для суперпользователя (заказ владельца 2026-11-06: «информация у каждого аккаунта видна только ему; разделы и кнопки видны всем; исключение — Круг») |
 
@@ -61,7 +61,7 @@
 поэтому гейт «суперпользователь» на операции, возвращающей пароль открытым текстом, не
 удерживал ничего.
 
-## 3. HTTP-роуты — `app/api/**/route.ts` (40 файла, 52 обработчиков, 32 пишущих)
+## 3. HTTP-роуты — `app/api/**/route.ts` (41 файл, 53 обработчиков, 33 пишущих)
 
 | Роут | Методы | Пишет | Авторизация |
 |---|---|---|---|
@@ -84,6 +84,7 @@
 | `/api/reminders/dispatch` | **POST** | `reminder` (слот сработавшего), отправка в Telegram | внутренний Bearer (`REMINDERS_INTERNAL_SECRET`) — зовёт воркер |
 | `/api/internal/minimax/daily-bonus` | **POST** | `accounts_daily_bonus` (леджер суточных бонусов: клетка, очки, остаток, кому отдали) | внутренний Bearer (`REMINDERS_INTERNAL_SECRET`) — зовёт воркер раз в сутки, в 05:00 МСК; сам обход уходит в фон (`after`), ответ сразу |
 | `/api/internal/minimax/release-check` | **POST** | `accounts_account.released_at` (освобождение аккаунта, чья сессия сорвалась), `accounts_daily_bonus` (снятие отметки «отдано» / запись расхода) | внутренний Bearer (`REMINDERS_INTERNAL_SECRET`) — зовёт воркер раз в 5 минут; освобождение судит панель MiniMax (`credit/details`): очки целы ⇒ сессия сорвалась ⇒ аккаунт свободен |
+| `/api/internal/tokenharbor/allowance` | **POST** | `tokenharbor_account.allowance_*` (остаток бесплатного лимита TokenHarbor: процент, исчерпание, сброс, план, ошибка) | внутренний Bearer (`REMINDERS_INTERNAL_SECRET`) — зовёт воркер раз в 5 минут; ответ сразу, обход уходит в фон (`after`), пересечения режет advisory-блокировка |
 | `/api/telegram/ingest` | **POST** | по команде: `reminder`, привязки, профиль | внутренний Bearer; `proxy.ts` не трогает `/api/*`, поэтому защита здесь |
 | `/api/hotline` | GET, **POST** | `hotline_message` (POST), чтение ленты (GET) | общий секрет relay (`HOTLINE_RELAY_SECRET`, вход канала — `machineChannelGuard`, `lib/api/machine-channel.ts`, fail-closed 503 без секрета); POST — rate-limit по IP + серверный deny-линт до записи |
 | `/api/hotline/presence` | GET, **POST** | `hotline_presence` (upsert по метке) + сторож линии: GET/POST гасят протухшие `on_line` → `offline` (два пропуска по 30с, мандат 05.10) | тот же секрет relay; чтение присутствия — тем же Bearer |
@@ -96,8 +97,8 @@
 | `/api/minimax/renew` | **POST** | `account_token` (пара токенов аккаунта: продление цепочки — новый access ложится в базу, **refresh остаётся у нас**), аудит комнаты | `Bearer skm_…` комнаты **с правом записи** (продление выдаёт учётные данные и пишет в аудит — операция класса записи; read-only → 403); продлить может только та комната, которой мы этот аккаунт выдали (один аккаунт — один потребитель, G627), иначе 409 |
 | `/api/minimax/release` | **POST** | `accounts_account.released_at` (снятие метки занятости — «выдачу отменили, очки целы»), `accounts_daily_bonus` (снятие отметки «отдано» либо запись расхода, если очки кончились), аудит комнаты | `Bearer skm_…` комнаты **с правом записи** (меняет состояние аккаунта — операция класса записи; read-only → 403); клиент зовёт при обрыве сессии или нерабочем профиле; судья — панель MiniMax (`credit/details`): очки целы ⇒ аккаунт в оборот, очки кончились ⇒ из оборота до 05:00 МСК, панель не ответила ⇒ «не знаем» (ничего не трогаем) |
 | `/api/minimax/accounts/intake` | **POST** | `accounts_account` (аккаунт пула: создаётся или обновляется по почте; пароль, **если прислали**, шифруется мастер-ключом vault — пароль не обязателен, учётные данные аккаунта это его пара), `account_token` (пара access/refresh вендора — с ней аккаунт готов к выдаче), `accounts_account.used_at/used_on` (пометка «занят») | `Bearer skm_…` комнаты **с правом записи** (приём кладёт в базу учётные данные — операция класса записи; read-only → 403); пул принадлежит владельцу комнаты (`resolvePoolOwner`); **идемпотентно по почте** (повтор карточки обновляет существующие записи, а не плодит новые); **пара = access и refresh вместе** — половина пары и пустое значение отвергают карточку отдельной строкой в `failed`, в базу не пишется |
-| `/api/tokenharbor/keys/available` | GET | `tokenharbor_account.used_at/available_at` (выдача занимает свободный ключ на 7 суток + 1 час) | `Bearer skm_…` токен комнаты с **правом записи**; сервис ограничивает `ownership()` |
-| `/api/tokenharbor/keys/report` | **POST** | `tokenharbor_account.available_at` (`exhausted`/`invalid` закрывают, `released` освобождает), аудит | `Bearer skm_…` токен комнаты с **правом записи**; сервис ограничивает `ownership()` |
+| `/api/tokenharbor/keys/available` | GET | `tokenharbor_account.used_at/available_at/window_*/project`, `tokenharbor_activation` (выдача занимает свободный ключ до конца окна 7 суток + 1 час, идущее окно не перезапускает) | `Bearer skm_…` токен комнаты с **правом записи**; сервис ограничивает `ownership()` |
+| `/api/tokenharbor/keys/report` | **POST** | `tokenharbor_account.available_at/allowance_*` (`exhausted`/`invalid` закрывают, `released` освобождает занятость), аудит | `Bearer skm_…` токен комнаты с **правом записи**; сервис ограничивает `ownership()` |
 | `/api/documents/[id]/files` | **POST** | файл в `MEDIA_ROOT` + `document_file` | сессия + **владение документом** (`getDocumentOwnerId`) |
 | `/api/documents/[id]/files/[fileId]` | GET, **DELETE** | удаление файла и строки | сессия + владение документом и файлом |
 | `/api/circle/files/[fileId]` | GET | — | сессия + **согласие круга** (`circleFilePath` → `documentVisibleTo`) |
@@ -118,8 +119,9 @@
 ### 4.1. Внешние процессы (пишут в БД мимо Next)
 
 - **`scripts/reminders-worker.mjs`** — воркер напоминаний: long-poll Telegram
-  (`/api/telegram/ingest`), диспетчер (`/api/reminders/dispatch`) и ежесуточный забор
-  бонусов MiniMax в 05:00 МСК (`/api/internal/minimax/daily-bonus`). Внутренний Bearer
+  (`/api/telegram/ingest`), диспетчер (`/api/reminders/dispatch`), ежесуточный забор
+  бонусов MiniMax в 05:00 МСК (`/api/internal/minimax/daily-bonus`) и обход остатков
+  TokenHarbor раз в 5 минут (`/api/internal/tokenharbor/allowance`). Внутренний Bearer
   (`REMINDERS_INTERNAL_SECRET`). **Сверка журнала активаций с панелью удалена 19.11 (ночь)**
   вместе со сторожем возврата: выдачу теперь крутит карусель, а не возврат в оборот.
 - **`scripts/karman-tg.js`** — бот Telegram в режиме long polling; пишет через

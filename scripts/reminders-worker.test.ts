@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 // @ts-expect-error .mjs без деклараций — импортируем как есть (мандат brain 2026-09-09).
-import { DAILY_BONUS_CHECK_MS, dailyBonusStartUtc, dailyBonusTimePassed, moscowDate, msUntilDailyBonus, shouldSweep, sweepDoneToday, sweepMarkerPath } from './reminders-worker.mjs';
+import { DAILY_BONUS_CHECK_MS, dailyBonusStartUtc, dailyBonusTimePassed, moscowDate, msUntilDailyBonus, shouldSweep, sweepDoneToday, sweepMarkerPath, TOKENHARBOR_ALLOWANCE_INTERVAL_MS, TOKENHARBOR_ALLOWANCE_PATH } from './reminders-worker.mjs';
 
 // Расписание ежесуточного забора бонусов MiniMax (живая находка 18.11).
 //
@@ -113,5 +113,12 @@ describe('маркер «обход за сутки завершён»', () => {
     // Маркер появился (приложение отработало) — не начинаем повторно.
     fs.writeFileSync(sweepMarkerPath(moscowDate(), dir), '2026-11-19T02:00:48.000Z');
     expect(shouldSweep(new Date('2026-11-19T02:30:00Z'), dir)).toBe(false);
+  });
+});
+
+describe('обход остатков TokenHarbor', () => {
+  it('идёт раз в 5 минут и зовёт внутренний роут', () => {
+    expect(TOKENHARBOR_ALLOWANCE_INTERVAL_MS).toBe(5 * 60_000);
+    expect(TOKENHARBOR_ALLOWANCE_PATH).toBe('/api/internal/tokenharbor/allowance');
   });
 });

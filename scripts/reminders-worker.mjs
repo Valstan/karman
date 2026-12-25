@@ -45,6 +45,14 @@ const DAILY_BONUS_HOUR_MSK = Number(process.env.MINIMAX_DAILY_BONUS_HOUR_MSK || 
 // Повтор забора, если он не удался (приложение ещё поднимается после деплоя, сеть
 // моргнула). Раньше был один шанс: упал — жди до завтра, и сутки обхода не было.
 const DAILY_BONUS_RETRY_MS = Number(process.env.MINIMAX_DAILY_BONUS_RETRY_MS || 5 * 60_000);
+// Обход остатков бесплатного лимита TokenHarbor: раз в 5 минут (заказ
+// владельца 25.12.2026). Ключи, расшифровка и запись процентов живут в
+// приложении; воркер только дёргает внутренний роут. Работает и без
+// Telegram-токена — мониторингу TokenHarbor Telegram не нужен.
+const TOKENHARBOR_ALLOWANCE_INTERVAL_MS = Number(
+  process.env.TOKENHARBOR_ALLOWANCE_INTERVAL_MS || 5 * 60_000,
+);
+const TOKENHARBOR_ALLOWANCE_PATH = '/api/internal/tokenharbor/allowance';
 // ⚠️ ФОНОВОГО ОСВОБОЖДЕНИЯ АККАУНТОВ БОЛЬШЕ НЕТ (решение владельца
 // 15.12.2026, 14:54). Проверка «сорвалась ли сессия» шла к вендору
 // (`credit/details`) каждые пять минут — это фоновой обход вендора, а он и
@@ -187,6 +195,31 @@ function startDailyBonusLoop() {
 }
 
 /**
+ * Обход остатков TokenHarbor (заказ владельца 25.12.2026).
+ *
+ * `GET /api/cli/free-tier` по каждому ключу — это запрос к вендору, поэтому
+ * роут отвечает сразу и уходит в `after`. Тик раз в 5 минут; если прошлый
+ * обход ещё идёт, сервис берёт advisory-блокировку и второй не запускается.
+ */
+function startTokenHarborAllowanceLoop() {
+  const tick = async () => {
+    try {
+      const res = await postInternal(TOKENHARBOR_ALLOWANCE_PATH, {});
+      if (!res.ok) log('tokenharbor allowance HTTP', res.status);
+    } catch (error) {
+      log('tokenharbor allowance error', String(error));
+    }
+  };
+  log(
+    'обход остатков TokenHarbor запущен, тик раз в',
+    Math.round(TOKENHARBOR_ALLOWANCE_INTERVAL_MS / 1000),
+    'с',
+  );
+  setInterval(tick, TOKENHARBOR_ALLOWANCE_INTERVAL_MS);
+  tick();
+}
+
+/**
  * ⚠️ Освобождение аккаунтов, чья сессия СОРВАЛАСЬ, ОТКЛЮЧЕНО (решение владельца
  * 15.12.2026, 14:54).
  *
@@ -326,14 +359,19 @@ const isEntryPoint =
   typeof process.argv[1] === 'string' && /reminders-worker\.mjs$/.test(process.argv[1]);
 
 if (isEntryPoint) {
-  if (!TOKEN || !SECRET) {
-    log('TELEGRAM_BOT_TOKEN / REMINDERS_INTERNAL_SECRET не заданы — простаиваю (настройте env).');
+  if (!SECRET) {
+    log('REMINDERS_INTERNAL_SECRET не задан — простаиваю (настройте env).');
     setInterval(() => log('ожидаю настройки env...'), 10 * 60_000);
   } else {
-    log(`старт: base=${BASE}, dispatch каждые ${DISPATCH_INTERVAL_MS}ms, забор бонусов в ${DAILY_BONUS_HOUR_MSK}:00 МСК, poll timeout ${POLL_TIMEOUT_S}s`);
-    startDispatchLoop();
-    startDailyBonusLoop();
-    startPollLoop();
+    log(`старт: base=${BASE}, dispatch каждые ${DISPATCH_INTERVAL_MS}ms, забор бонусов в ${DAILY_BONUS_HOUR_MSK}:00 МСК, TokenHarbor каждые ${TOKENHARBOR_ALLOWANCE_INTERVAL_MS}ms, poll timeout ${POLL_TIMEOUT_S}s`);
+    startTokenHarborAllowanceLoop();
+    if (TOKEN) {
+      startDispatchLoop();
+      startDailyBonusLoop();
+      startPollLoop();
+    } else {
+      log('TELEGRAM_BOT_TOKEN не задан — Telegram-циклы выключены');
+    }
   }
 }
 
@@ -347,4 +385,6 @@ export {
   shouldSweep,
   sweepDoneToday,
   sweepMarkerPath,
+  TOKENHARBOR_ALLOWANCE_INTERVAL_MS,
+  TOKENHARBOR_ALLOWANCE_PATH,
 };
