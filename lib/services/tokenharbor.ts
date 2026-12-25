@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, eq, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { db, pool } from '@/lib/db/client';
 import {
   tokenHarborAccount,
@@ -34,10 +34,10 @@ import { logAudit } from '@/lib/services/secrets/internal';
  *
  * ## Остаток
  *
- * Фоновый обход раз в 5 минут читает `GET /api/cli/free-tier` по каждому
- * API-ключу и складывает `used_pct`, `exhausted`, `reset_at` и план в
- * `allowance_*`. Это единственный источник процента остатка: страница не
- * ходит к вендору на каждый рендер.
+ * Фоновый обход раз в 5 минут читает `GET /api/cli/free-tier` только по
+ * аккаунтам с идущим окном и неисчерпанным лимитом и складывает `used_pct`,
+ * `exhausted`, `reset_at` и план в `allowance_*`. Это единственный источник
+ * процента остатка: страница не ходит к вендору на каждый рендер.
  */
 
 export const TOKENHARBOR_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
@@ -47,9 +47,18 @@ export const TOKENHARBOR_BASE_URL = 'https://tokenharbor.ai/v1';
 export const TOKENHARBOR_MODEL_HINT = 'deepseek-v4.1-flash:free';
 export const TOKENHARBOR_ALLOWANCE_URL = 'https://tokenharbor.ai/api/cli/free-tier';
 export const TOKENHARBOR_ALLOWANCE_TIMEOUT_MS = 10_000;
-export const TOKENHARBOR_ALLOWANCE_CONCURRENCY = 5;
+// Один запрос за раз и пауза между ними: вендор режет частоту по IP
+// (100 запросов/мин), а не только по аккаунту. 1 запрос/с — 60/мин.
+export const TOKENHARBOR_ALLOWANCE_CONCURRENCY = 1;
+export const TOKENHARBOR_ALLOWANCE_DELAY_MS = 1_000;
+// После ошибки (в том числе 429) не долбим аккаунт 15 минут.
+export const TOKENHARBOR_ALLOWANCE_ERROR_BACKOFF_MS = 15 * 60 * 1000;
 /** Произвольная константа advisory-lock: один обход остатков за раз. */
 export const TOKENHARBOR_ALLOWANCE_LOCK_KEY = 738_202;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /** AAD шифротекста: привязывает ключ к владельцу и названию записи. */
 export function tokenHarborAad(userId: number, name: string): string {
@@ -93,10 +102,17 @@ export function isTokenHarborWindowActive(
  * старые данные больше не считаем исчерпанием: следующий обход уточнит.
  */
 export function effectiveTokenHarborExhausted(
-  row: { allowanceExhausted: boolean | null; allowanceResetAt: string | null },
+  row: {
+    allowanceExhausted: boolean | null;
+    allowanceResetAt: string | null;
+    allowanceUsedPct?: number | null;
+  },
   now: Date | string | number = new Date(),
 ): boolean {
-  if (row.allowanceExhausted !== true) return false;
+  const marked =
+    row.allowanceExhausted === true ||
+    (typeof row.allowanceUsedPct === 'number' && row.allowanceUsedPct >= 100);
+  if (!marked) return false;
   if (!row.allowanceResetAt) return true;
   const nowMs = typeof now === 'number' ? now : new Date(now).getTime();
   return new Date(row.allowanceResetAt).getTime() > nowMs;
@@ -440,6 +456,30 @@ export async function copyTokenHarborKey(
       : tokenHarborAvailableAt(nowIso);
     const nextProject = requestedProject === undefined ? row.project : requestedProject;
     const projectChanged = (row.project ?? '') !== (nextProject ?? '');
+    // Новое окно — новый период: старые проценты от прошлого периода не
+    // показываем. Исчерпанный/отклонённый аккаунт при повторной активации
+    // проверяем один раз: вдруг лимит уже сбросился.
+    const wasExhausted = effectiveTokenHarborExhausted(row, now);
+    const wasInvalid = row.allowanceInvalid;
+    const allowancePatch = windowStarted
+      ? {
+          allowanceUsedPct: null,
+          allowanceExhausted: null,
+          allowanceResetAt: null,
+          allowancePlan: null,
+          allowanceCheckedAt: null,
+          allowanceError: null,
+          allowanceErrorAt: null,
+          allowanceInvalid: false,
+        }
+      : wasExhausted || wasInvalid
+        ? {
+            allowanceCheckedAt: null,
+            allowanceError: null,
+            allowanceErrorAt: null,
+            allowanceInvalid: false,
+          }
+        : {};
 
     const [updated] = await tx
       .update(tokenHarborAccount)
@@ -449,6 +489,7 @@ export async function copyTokenHarborKey(
         windowStartedAt,
         windowEndsAt,
         project: nextProject,
+        ...allowancePatch,
         updatedAt: nowIso,
       })
       .where(eq(tokenHarborAccount.id, row.id))
@@ -644,6 +685,18 @@ export async function issueTokenHarborKeyForOwner(
         ? existingWindowEnd!
         : tokenHarborAvailableAt(nowIso);
       const projectChanged = (current.project ?? '') !== consumer;
+      const allowancePatch = windowActive
+        ? {}
+        : {
+            allowanceUsedPct: null,
+            allowanceExhausted: null,
+            allowanceResetAt: null,
+            allowancePlan: null,
+            allowanceCheckedAt: null,
+            allowanceError: null,
+            allowanceErrorAt: null,
+            allowanceInvalid: false,
+          };
 
       const [updated] = await tx
         .update(tokenHarborAccount)
@@ -653,6 +706,7 @@ export async function issueTokenHarborKeyForOwner(
           windowStartedAt,
           windowEndsAt,
           project: consumer,
+          ...allowancePatch,
           updatedAt: nowIso,
         })
         .where(eq(tokenHarborAccount.id, current.id))
@@ -691,6 +745,11 @@ export async function issueTokenHarborKeyForOwner(
             eq(tokenHarborAccount.allowanceExhausted, false),
             lte(tokenHarborAccount.allowanceResetAt, nowIso),
           ),
+          or(
+            isNull(tokenHarborAccount.allowanceUsedPct),
+            lt(tokenHarborAccount.allowanceUsedPct, 100),
+            lte(tokenHarborAccount.allowanceResetAt, nowIso),
+          ),
         ),
       )
       .orderBy(
@@ -712,6 +771,18 @@ export async function issueTokenHarborKeyForOwner(
       ? existingWindowEnd!
       : tokenHarborAvailableAt(nowIso);
     const projectChanged = (row.project ?? '') !== consumer;
+    const allowancePatch = windowActive
+      ? {}
+      : {
+          allowanceUsedPct: null,
+          allowanceExhausted: null,
+          allowanceResetAt: null,
+          allowancePlan: null,
+          allowanceCheckedAt: null,
+          allowanceError: null,
+          allowanceErrorAt: null,
+          allowanceInvalid: false,
+        };
 
     const [updated] = await tx
       .update(tokenHarborAccount)
@@ -721,6 +792,7 @@ export async function issueTokenHarborKeyForOwner(
         windowStartedAt,
         windowEndsAt,
         project: consumer,
+        ...allowancePatch,
         updatedAt: nowIso,
       })
       .where(eq(tokenHarborAccount.id, row.id))
@@ -1128,9 +1200,15 @@ async function recordAllowanceError(
   const patch: {
     allowanceError: string;
     allowanceErrorAt: string;
+    allowanceCheckedAt: string;
     updatedAt: string;
     allowanceInvalid?: boolean;
-  } = { allowanceError: error, allowanceErrorAt: nowIso, updatedAt: nowIso };
+  } = {
+    allowanceError: error,
+    allowanceErrorAt: nowIso,
+    allowanceCheckedAt: nowIso,
+    updatedAt: nowIso,
+  };
   if (invalid) patch.allowanceInvalid = true;
   await db
     .update(tokenHarborAccount)
@@ -1139,15 +1217,29 @@ async function recordAllowanceError(
 }
 
 /**
- * Обход всех аккаунтов: расшифровать ключ → `GET /api/cli/free-tier` →
- * записать процент/исчерпание/сброс. Успешная проверка очищает ошибку и
- * снимает отметку «ключ отклонён»; временная ошибка прошлые данные не стирает.
+ * Обход только тех аккаунтов, у которых сейчас идёт окно и есть что проверять:
+ * лимит не исчерпан, ключ не отклонён, нет свежей ошибки. Исчерпанный аккаунт
+ * не дёргаем до сброса (`reset_at`) или новой активации; аккаунт без окна —
+ * до следующего копирования/выдачи. После копирования `allowance_checked_at`
+ * очищается и аккаунт проверяется один раз, даже если он был исчерпан.
+ *
+ * Запросы идут по одному с паузой: вендор режет частоту по IP. После ошибки
+ * (в том числе 429) аккаунт не проверяется 15 минут.
+ *
+ * Успешная проверка также подхватывает время сброса с сайта: окно
+ * пересчитывается как `reset_at - 7 суток` … `reset_at + 1 час`, а занятость
+ * (если аккаунт сейчас занят) продлевается до нового конца окна.
  *
  * Без advisory-блокировки — её берёт `refreshTokenHarborAllowances`; эта
  * функция вынесена для тестов (PGlite) и ручных прогонов.
  */
 export async function runTokenHarborAllowanceSweep(
-  options: { now?: Date; fetchImpl?: typeof fetch; concurrency?: number } = {},
+  options: {
+    now?: Date;
+    fetchImpl?: typeof fetch;
+    concurrency?: number;
+    delayMs?: number;
+  } = {},
 ): Promise<TokenHarborAllowanceSweepResult> {
   const now = options.now ?? new Date();
   const nowIso = now.toISOString();
@@ -1155,6 +1247,42 @@ export async function runTokenHarborAllowanceSweep(
   const concurrency = Math.max(
     1,
     Math.min(options.concurrency ?? TOKENHARBOR_ALLOWANCE_CONCURRENCY, 20),
+  );
+  const delayMs = Math.max(0, options.delayMs ?? TOKENHARBOR_ALLOWANCE_DELAY_MS);
+  const errorCutoffIso = new Date(
+    now.getTime() - TOKENHARBOR_ALLOWANCE_ERROR_BACKOFF_MS,
+  ).toISOString();
+
+  // Сброс уже прошёл — старые «исчерпан/100%» больше не блокируют проверку.
+  const resetPassed = and(
+    isNotNull(tokenHarborAccount.allowanceResetAt),
+    lte(tokenHarborAccount.allowanceResetAt, nowIso),
+  );
+  const notExhausted = or(
+    isNull(tokenHarborAccount.allowanceExhausted),
+    eq(tokenHarborAccount.allowanceExhausted, false),
+    resetPassed,
+  );
+  const hasRemaining = or(
+    isNull(tokenHarborAccount.allowanceUsedPct),
+    lt(tokenHarborAccount.allowanceUsedPct, 100),
+    resetPassed,
+  );
+  const noRecentError = or(
+    isNull(tokenHarborAccount.allowanceError),
+    isNull(tokenHarborAccount.allowanceErrorAt),
+    lte(tokenHarborAccount.allowanceErrorAt, errorCutoffIso),
+  );
+  const hasLimitOrError = or(
+    isNotNull(tokenHarborAccount.allowanceUsedPct),
+    isNotNull(tokenHarborAccount.allowanceError),
+  );
+  const recurring = and(
+    eq(tokenHarborAccount.allowanceInvalid, false),
+    notExhausted,
+    hasRemaining,
+    noRecentError,
+    hasLimitOrError,
   );
 
   const rows = await db
@@ -1165,8 +1293,17 @@ export async function runTokenHarborAllowanceSweep(
       keyCiphertext: tokenHarborAccount.keyCiphertext,
       keyIv: tokenHarborAccount.keyIv,
       keyAuthTag: tokenHarborAccount.keyAuthTag,
+      availableAt: tokenHarborAccount.availableAt,
     })
-    .from(tokenHarborAccount);
+    .from(tokenHarborAccount)
+    .where(
+      and(
+        isNotNull(tokenHarborAccount.windowEndsAt),
+        gt(tokenHarborAccount.windowEndsAt, nowIso),
+        or(isNull(tokenHarborAccount.allowanceCheckedAt), recurring),
+      ),
+    )
+    .orderBy(asc(tokenHarborAccount.id));
 
   let checked = 0;
   let updated = 0;
@@ -1180,50 +1317,78 @@ export async function runTokenHarborAllowanceSweep(
       const row = rows[index];
       if (!row) return;
 
-      let apiKey: string;
       try {
-        apiKey = decryptSecret(
-          {
-            ciphertext: row.keyCiphertext,
-            iv: row.keyIv,
-            authTag: row.keyAuthTag,
-          },
-          tokenHarborAad(row.userId, row.name),
-        );
-      } catch {
-        await recordAllowanceError(row.id, 'Не удалось расшифровать ключ', nowIso);
-        failed += 1;
-        continue;
-      }
+        let apiKey: string;
+        try {
+          apiKey = decryptSecret(
+            {
+              ciphertext: row.keyCiphertext,
+              iv: row.keyIv,
+              authTag: row.keyAuthTag,
+            },
+            tokenHarborAad(row.userId, row.name),
+          );
+        } catch {
+          await recordAllowanceError(row.id, 'Не удалось расшифровать ключ', nowIso);
+          failed += 1;
+          continue;
+        }
 
-      const result = await fetchTokenHarborAllowance(apiKey, fetchImpl);
-      if (!result.ok) {
-        await recordAllowanceError(
-          row.id,
-          result.error,
-          nowIso,
-          result.status === 401 || result.status === 403,
-        );
-        failed += 1;
-        continue;
-      }
+        const result = await fetchTokenHarborAllowance(apiKey, fetchImpl);
+        if (!result.ok) {
+          await recordAllowanceError(
+            row.id,
+            result.error,
+            nowIso,
+            result.status === 401 || result.status === 403,
+          );
+          failed += 1;
+          continue;
+        }
 
-      await db
-        .update(tokenHarborAccount)
-        .set({
-          allowanceUsedPct: result.data.usedPct,
-          allowanceExhausted: result.data.exhausted,
-          allowanceResetAt: result.data.resetAt,
-          allowancePlan: result.data.plan,
-          allowanceCheckedAt: nowIso,
-          allowanceError: null,
-          allowanceErrorAt: null,
-          allowanceInvalid: false,
-          updatedAt: nowIso,
-        })
-        .where(eq(tokenHarborAccount.id, row.id));
-      checked += 1;
-      updated += 1;
+        // Время периода берём с сайта: reset_at — конец 7-суточного лимита,
+        // плюс час буфера. Начало — reset_at минус 7 суток. Если аккаунт
+        // сейчас занят, занятость продлеваем до нового конца окна.
+        const windowPatch: {
+          windowStartedAt?: string;
+          windowEndsAt?: string;
+          availableAt?: string;
+        } = {};
+        if (result.data.resetAt) {
+          const resetMs = new Date(result.data.resetAt).getTime();
+          if (Number.isFinite(resetMs)) {
+            const vendorEndsAt = new Date(resetMs + TOKENHARBOR_BUFFER_MS).toISOString();
+            windowPatch.windowStartedAt = new Date(
+              resetMs - TOKENHARBOR_LIMIT_MS,
+            ).toISOString();
+            windowPatch.windowEndsAt = vendorEndsAt;
+            const availableMs = row.availableAt ? new Date(row.availableAt).getTime() : NaN;
+            if (Number.isFinite(availableMs) && availableMs > now.getTime()) {
+              windowPatch.availableAt = vendorEndsAt;
+            }
+          }
+        }
+
+        await db
+          .update(tokenHarborAccount)
+          .set({
+            ...windowPatch,
+            allowanceUsedPct: result.data.usedPct,
+            allowanceExhausted: result.data.exhausted,
+            allowanceResetAt: result.data.resetAt,
+            allowancePlan: result.data.plan,
+            allowanceCheckedAt: nowIso,
+            allowanceError: null,
+            allowanceErrorAt: null,
+            allowanceInvalid: false,
+            updatedAt: nowIso,
+          })
+          .where(eq(tokenHarborAccount.id, row.id));
+        checked += 1;
+        updated += 1;
+      } finally {
+        if (delayMs > 0) await sleep(delayMs);
+      }
     }
   }
 
@@ -1247,7 +1412,12 @@ export async function runTokenHarborAllowanceSweep(
  * возвращается `locked: true` без работы.
  */
 export async function refreshTokenHarborAllowances(
-  options: { now?: Date; fetchImpl?: typeof fetch; concurrency?: number } = {},
+  options: {
+    now?: Date;
+    fetchImpl?: typeof fetch;
+    concurrency?: number;
+    delayMs?: number;
+  } = {},
 ): Promise<TokenHarborAllowanceSweepResult> {
   const outcome = await withSessionAdvisoryLock(
     pgAdvisoryLockPool(pool),

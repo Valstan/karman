@@ -77,7 +77,10 @@ function isWindowActive(windowEndsAt: string | null, now: Date): boolean {
 }
 
 function isExhausted(account: TokenHarborAccountView, now: Date): boolean {
-  if (account.allowanceExhausted !== true) return false;
+  const marked =
+    account.allowanceExhausted === true ||
+    (account.allowanceUsedPct !== null && account.allowanceUsedPct >= 100);
+  if (!marked) return false;
   if (!account.allowanceResetAt) return true;
   return new Date(account.allowanceResetAt).getTime() > now.getTime();
 }
@@ -151,7 +154,9 @@ function AllowanceBar({
   if (used === null) {
     return (
       <div className="mt-2 text-sm text-muted-foreground">
-        {account.allowanceError ? (
+        {exhausted ? (
+          <span>Лимит исчерпан — мониторинг остановлен до сброса или новой активации.</span>
+        ) : account.allowanceError ? (
           <span className="text-red-600">
             Остаток не проверен: {account.allowanceError}
             {account.allowanceErrorAt
@@ -191,14 +196,14 @@ function AllowanceBar({
         <span>
           {account.allowancePlan ? `${account.allowancePlan} · ` : ''}
           {account.allowanceCheckedAt
-            ? `проверено ${formatMoscow(account.allowanceCheckedAt)} (МСК)`
+            ? `проверка ${formatMoscow(account.allowanceCheckedAt)} (МСК)`
             : 'ещё не проверялось'}
         </span>
         {exhausted && (
-          <span className="font-medium text-amber-800">Лимит исчерпан</span>
+          <span className="font-medium text-amber-800">Лимит исчерпан — проверка остановлена</span>
         )}
       </div>
-      {account.allowanceError && (
+      {account.allowanceError && !exhausted && (
         <p className="mt-1 text-xs text-red-600">
           Последняя проверка не удалась: {account.allowanceError}
           {account.allowanceErrorAt
@@ -663,7 +668,7 @@ export function TokenHarborPanel({
           <h2 className="text-lg font-semibold">Активированные аккаунты</h2>
           <p className="text-sm text-muted-foreground">
             Идёт отсчёт 7 суток + 1 час с первого копирования. Повторное копирование
-            его не сбрасывает.
+            его не сбрасывает. Конец периода уточняется по времени сброса TokenHarbor.
           </p>
         </div>
 
@@ -735,7 +740,9 @@ export function TokenHarborPanel({
             «Скопировать ключ» доступна всегда: первое копирование запускает окно 7
             суток + 1 час, повторное — продолжает его. «Освободить» снимает
             занятость для других проектов, но окно не сбрасывает. Остаток
-            бесплатного лимита TokenHarbor проверяется раз в 5 минут.
+            бесплатного лимита TokenHarbor проверяется раз в 5 минут только у
+            активированных аккаунтов с неисчерпанным лимитом; исчерпанные не
+            опрашиваются до сброса или новой активации.
           </p>
         </div>
 

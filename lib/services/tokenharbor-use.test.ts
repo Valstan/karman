@@ -156,6 +156,50 @@ describe('TokenHarbor: окно 7 суток + 1 час не сбрасывае�
     if (!copied.ok) return;
     expect(copied.data.apiKey).toBe('thk_live_use_key_4');
   });
+
+  it('новое окно очищает прошлый остаток, повторное копирование в том же окне его сохраняет', async () => {
+    const id = await makeKey('остаток', 'thk_live_use_key_6');
+    await refs.current!
+      .update(tokenHarborAccount)
+      .set({
+        allowanceUsedPct: 48,
+        allowanceExhausted: false,
+        allowanceResetAt: WINDOW_END,
+        allowancePlan: 'Free tier',
+        allowanceCheckedAt: NOW.toISOString(),
+      })
+      .where(eq(tokenHarborAccount.id, id));
+
+    const first = await copyTokenHarborKey(owner, id, NOW);
+    if (!first.ok) throw new Error(first.error);
+    let row = (await listTokenHarborAccounts(owner, NOW)).find((item) => item.id === id);
+    expect(row?.allowanceUsedPct).toBeNull();
+    expect(row?.allowanceCheckedAt).toBeNull();
+    expect(row?.allowancePlan).toBeNull();
+
+    await refs.current!
+      .update(tokenHarborAccount)
+      .set({
+        allowanceUsedPct: 48,
+        allowanceExhausted: false,
+        allowanceResetAt: WINDOW_END,
+        allowancePlan: 'Free tier',
+        allowanceCheckedAt: NOW.toISOString(),
+      })
+      .where(eq(tokenHarborAccount.id, id));
+    const repeat = await copyTokenHarborKey(
+      owner,
+      id,
+      new Date(NOW.getTime() + 1000),
+      'сарафан',
+    );
+    if (!repeat.ok) throw new Error(repeat.error);
+    expect(repeat.data.windowStarted).toBe(false);
+    row = (await listTokenHarborAccounts(owner, NOW)).find((item) => item.id === id);
+    expect(row?.allowanceUsedPct).toBe(48);
+    expect(row?.allowanceCheckedAt).toBe(NOW.toISOString());
+    expect(row?.allowancePlan).toBe('Free tier');
+  });
 });
 
 describe('TokenHarbor: «Освободить» снимает занятость, но не сбрасывает окно', () => {
