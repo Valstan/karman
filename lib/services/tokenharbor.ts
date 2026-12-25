@@ -231,6 +231,12 @@ export async function listTokenHarborAccounts(
 
   const nowMs = now.getTime();
   return normalized.sort((a, b) => {
+    const aExhausted = effectiveTokenHarborExhausted(a, nowMs) ? 1 : 0;
+    const bExhausted = effectiveTokenHarborExhausted(b, nowMs) ? 1 : 0;
+    if (aExhausted !== bExhausted) return aExhausted - bExhausted;
+    const aWindow = isTokenHarborWindowActive(a.windowEndsAt, nowMs) ? 0 : 1;
+    const bWindow = isTokenHarborWindowActive(b.windowEndsAt, nowMs) ? 0 : 1;
+    if (aWindow !== bWindow) return aWindow - bWindow;
     const aFree = isTokenHarborAvailable(a.availableAt, nowMs) ? 0 : 1;
     const bFree = isTokenHarborAvailable(b.availableAt, nowMs) ? 0 : 1;
     if (aFree !== bFree) return aFree - bFree;

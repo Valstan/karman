@@ -104,6 +104,12 @@ function sortAccounts(
 ): TokenHarborAccountView[] {
   const nowMs = now.getTime();
   return [...accounts].sort((a, b) => {
+    const aExhausted = isExhausted(a, now) ? 1 : 0;
+    const bExhausted = isExhausted(b, now) ? 1 : 0;
+    if (aExhausted !== bExhausted) return aExhausted - bExhausted;
+    const aWindow = isWindowActive(a.windowEndsAt, now) ? 0 : 1;
+    const bWindow = isWindowActive(b.windowEndsAt, now) ? 0 : 1;
+    if (aWindow !== bWindow) return aWindow - bWindow;
     const aFree = isAvailable(a.availableAt, nowMs) ? 0 : 1;
     const bFree = isAvailable(b.availableAt, nowMs) ? 0 : 1;
     if (aFree !== bFree) return aFree - bFree;
@@ -309,10 +315,12 @@ export function TokenHarborPanel({
     : sortedAccounts;
   const activeAccounts = effectiveAccounts
     .filter((account) => isWindowActive(account.windowEndsAt, now))
-    .sort(
-      (a, b) =>
-        new Date(a.windowEndsAt!).getTime() - new Date(b.windowEndsAt!).getTime(),
-    );
+    .sort((a, b) => {
+      const aExhausted = isExhausted(a, now) ? 1 : 0;
+      const bExhausted = isExhausted(b, now) ? 1 : 0;
+      if (aExhausted !== bExhausted) return aExhausted - bExhausted;
+      return new Date(a.windowEndsAt!).getTime() - new Date(b.windowEndsAt!).getTime();
+    });
   const lastTaken = latestTakenAccount(effectiveAccounts);
   const lastAdded = latestCreatedAccount(accounts);
 
@@ -492,9 +500,11 @@ export function TokenHarborPanel({
 
   return (
     <div className="flex flex-col gap-6">
-      <section className="rounded-lg border p-4">
-        <div>
-          <h2 className="text-lg font-semibold">Общий пароль аккаунтов</h2>
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(320px,380px)] lg:items-start">
+        <div className="order-1 flex min-w-0 flex-col gap-6 lg:order-none lg:col-start-2 lg:row-start-1">
+          <section className="rounded-lg border p-4">
+            <div>
+              <h2 className="text-lg font-semibold">Общий пароль аккаунтов</h2>
           <p className="mt-1 text-sm text-muted-foreground">
             Один пароль для всех аккаунтов TokenHarbor. Хранится в базе только в
             зашифрованном виде.
@@ -503,7 +513,7 @@ export function TokenHarborPanel({
         <form
           onSubmit={savePassword}
           autoComplete="off"
-          className="mt-3 flex flex-wrap items-end gap-2"
+          className="mt-3 flex flex-col gap-3"
         >
           <div className="grid gap-2">
             <Label htmlFor="tokenharbor-password">Пароль</Label>
@@ -516,9 +526,10 @@ export function TokenHarborPanel({
                 hasPassword ? 'Введите новый пароль, чтобы заменить' : 'Введите общий пароль'
               }
               autoComplete="new-password"
-              className="min-w-64"
+              className="w-full"
             />
           </div>
+          <div className="flex flex-wrap gap-2">
           <Button type="submit" disabled={savingPassword || !passwordInput.trim()}>
             {savingPassword ? 'Сохраняю…' : 'Сохранить пароль'}
           </Button>
@@ -545,27 +556,27 @@ export function TokenHarborPanel({
               'Скопировать пароль'
             )}
           </Button>
+          </div>
         </form>
         <p className="mt-2 text-xs text-muted-foreground">
           {hasPassword
             ? 'Пароль сохранён. Кнопка «Скопировать пароль» отдаёт его в буфер.'
             : 'Пароль ещё не задан.'}
         </p>
-      </section>
+          </section>
 
-      {lastAdded && (
-        <p
-          role="status"
-          aria-live="polite"
-          className="rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-sm"
-        >
-          Последний добавленный аккаунт:{' '}
-          <span className="font-medium">«{lastAdded.name}»</span>.
-        </p>
-      )}
-
-      <section className="rounded-lg border p-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+          <section className="rounded-lg border p-4">
+            {lastAdded && (
+              <p
+                role="status"
+                aria-live="polite"
+                className="mb-3 rounded-md border border-primary/20 bg-primary/5 px-3 py-2 text-sm"
+              >
+                Последний добавленный аккаунт:{' '}
+                <span className="font-medium">«{lastAdded.name}»</span>.
+              </p>
+            )}
+            <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold">Добавить аккаунт</h2>
             <p className="mt-1 text-sm text-muted-foreground">
@@ -584,7 +595,7 @@ export function TokenHarborPanel({
           ref={addFormRef}
           onSubmit={addAccount}
           autoComplete="off"
-          className="mt-4 grid gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end"
+          className="mt-4 grid gap-4"
         >
           <div className="grid gap-2">
             <Label htmlFor="tokenharbor-name">Название ключа</Label>
@@ -609,7 +620,7 @@ export function TokenHarborPanel({
               required
             />
           </div>
-          <Button type="submit" disabled={adding || batchAdding}>
+          <Button type="submit" disabled={adding || batchAdding} className="w-full">
             {adding ? 'Добавляю…' : 'Добавить в базу'}
           </Button>
         </form>
@@ -661,11 +672,13 @@ export function TokenHarborPanel({
             )}
           </form>
         )}
-      </section>
+          </section>
+        </div>
 
-      <section className="flex flex-col gap-3">
-        <div>
-          <h2 className="text-lg font-semibold">Активированные аккаунты</h2>
+        <div className="order-2 flex min-w-0 flex-col gap-6 lg:order-none lg:col-start-1 lg:row-start-1 lg:row-span-2">
+          <section className="flex flex-col gap-3">
+            <div>
+              <h2 className="text-lg font-semibold">Активированные аккаунты</h2>
           <p className="text-sm text-muted-foreground">
             Идёт отсчёт 7 суток + 1 час с первого копирования. Повторное копирование
             его не сбрасывает. Конец периода уточняется по времени сброса TokenHarbor.
@@ -914,11 +927,13 @@ export function TokenHarborPanel({
             })}
           </div>
         )}
-      </section>
+          </section>
+        </div>
 
-      <section className="flex flex-col gap-3">
-        <div>
-          <h2 className="text-lg font-semibold">Статистика по проектам</h2>
+        <div className="order-3 flex min-w-0 flex-col gap-6 lg:order-none lg:col-start-2 lg:row-start-2">
+          <section className="flex flex-col gap-3">
+            <div>
+              <h2 className="text-lg font-semibold">Статистика по проектам</h2>
           <p className="text-sm text-muted-foreground">
             Для каких проектов аккаунты активировали чаще всего и сколько аккаунтов
             сейчас в идущем окне.
@@ -929,34 +944,35 @@ export function TokenHarborPanel({
             Пока нет активаций с указанным проектом.
           </p>
         ) : (
-          <div className="overflow-x-auto rounded-lg border">
-            <table className="w-full text-sm">
-              <thead className="bg-muted/50 text-left">
-                <tr>
-                  <th className="px-3 py-2 font-medium">Проект</th>
-                  <th className="px-3 py-2 text-right font-medium">Активаций</th>
-                  <th className="px-3 py-2 text-right font-medium">Сейчас в окне</th>
-                  <th className="px-3 py-2 font-medium">Последняя активация</th>
-                </tr>
-              </thead>
-              <tbody>
-                {stats.map((stat) => (
-                  <tr key={stat.project} className="border-t">
-                    <td className="px-3 py-2">{stat.project}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{stat.activations}</td>
-                    <td className="px-3 py-2 text-right tabular-nums">{stat.active}</td>
-                    <td className="px-3 py-2 text-muted-foreground">
-                      {stat.lastActivatedAt
-                        ? `${formatMoscow(stat.lastActivatedAt)} (МСК)`
-                        : '—'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ul className="divide-y overflow-hidden rounded-lg border">
+            {stats.map((stat) => (
+              <li
+                key={stat.project}
+                className="flex flex-wrap items-start justify-between gap-2 px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{stat.project}</p>
+                  {stat.lastActivatedAt && (
+                    <p className="text-xs text-muted-foreground">
+                      последняя: {formatMoscow(stat.lastActivatedAt)} (МСК)
+                    </p>
+                  )}
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <span className="rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums">
+                    активаций: {stat.activations}
+                  </span>
+                  <span className="rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums">
+                    сейчас в окне: {stat.active}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
         )}
-      </section>
+          </section>
+        </div>
+      </div>
 
       <Dialog open={receiptOpen} onOpenChange={setReceiptOpen}>
         <DialogContent showCloseButton={false}>
