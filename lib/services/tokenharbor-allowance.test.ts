@@ -4,6 +4,7 @@ import type { SessionUser } from '@/lib/auth/rbac';
 import { createTestDb, type TestDb } from '@/lib/db/test-db';
 import { tokenHarborAccount } from '@/lib/db/schema';
 import {
+  copyTokenHarborKey,
   createTokenHarborAccount,
   fetchTokenHarborAllowance,
   listTokenHarborAccounts,
@@ -203,9 +204,23 @@ describe('TokenHarbor: запрос free-tier', () => {
 });
 
 describe('TokenHarbor: фоновый обход остатков', () => {
-  it('записывает процент, исчерпание, сброс и план по каждому ключу', async () => {
+  it('не проверяет аккаунт без идущего окна', async () => {
+    await makeKey('без окна', 'thk_live_allow_no_window');
+    const fetchImpl = vi.fn(async () => jsonResponse(freeTier)) as unknown as typeof fetch;
+    const result = await runTokenHarborAllowanceSweep({
+      now: NOW,
+      fetchImpl,
+      delayMs: 0,
+    });
+    expect(result).toMatchObject({ total: 0, checked: 0, updated: 0 });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('записывает процент, исчерпание, сброс, план и время периода с сайта', async () => {
     const alphaId = await makeKey('альфа', 'thk_live_allow_alpha');
     const betaId = await makeKey('бета', 'thk_live_allow_beta');
+    await copyTokenHarborKey(owner, alphaId, NOW);
+    await copyTokenHarborKey(owner, betaId, NOW);
 
     const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
       const authorization = String((init?.headers as Record<string, string>).Authorization ?? '');
@@ -220,7 +235,11 @@ describe('TokenHarbor: фоновый обход остатков', () => {
       });
     }) as unknown as typeof fetch;
 
-    const result = await runTokenHarborAllowanceSweep({ now: NOW, fetchImpl });
+    const result = await runTokenHarborAllowanceSweep({
+      now: NOW,
+      fetchImpl,
+      delayMs: 0,
+    });
     expect(result).toMatchObject({ total: 2, checked: 2, updated: 2, failed: 0, locked: false });
 
     const accounts = await listTokenHarborAccounts(owner, NOW);
@@ -234,21 +253,107 @@ describe('TokenHarbor: фоновый обход остатков', () => {
       allowanceCheckedAt: NOW.toISOString(),
       allowanceError: null,
       allowanceInvalid: false,
+      // Конец периода взят с сайта: reset_at + час буфера; начало — reset_at - 7 суток.
+      windowStartedAt: '2026-12-23T10:00:00.000Z',
+      windowEndsAt: '2026-12-30T11:00:00.000Z',
     });
     expect(beta).toMatchObject({
       allowanceUsedPct: 100,
       allowanceExhausted: true,
       allowanceResetAt: '2026-12-29T10:00:00.000Z',
       allowanceCheckedAt: NOW.toISOString(),
+      windowEndsAt: '2026-12-29T11:00:00.000Z',
     });
+  });
+
+  it('не проверяет исчерпанный аккаунт до сброса, а после сброса проверяет снова', async () => {
+    const id = await makeKey('исчерпан', 'thk_live_allow_exhausted');
+    await copyTokenHarborKey(owner, id, NOW);
+    await runTokenHarborAllowanceSweep({
+      now: NOW,
+      fetchImpl: (async () =>
+        jsonResponse({
+          ...freeTier,
+          used_pct: 100,
+          exhausted: true,
+          reset_at: '2026-12-29T10:00:00.000Z',
+        })) as unknown as typeof fetch,
+      delayMs: 0,
+    });
+
+    const skipped = vi.fn(async () => jsonResponse(freeTier)) as unknown as typeof fetch;
+    const beforeReset = await runTokenHarborAllowanceSweep({
+      now: new Date('2026-12-23T12:05:00.000Z'),
+      fetchImpl: skipped,
+      delayMs: 0,
+    });
+    expect(beforeReset).toMatchObject({ total: 0, checked: 0 });
+    expect(skipped).not.toHaveBeenCalled();
+
+    const afterResetAt = new Date('2026-12-29T10:01:00.000Z');
+    const afterReset = await runTokenHarborAllowanceSweep({
+      now: afterResetAt,
+      fetchImpl: (async () =>
+        jsonResponse({
+          ...freeTier,
+          used_pct: 0,
+          exhausted: false,
+          reset_at: '2027-01-05T10:00:00.000Z',
+        })) as unknown as typeof fetch,
+      delayMs: 0,
+    });
+    expect(afterReset).toMatchObject({ total: 1, checked: 1 });
+    const row = (await listTokenHarborAccounts(owner, afterResetAt)).find(
+      (item) => item.id === id,
+    );
+    expect(row?.allowanceUsedPct).toBe(0);
+    expect(row?.allowanceExhausted).toBe(false);
+  });
+
+  it('после повторного копирования исчерпанный аккаунт проверяется один раз', async () => {
+    const id = await makeKey('повтор', 'thk_live_allow_recopy');
+    await copyTokenHarborKey(owner, id, NOW);
+    await runTokenHarborAllowanceSweep({
+      now: NOW,
+      fetchImpl: (async () =>
+        jsonResponse({
+          ...freeTier,
+          used_pct: 100,
+          exhausted: true,
+          reset_at: '2026-12-29T10:00:00.000Z',
+        })) as unknown as typeof fetch,
+      delayMs: 0,
+    });
+
+    const skipped = await runTokenHarborAllowanceSweep({
+      now: new Date('2026-12-23T12:05:00.000Z'),
+      fetchImpl: (async () => jsonResponse(freeTier)) as unknown as typeof fetch,
+      delayMs: 0,
+    });
+    expect(skipped).toMatchObject({ total: 0, checked: 0 });
+
+    const recopiedAt = new Date('2026-12-23T12:10:00.000Z');
+    await copyTokenHarborKey(owner, id, recopiedAt);
+    const forced = await runTokenHarborAllowanceSweep({
+      now: recopiedAt,
+      fetchImpl: (async () => jsonResponse(freeTier)) as unknown as typeof fetch,
+      delayMs: 0,
+    });
+    expect(forced).toMatchObject({ total: 1, checked: 1 });
+    const row = (await listTokenHarborAccounts(owner, recopiedAt)).find(
+      (item) => item.id === id,
+    );
+    expect(row?.allowanceUsedPct).toBe(48);
+    expect(row?.allowanceExhausted).toBe(false);
   });
 
   it('временная ошибка не стирает прошлые данные, 401 помечает ключ отклонённым', async () => {
     const id = await makeKey('ошибки', 'thk_live_allow_error');
-
+    await copyTokenHarborKey(owner, id, new Date('2026-12-23T12:00:00.000Z'));
     await runTokenHarborAllowanceSweep({
       now: new Date('2026-12-23T12:00:00.000Z'),
       fetchImpl: (async () => jsonResponse(freeTier)) as unknown as typeof fetch,
+      delayMs: 0,
     });
 
     const failedAt = new Date('2026-12-23T12:05:00.000Z');
@@ -257,28 +362,39 @@ describe('TokenHarbor: фоновый обход остатков', () => {
       fetchImpl: (async () => {
         throw new Error('offline');
       }) as unknown as typeof fetch,
+      delayMs: 0,
     });
     let row = (await listTokenHarborAccounts(owner, failedAt)).find((item) => item.id === id);
     expect(row?.allowanceUsedPct).toBe(48);
-    expect(row?.allowanceCheckedAt).toBe('2026-12-23T12:00:00.000Z');
+    expect(row?.allowanceCheckedAt).toBe(failedAt.toISOString());
     expect(row?.allowanceError).toBe('TokenHarbor не ответил (сеть или таймаут)');
     expect(row?.allowanceErrorAt).toBe(failedAt.toISOString());
     expect(row?.allowanceInvalid).toBe(false);
 
-    const rejectedAt = new Date('2026-12-23T12:10:00.000Z');
+    const backoff = await runTokenHarborAllowanceSweep({
+      now: new Date('2026-12-23T12:10:00.000Z'),
+      fetchImpl: (async () => new Response('no', { status: 401 })) as unknown as typeof fetch,
+      delayMs: 0,
+    });
+    expect(backoff).toMatchObject({ total: 0, checked: 0 });
+
+    const rejectedAt = new Date('2026-12-23T12:25:00.000Z');
     await runTokenHarborAllowanceSweep({
       now: rejectedAt,
       fetchImpl: (async () => new Response('no', { status: 401 })) as unknown as typeof fetch,
+      delayMs: 0,
     });
     row = (await listTokenHarborAccounts(owner, rejectedAt)).find((item) => item.id === id);
     expect(row?.allowanceInvalid).toBe(true);
     expect(row?.allowanceError).toBe('Ключ отклонён TokenHarbor (HTTP 401)');
 
-    const fixedAt = new Date('2026-12-23T12:15:00.000Z');
+    const fixedAt = new Date('2026-12-23T12:30:00.000Z');
+    await copyTokenHarborKey(owner, id, fixedAt);
     await runTokenHarborAllowanceSweep({
       now: fixedAt,
       fetchImpl: (async () =>
         jsonResponse({ ...freeTier, used_pct: 60, exhausted: false })) as unknown as typeof fetch,
+      delayMs: 0,
     });
     row = (await listTokenHarborAccounts(owner, fixedAt)).find((item) => item.id === id);
     expect(row?.allowanceUsedPct).toBe(60);
