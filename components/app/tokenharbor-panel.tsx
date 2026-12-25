@@ -313,14 +313,12 @@ export function TokenHarborPanel({
   const orderedAccounts = pinnedAccount
     ? [pinnedAccount, ...sortedAccounts.filter((account) => account.id !== pinnedAccount.id)]
     : sortedAccounts;
-  const activeAccounts = effectiveAccounts
-    .filter((account) => isWindowActive(account.windowEndsAt, now))
-    .sort((a, b) => {
-      const aExhausted = isExhausted(a, now) ? 1 : 0;
-      const bExhausted = isExhausted(b, now) ? 1 : 0;
-      if (aExhausted !== bExhausted) return aExhausted - bExhausted;
-      return new Date(a.windowEndsAt!).getTime() - new Date(b.windowEndsAt!).getTime();
-    });
+  const inWindowCount = effectiveAccounts.filter((account) =>
+    isWindowActive(account.windowEndsAt, now),
+  ).length;
+  const withRemainingCount = effectiveAccounts.filter(
+    (account) => !isExhausted(account, now),
+  ).length;
   const lastTaken = latestTakenAccount(effectiveAccounts);
   const lastAdded = latestCreatedAccount(accounts);
 
@@ -677,76 +675,6 @@ export function TokenHarborPanel({
 
         <div className="order-2 flex min-w-0 flex-col gap-6 lg:order-none lg:col-start-1 lg:row-start-1 lg:row-span-2">
           <section className="flex flex-col gap-3">
-            <div>
-              <h2 className="text-lg font-semibold">Активированные аккаунты</h2>
-          <p className="text-sm text-muted-foreground">
-            Идёт отсчёт 7 суток + 1 час с первого копирования. Повторное копирование
-            его не сбрасывает. Конец периода уточняется по времени сброса TokenHarbor.
-          </p>
-        </div>
-
-        {activeAccounts.length === 0 ? (
-          <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-            Сейчас нет аккаунтов с идущим окном. Первое копирование запустит отсчёт.
-          </p>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {activeAccounts.map((account) => (
-              <article key={account.id} className="rounded-lg border p-3">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="truncate font-medium">{account.name}</h3>
-                      {account.project && (
-                        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
-                          {account.project}
-                        </span>
-                      )}
-                      {isExhausted(account, now) && (
-                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
-                          Лимит исчерпан
-                        </span>
-                      )}
-                      {account.allowanceInvalid && (
-                        <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800">
-                          Ключ отклонён
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                      Окно до {formatMoscow(account.windowEndsAt)} (МСК) — через{' '}
-                      {remainingText(account.windowEndsAt!, now)}
-                    </p>
-                    <AllowanceBar account={account} now={now} />
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={copyingId !== null || busyId === account.id}
-                    onClick={() => copyKey(account.id)}
-                    title="Скопировать ключ. Окно 7 суток + 1 час уже идёт и не сбрасывается"
-                  >
-                    {copyingId === account.id ? (
-                      <>
-                        <Loader2
-                          className="animate-spin motion-reduce:animate-none"
-                          aria-hidden="true"
-                        />
-                        Копирую…
-                      </>
-                    ) : (
-                      'Скопировать ключ'
-                    )}
-                  </Button>
-                </div>
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="flex flex-col gap-3">
         <div>
           <h2 className="text-lg font-semibold">Аккаунты</h2>
           <p className="text-sm text-muted-foreground">
@@ -758,6 +686,11 @@ export function TokenHarborPanel({
             опрашиваются до сброса или новой активации.
           </p>
         </div>
+
+        <p className="text-sm tabular-nums text-muted-foreground">
+          Всего аккаунтов: {effectiveAccounts.length} · в окне: {inWindowCount} · с
+          остатком: {withRemainingCount}
+        </p>
 
         {lastTaken?.usedAt && (
           <p
