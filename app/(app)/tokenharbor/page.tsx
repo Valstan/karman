@@ -30,7 +30,7 @@ export default async function TokenHarborPage() {
   ]);
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
+    <div className="mx-auto flex w-full max-w-7xl flex-col gap-6">
       <div>
         <h1 className="text-2xl font-semibold">ТокенХарбор</h1>
         <p className="text-sm text-muted-foreground">

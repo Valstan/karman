@@ -90,7 +90,7 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
     expect(html).toContain('aria-valuenow="48"');
     expect(html).toContain('Скопировать пароль');
     expect(html).toContain('Статистика по проектам');
-    expect(html).toContain('Сейчас в окне');
+    expect(html).toContain('сейчас в окне');
   });
 
   it('показывает исчерпанный лимит, но кнопку копирования не прячет', () => {
@@ -113,5 +113,51 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
     for (const button of copyButtons) {
       expect(button).not.toMatch(/\sdisabled(?:=|>|\s)/);
     }
+  });
+
+  it('держит двухколоночную сетку и ставит неисчерпанные аккаунты выше исчерпанных', () => {
+    const activeOk: TokenHarborAccountView = {
+      ...active,
+      id: 10,
+      name: 'активный-ок',
+    };
+    const activeExhausted: TokenHarborAccountView = {
+      ...active,
+      id: 11,
+      name: 'активный-исчерпан',
+      allowanceUsedPct: 100,
+      allowanceExhausted: true,
+    };
+    const freeOk: TokenHarborAccountView = {
+      ...base,
+      id: 12,
+      name: 'свободный-ок',
+      createdAt: '2026-12-23T09:00:00.000Z',
+    };
+    const freeExhausted: TokenHarborAccountView = {
+      ...base,
+      id: 13,
+      name: 'свободный-исчерпан',
+      createdAt: '2026-12-23T09:00:00.000Z',
+      allowanceUsedPct: 100,
+      allowanceExhausted: true,
+      allowanceResetAt: '2026-12-30T10:00:00.000Z',
+    };
+    const newest: TokenHarborAccountView = {
+      ...base,
+      id: 14,
+      name: 'самый-новый',
+      createdAt: '2026-12-23T12:00:00.000Z',
+    };
+
+    const html = renderToStaticMarkup(
+      <TokenHarborPanel
+        accounts={[activeExhausted, freeExhausted, freeOk, activeOk, newest]}
+        serverNow="2026-12-23T13:00:00.000Z"
+      />,
+    );
+    expect(html).toContain('lg:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]');
+    expect(html.indexOf('активный-ок')).toBeLessThan(html.indexOf('активный-исчерпан'));
+    expect(html.indexOf('свободный-ок')).toBeLessThan(html.indexOf('свободный-исчерпан'));
   });
 });
