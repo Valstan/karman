@@ -193,11 +193,11 @@
   окном; `current_account_id` возвращает тот же ключ и окно не сбрасывает.
 - **Общий пароль:** `tokenharbor_setting` (шифротекст AES-256-GCM), поле и кнопка
   «Скопировать пароль» на странице.
-- **Миграция:** `lib/db/migrations/0041_tokenharbor_allowance.sql` (аддитивная) — применить
-  через `apply-migration.yml` до деплоя. Разбор и решения —
-  `docs/notes/2026-12-25-tokenharbor-allowance.md`.
-- **Дальше — за владельцем:** применить миграцию, проверить на проде, настроить клиентов
-  (Сарафан, Матрица РМЗ, DSH/MiniGen) на `GET /api/tokenharbor/keys/available`.
+- **Миграция:** `lib/db/migrations/0041_tokenharbor_allowance.sql` применена на проде
+  25.12.2026 (run `51822006691`); деплой `51821146707` успешен, smoke 200/307/307. Разбор
+  и решения — `docs/notes/2026-12-25-tokenharbor-allowance.md`.
+- **Дальше:** настроить клиентов (Сарафан, Матрица РМЗ, DSH/MiniGen) на
+  `GET /api/tokenharbor/keys/available`; проверить полоску/окно/проект на проде.
 
 ## Нить 23.12.2026 — TokenHarbor: база ключей и пакетное добавление
 

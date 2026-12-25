@@ -138,9 +138,9 @@ https://tokenharbor.ai/api/cli/free-tier` с `Authorization: Bearer <ключ>` 
 
 ## 6. Дальше
 
-1. Применить `0041_tokenharbor_allowance.sql` на проде через `apply-migration.yml` **до**
-   деплоя (guard не пустит код раньше схемы).
-2. Проверить на проде: полоска остатка, окно, проект, пароль, статистика.
+1. **Сделано 25.12.2026:** `0041_tokenharbor_allowance.sql` применена на проде
+   (run `51822006691`); деплой `51821146707` успешен (smoke 200/307/307).
+2. **Дальше:** проверить на проде полоску остатка, окно, проект, пароль, статистику.
 3. Настроить клиентов (Сарафан, Матрица РМЗ, DSH/MiniGen): `GET
    /api/tokenharbor/keys/available` с Bearer комнаты, `X-TokenHarbor-Project` и
    `current_account_id`; в ответе — `key`, `base_url`, `model_hint`, `account.window_ends_at`,
