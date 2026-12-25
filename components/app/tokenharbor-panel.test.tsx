@@ -82,7 +82,8 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
         ]}
       />,
     );
-    expect(html).toContain('Активированные аккаунты');
+    expect(html).toContain('Всего аккаунтов:');
+    expect(html).toContain('в окне: 1');
     expect(html).toContain('сарафан');
     expect(html).toContain('Использовано 48%');
     expect(html).toContain('Осталось 52%');
@@ -148,6 +149,7 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
       id: 14,
       name: 'самый-новый',
       createdAt: '2026-12-23T12:00:00.000Z',
+      usedAt: '2026-12-23T12:00:00.000Z',
     };
 
     const html = renderToStaticMarkup(
