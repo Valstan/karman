@@ -1549,6 +1549,7 @@ export const tokenHarborAccount = pgTable(
     allowanceUsedPct: integer('allowance_used_pct'),
     allowanceExhausted: boolean('allowance_exhausted'),
     allowanceResetAt: tstz('allowance_reset_at'),
+    allowanceTrackedUntil: tstz('allowance_tracked_until'),
     allowancePlan: varchar('allowance_plan', { length: 120 }),
     allowanceCheckedAt: tstz('allowance_checked_at'),
     allowanceError: text('allowance_error'),

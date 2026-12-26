@@ -10,6 +10,7 @@ import {
 } from '@/lib/validation/tokenharbor';
 import { idValue } from '@/lib/validation/common';
 import {
+  checkTokenHarborAllowanceForOwner,
   copyTokenHarborKey,
   createTokenHarborAccount,
   createTokenHarborAccounts,
@@ -130,6 +131,31 @@ export async function releaseTokenHarborAccountAction(
   const parsedId = idValue().safeParse(id);
   if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
   const result = await releaseTokenHarborAccount(user, parsedId.data);
+  if (!result.ok) return { ok: false, error: result.error };
+  revalidateAll();
+  return { ok: true, data: result.data };
+}
+
+/** Разовая принудительная проверка остатка (кнопка «Проверить»). */
+export async function checkTokenHarborAllowanceAction(
+  id: number,
+): Promise<
+  ActionResult<{
+    usedPct: number | null;
+    exhausted: boolean | null;
+    resetAt: string | null;
+    plan: string | null;
+    checkedAt: string;
+    error: string | null;
+    invalid: boolean;
+  }>
+> {
+  const user = await currentUserOrNull();
+  if (!user) return { ok: false, error: 'Требуется авторизация' };
+  if (!user.isSuperuser) return { ok: false, error: 'Недостаточно прав' };
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const result = await checkTokenHarborAllowanceForOwner(user, parsedId.data);
   if (!result.ok) return { ok: false, error: result.error };
   revalidateAll();
   return { ok: true, data: result.data };

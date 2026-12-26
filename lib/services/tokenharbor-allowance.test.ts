@@ -4,6 +4,7 @@ import type { SessionUser } from '@/lib/auth/rbac';
 import { createTestDb, type TestDb } from '@/lib/db/test-db';
 import { tokenHarborAccount } from '@/lib/db/schema';
 import {
+  checkTokenHarborAllowanceForOwner,
   copyTokenHarborKey,
   createTokenHarborAccount,
   fetchTokenHarborAllowance,
@@ -266,7 +267,7 @@ describe('TokenHarbor: фоновый обход остатков', () => {
     });
   });
 
-  it('не проверяет исчерпанный аккаунт до сброса, а после сброса проверяет снова', async () => {
+  it('не проверяет исчерпанный аккаунт до сброса; после сброса — только вручную', async () => {
     const id = await makeKey('исчерпан', 'thk_live_allow_exhausted');
     await copyTokenHarborKey(owner, id, NOW);
     await runTokenHarborAllowanceSweep({
@@ -291,23 +292,88 @@ describe('TokenHarbor: фоновый обход остатков', () => {
     expect(skipped).not.toHaveBeenCalled();
 
     const afterResetAt = new Date('2026-12-29T10:01:00.000Z');
+    const afterResetFetch = vi.fn(async () =>
+      jsonResponse({
+        ...freeTier,
+        used_pct: 0,
+        exhausted: false,
+        reset_at: '2027-01-05T10:00:00.000Z',
+      }),
+    ) as unknown as typeof fetch;
     const afterReset = await runTokenHarborAllowanceSweep({
       now: afterResetAt,
-      fetchImpl: (async () =>
-        jsonResponse({
-          ...freeTier,
-          used_pct: 0,
-          exhausted: false,
-          reset_at: '2027-01-05T10:00:00.000Z',
-        })) as unknown as typeof fetch,
+      fetchImpl: afterResetFetch,
       delayMs: 0,
     });
-    expect(afterReset).toMatchObject({ total: 1, checked: 1 });
+    // Автопроверка уже остановлена: с момента копирования прошло больше 2 часов.
+    expect(afterReset).toMatchObject({ total: 0, checked: 0 });
+    expect(afterResetFetch).not.toHaveBeenCalled();
+
+    const manual = await checkTokenHarborAllowanceForOwner(
+      owner,
+      id,
+      afterResetAt,
+      afterResetFetch,
+    );
+    expect(manual.ok).toBe(true);
+    if (!manual.ok) return;
+    expect(manual.data.usedPct).toBe(0);
+    expect(manual.data.exhausted).toBe(false);
+    expect(manual.data.error).toBeNull();
+
     const row = (await listTokenHarborAccounts(owner, afterResetAt)).find(
       (item) => item.id === id,
     );
     expect(row?.allowanceUsedPct).toBe(0);
     expect(row?.allowanceExhausted).toBe(false);
+    // Разовая проверка не продлевает автопроверку.
+    expect(row?.allowanceTrackedUntil).toBe('2026-12-23T14:00:00.000Z');
+  });
+
+  it('автопроверка останавливается через 2 часа после активации', async () => {
+    const id = await makeKey('окно проверки', 'thk_live_allow_tracking');
+    await copyTokenHarborKey(owner, id, NOW);
+
+    const before = await runTokenHarborAllowanceSweep({
+      now: new Date('2026-12-23T13:59:00.000Z'),
+      fetchImpl: (async () => jsonResponse(freeTier)) as unknown as typeof fetch,
+      delayMs: 0,
+    });
+    expect(before).toMatchObject({ total: 1, checked: 1 });
+
+    const after = vi.fn(async () => jsonResponse(freeTier)) as unknown as typeof fetch;
+    const expired = await runTokenHarborAllowanceSweep({
+      now: new Date('2026-12-23T14:01:00.000Z'),
+      fetchImpl: after,
+      delayMs: 0,
+    });
+    expect(expired).toMatchObject({ total: 0, checked: 0 });
+    expect(after).not.toHaveBeenCalled();
+  });
+
+  it('ручная проверка при ошибке вендора пишет ошибку и не продлевает автопроверку', async () => {
+    const id = await makeKey('ручная ошибка', 'thk_live_allow_manual_error');
+    await copyTokenHarborKey(owner, id, NOW);
+    const checkedAt = new Date('2026-12-23T13:00:00.000Z');
+
+    const result = await checkTokenHarborAllowanceForOwner(
+      owner,
+      id,
+      checkedAt,
+      (async () => new Response('no', { status: 401 })) as unknown as typeof fetch,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.data.error).toBe('Ключ отклонён TokenHarbor (HTTP 401)');
+    expect(result.data.invalid).toBe(true);
+
+    const row = (await listTokenHarborAccounts(owner, checkedAt)).find(
+      (item) => item.id === id,
+    );
+    expect(row?.allowanceInvalid).toBe(true);
+    expect(row?.allowanceError).toContain('HTTP 401');
+    expect(row?.allowanceCheckedAt).toBe(checkedAt.toISOString());
+    expect(row?.allowanceTrackedUntil).toBe('2026-12-23T14:00:00.000Z');
   });
 
   it('после повторного копирования исчерпанный аккаунт проверяется один раз', async () => {

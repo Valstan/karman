@@ -18,6 +18,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import {
+  checkTokenHarborAllowanceAction,
   copyTokenHarborKeyAction,
   copyTokenHarborPasswordAction,
   createTokenHarborAccountAction,
@@ -251,6 +252,7 @@ export function TokenHarborPanel({
   const [adding, setAdding] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [copyingId, setCopyingId] = useState<number | null>(null);
+  const [checkingId, setCheckingId] = useState<number | null>(null);
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchText, setBatchText] = useState('');
   const [batchAdding, setBatchAdding] = useState(false);
@@ -488,6 +490,31 @@ export function TokenHarborPanel({
     setReceiptOpen(true);
     setCopyingId(null);
     setNow(new Date(data.usedAt));
+    router.refresh();
+  }
+
+  async function checkAllowance(id: number) {
+    if (checkingId !== null) return;
+    setCheckingId(id);
+    const result = await checkTokenHarborAllowanceAction(id);
+    setCheckingId(null);
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
+    }
+    if (!result.data) return;
+    const data = result.data;
+    if (data.error) {
+      toast.error(`Проверить не удалось: ${data.error}`);
+    } else if (data.usedPct !== null) {
+      if (data.usedPct >= 100) {
+        toast.error('Лимит исчерпан — осталось 0%');
+      } else {
+        toast.success(`Осталось ${100 - data.usedPct}% бесплатного лимита`);
+      }
+    } else {
+      toast.info(data.plan ?? 'Остаток не определён');
+    }
     router.refresh();
   }
 
@@ -864,6 +891,19 @@ export function TokenHarborPanel({
                         </p>
                       )}
                       <AllowanceBar account={account} now={now} />
+                      {windowActive && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {account.allowanceInvalid
+                            ? 'Автопроверка остановлена — ключ отклонён'
+                            : exhausted
+                              ? 'Автопроверка остановлена — лимит исчерпан'
+                              : account.allowanceTrackedUntil &&
+                                  new Date(account.allowanceTrackedUntil).getTime() >
+                                    now.getTime()
+                                ? `Автопроверка до ${formatMoscow(account.allowanceTrackedUntil)} (МСК)`
+                                : 'Автопроверка остановлена — нажми «Проверить», чтобы обновить остаток'}
+                        </p>
+                      )}
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <Button
@@ -885,6 +925,30 @@ export function TokenHarborPanel({
                           </>
                         ) : (
                           'Скопировать ключ'
+                        )}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={
+                          checkingId !== null ||
+                          busyId === account.id ||
+                          copyingId === account.id
+                        }
+                        onClick={() => checkAllowance(account.id)}
+                        title="Принудительно проверить остаток (одноразово; автопроверку не продлевает)"
+                      >
+                        {checkingId === account.id ? (
+                          <>
+                            <Loader2
+                              className="animate-spin motion-reduce:animate-none"
+                              aria-hidden="true"
+                            />
+                            Проверяю…
+                          </>
+                        ) : (
+                          'Проверить'
                         )}
                       </Button>
                       <Button
