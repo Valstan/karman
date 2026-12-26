@@ -311,6 +311,13 @@ useDefault = true
   targetRules = ["generic-api-key"]
   paths = ['''hotline.lint\.test\.ts$''']
 
+# TokenHarbor validation tests use fake thk_live_... keys to exercise the schema.
+# Allow only generic-api-key for that test file; custom rules still apply.
+[[allowlists]]
+  description = "TokenHarbor validation test fixtures (generic-api-key)"
+  targetRules = ["generic-api-key"]
+  paths = ['''lib/validation/tokenharbor\.test\.ts$''']
+
 # ── Глобальный allowlist ──────────────────────────────────────────────────────
 # Формат [[allowlists]] (множественный), а не устаревший [allowlist]: gitleaks 8.30
 # отказывается грузить конфиг, где встречаются оба сразу.

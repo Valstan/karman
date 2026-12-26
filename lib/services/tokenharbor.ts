@@ -309,6 +309,89 @@ export async function createTokenHarborAccounts(
   return { ok: true, data: { added, failed } };
 }
 
+export type TokenHarborUpdateResult =
+  | { ok: true; data: { id: number; name: string; keyChanged: boolean } }
+  | { ok: false; error: string };
+
+/**
+ * Изменить название и/или API-ключ аккаунта. Ключ шифруется с AAD,
+ * привязанным к имени (`tokenharbor:account:<uid>:<name>`), поэтому при
+ * переименовании его перешифровываем. Смена ключа сбрасывает данные проверки
+ * остатка и отметку «отклонён»: новый ключ проверится заново; окно и занятость
+ * не трогаем.
+ */
+export async function updateTokenHarborAccount(
+  user: SessionUser,
+  id: number,
+  input: { name: string; apiKey?: string },
+  now: Date = new Date(),
+): Promise<TokenHarborUpdateResult> {
+  const nowIso = now.toISOString();
+  const newName = input.name.trim();
+  const newKey = input.apiKey?.trim() ?? '';
+  const keyChanged = newKey.length > 0;
+
+  try {
+    return await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(tokenHarborAccount)
+      .where(and(eq(tokenHarborAccount.id, id), ownership(user, tokenHarborAccount.userId)))
+      .limit(1)
+      .for('update');
+    if (!row) return { ok: false, error: 'Ключ не найден' };
+
+    let plainKey: string;
+    try {
+      plainKey = keyChanged
+        ? newKey
+        : decryptSecret(
+            {
+              ciphertext: row.keyCiphertext,
+              iv: row.keyIv,
+              authTag: row.keyAuthTag,
+            },
+            tokenHarborAad(user.id, row.name),
+          );
+    } catch {
+      return { ok: false, error: 'Не удалось расшифровать текущий ключ' };
+    }
+
+    const encrypted = encryptSecret(plainKey, tokenHarborAad(user.id, newName));
+    const [updated] = await tx
+        .update(tokenHarborAccount)
+        .set({
+          name: newName,
+          keyCiphertext: encrypted.ciphertext,
+          keyIv: encrypted.iv,
+          keyAuthTag: encrypted.authTag,
+          ...(keyChanged
+            ? {
+                allowanceUsedPct: null,
+                allowanceExhausted: null,
+                allowanceResetAt: null,
+                allowancePlan: null,
+                allowanceCheckedAt: null,
+                allowanceError: null,
+                allowanceErrorAt: null,
+                allowanceInvalid: false,
+              }
+            : {}),
+          updatedAt: nowIso,
+        })
+        .where(eq(tokenHarborAccount.id, row.id))
+        .returning({ id: tokenHarborAccount.id });
+    if (!updated) return { ok: false, error: 'Не удалось сохранить аккаунт' };
+    return { ok: true, data: { id: updated.id, name: newName, keyChanged } };
+    });
+  } catch (e) {
+    if (isUniqueViolation(e)) {
+      return { ok: false, error: 'Ключ с таким названием уже есть в базе' };
+    }
+    throw e;
+  }
+}
+
 /** Есть ли уже сохранённый общий пароль (без расшифровки — для страницы). */
 export async function hasTokenHarborPassword(user: SessionUser): Promise<boolean> {
   const [row] = await db
