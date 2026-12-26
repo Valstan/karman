@@ -97,19 +97,30 @@ function remainingText(target: string, now: Date): string {
     .join(' ');
 }
 
-/** Тот же порядок, что на сервере: свободные сверху, затем ближайшие к освобождению. */
+/**
+ * Тот же порядок, что на сервере:
+ * 0 — свободные (не активированы) с остатком лимита,
+ * 1 — активированные с остатком,
+ * 2 — свободные исчерпанные,
+ * 3 — активированные исчерпанные.
+ * Внутри группы — больше остатка, затем свободные/занятые, затем имя.
+ */
 function sortAccounts(
   accounts: TokenHarborAccountView[],
   now: Date,
 ): TokenHarborAccountView[] {
   const nowMs = now.getTime();
+  const rank = (account: TokenHarborAccountView): number => {
+    const exhausted = isExhausted(account, now) ? 1 : 0;
+    const activated = isWindowActive(account.windowEndsAt, now) ? 1 : 0;
+    return (exhausted ? 2 : 0) + activated;
+  };
   return [...accounts].sort((a, b) => {
-    const aExhausted = isExhausted(a, now) ? 1 : 0;
-    const bExhausted = isExhausted(b, now) ? 1 : 0;
-    if (aExhausted !== bExhausted) return aExhausted - bExhausted;
-    const aWindow = isWindowActive(a.windowEndsAt, now) ? 0 : 1;
-    const bWindow = isWindowActive(b.windowEndsAt, now) ? 0 : 1;
-    if (aWindow !== bWindow) return aWindow - bWindow;
+    const rankDiff = rank(a) - rank(b);
+    if (rankDiff !== 0) return rankDiff;
+    const aPct = a.allowanceUsedPct ?? 101;
+    const bPct = b.allowanceUsedPct ?? 101;
+    if (aPct !== bPct) return aPct - bPct;
     const aFree = isAvailable(a.availableAt, nowMs) ? 0 : 1;
     const bFree = isAvailable(b.availableAt, nowMs) ? 0 : 1;
     if (aFree !== bFree) return aFree - bFree;
@@ -253,9 +264,8 @@ export function TokenHarborPanel({
   const hasPassword = passwordSet || passwordSaved;
   const [savingPassword, setSavingPassword] = useState(false);
   const [copyingPassword, setCopyingPassword] = useState(false);
-  const [projectDrafts, setProjectDrafts] = useState<Record<number, string>>(() =>
-    Object.fromEntries(accounts.map((account) => [account.id, account.project ?? ''])),
-  );
+  const [copyDialogId, setCopyDialogId] = useState<number | null>(null);
+  const [copyProject, setCopyProject] = useState('');
   const listRef = useRef<HTMLDivElement>(null);
   const previousTops = useRef(new Map<number, number>());
   const addFormRef = useRef<HTMLFormElement>(null);
@@ -275,9 +285,9 @@ export function TokenHarborPanel({
   }, [pinnedId, pinUntil]);
 
   /**
-   * FLIP для списка: карточка, закреплённая наверху, через минуту плавно
-   * уезжает на своё место, а остальные поднимаются. Без библиотеки: читаем
-   * позиции до перестановки (из прошлого рендера) и анимируем transform.
+   * FLIP для списка: после копирования/смены сортировки карточки плавно
+   * переезжают на новые места. Без библиотеки: читаем позиции до перестановки
+   * (из прошлого рендера) и анимируем transform.
    */
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -308,11 +318,7 @@ export function TokenHarborPanel({
     return { ...account, ...local };
   });
   const sortedAccounts = sortAccounts(effectiveAccounts, now);
-  const pinnedAccount =
-    pinnedId === null ? null : (sortedAccounts.find((account) => account.id === pinnedId) ?? null);
-  const orderedAccounts = pinnedAccount
-    ? [pinnedAccount, ...sortedAccounts.filter((account) => account.id !== pinnedAccount.id)]
-    : sortedAccounts;
+  const orderedAccounts = sortedAccounts;
   const inWindowCount = effectiveAccounts.filter((account) =>
     isWindowActive(account.windowEndsAt, now),
   ).length;
@@ -321,6 +327,23 @@ export function TokenHarborPanel({
   ).length;
   const lastTaken = latestTakenAccount(effectiveAccounts);
   const lastAdded = latestCreatedAccount(accounts);
+  const projectSuggestions = Array.from(
+    new Map(
+      [...stats.map((stat) => stat.project), ...accounts.map((account) => account.project ?? '')]
+        .map((project) => project.trim())
+        .filter((project) => project && project !== 'Без проекта')
+        .map((project) => [project.toLowerCase(), project] as const),
+    ).values(),
+  ).sort((a, b) => a.localeCompare(b, 'ru'));
+  const copyDialogAccount =
+    copyDialogId === null
+      ? null
+      : (effectiveAccounts.find((account) => account.id === copyDialogId) ?? null);
+
+  function openCopyDialog(account: TokenHarborAccountView) {
+    setCopyDialogId(account.id);
+    setCopyProject(account.project ?? '');
+  }
 
   async function addAccount(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -389,10 +412,9 @@ export function TokenHarborPanel({
     if (failed.length === 0) setBatchOpen(false);
   }
 
-  async function copyKey(id: number) {
+  async function copyKey(id: number, project: string) {
     if (copyingId !== null) return;
     const account = effectiveAccounts.find((item) => item.id === id);
-    const project = projectDrafts[id] ?? account?.project ?? '';
     setCopyingId(id);
     const result = await copyTokenHarborKeyAction(id, project);
     if (!result.ok) {
@@ -405,6 +427,7 @@ export function TokenHarborPanel({
       return;
     }
     const data = result.data;
+    setCopyDialogId(null);
     try {
       await navigator.clipboard.writeText(data.apiKey);
     } catch {
@@ -420,7 +443,6 @@ export function TokenHarborPanel({
           project: data.project,
         },
       }));
-      setProjectDrafts((previous) => ({ ...previous, [id]: data.project ?? '' }));
       setNow(new Date(data.usedAt));
       router.refresh();
       toast.error(
@@ -438,7 +460,6 @@ export function TokenHarborPanel({
         project: data.project,
       },
     }));
-    setProjectDrafts((previous) => ({ ...previous, [id]: data.project ?? '' }));
     setPinnedId(id);
     setPinUntil(new Date().getTime() + PIN_DURATION_MS);
     setCopyReceipt({
@@ -691,6 +712,10 @@ export function TokenHarborPanel({
           Всего аккаунтов: {effectiveAccounts.length} · в окне: {inWindowCount} · с
           остатком: {withRemainingCount}
         </p>
+        <p className="text-xs text-muted-foreground">
+          Сверху — свободные аккаунты с остатком лимита; затем активированные с
+          остатком; исчерпанные — внизу.
+        </p>
 
         {lastTaken?.usedAt && (
           <p
@@ -796,27 +821,6 @@ export function TokenHarborPanel({
                         </p>
                       )}
                       <AllowanceBar account={account} now={now} />
-                      <div className="mt-3 grid gap-2 sm:max-w-sm">
-                        <Label htmlFor={`tokenharbor-project-${account.id}`}>
-                          Проект активации
-                        </Label>
-                        <Input
-                          id={`tokenharbor-project-${account.id}`}
-                          value={projectDrafts[account.id] ?? account.project ?? ''}
-                          onChange={(event) =>
-                            setProjectDrafts((previous) => ({
-                              ...previous,
-                              [account.id]: event.target.value,
-                            }))
-                          }
-                          placeholder="сарафан, матрица РМЗ…"
-                          autoComplete="off"
-                          maxLength={120}
-                        />
-                        <p className="text-xs text-muted-foreground">
-                          Сохраняется при нажатии «Скопировать ключ».
-                        </p>
-                      </div>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <Button
@@ -825,8 +829,8 @@ export function TokenHarborPanel({
                         size="sm"
                         className="min-w-40 transition-[transform,background-color,color,opacity] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
                         disabled={copyingId !== null || busyId === account.id}
-                        onClick={() => copyKey(account.id)}
-                        title="Скопировать API-ключ. Окно 7 суток + 1 час не сбрасывается, если уже идёт"
+                        onClick={() => openCopyDialog(account)}
+                        title="Скопировать API-ключ; спросит проект. Окно 7 суток + 1 час не сбрасывается, если уже идёт"
                       >
                         {copyingId === account.id ? (
                           <>
@@ -906,6 +910,73 @@ export function TokenHarborPanel({
           </section>
         </div>
       </div>
+
+      <Dialog
+        open={copyDialogId !== null}
+        onOpenChange={(open) => {
+          if (!open) setCopyDialogId(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Куда будешь использовать ключ?</DialogTitle>
+            <DialogDescription>
+              {copyDialogAccount
+                ? `Аккаунт «${copyDialogAccount.name}». Укажи проект — он сохранится вместе с активацией.`
+                : 'Укажи проект — он сохранится вместе с активацией.'}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2">
+            <Label htmlFor="tokenharbor-copy-project">Проект</Label>
+            <Input
+              id="tokenharbor-copy-project"
+              list="tokenharbor-project-suggestions"
+              value={copyProject}
+              onChange={(event) => setCopyProject(event.target.value)}
+              placeholder="Например, сарафан"
+              autoComplete="off"
+              maxLength={120}
+              autoFocus
+            />
+            <datalist id="tokenharbor-project-suggestions">
+              {projectSuggestions.map((project) => (
+                <option key={project} value={project} />
+              ))}
+            </datalist>
+            <p className="text-xs text-muted-foreground">
+              {projectSuggestions.length > 0
+                ? 'В выпадающем списке — проекты, которые уже вводили раньше.'
+                : 'Сохранённых названий пока нет — введи новое.'}
+            </p>
+          </div>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="outline">
+                Отмена
+              </Button>
+            </DialogClose>
+            <Button
+              type="button"
+              disabled={copyingId !== null}
+              onClick={() => {
+                if (copyDialogId !== null) void copyKey(copyDialogId, copyProject);
+              }}
+            >
+              {copyingId !== null ? (
+                <>
+                  <Loader2
+                    className="animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                  Копирую…
+                </>
+              ) : (
+                'Скопировать ключ'
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={receiptOpen} onOpenChange={setReceiptOpen}>
         <DialogContent showCloseButton={false}>

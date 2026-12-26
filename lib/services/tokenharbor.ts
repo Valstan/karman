@@ -230,13 +230,17 @@ export async function listTokenHarborAccounts(
   }));
 
   const nowMs = now.getTime();
+  const rank = (account: TokenHarborAccountView): number => {
+    const exhausted = effectiveTokenHarborExhausted(account, nowMs) ? 1 : 0;
+    const activated = isTokenHarborWindowActive(account.windowEndsAt, nowMs) ? 1 : 0;
+    return (exhausted ? 2 : 0) + activated;
+  };
   return normalized.sort((a, b) => {
-    const aExhausted = effectiveTokenHarborExhausted(a, nowMs) ? 1 : 0;
-    const bExhausted = effectiveTokenHarborExhausted(b, nowMs) ? 1 : 0;
-    if (aExhausted !== bExhausted) return aExhausted - bExhausted;
-    const aWindow = isTokenHarborWindowActive(a.windowEndsAt, nowMs) ? 0 : 1;
-    const bWindow = isTokenHarborWindowActive(b.windowEndsAt, nowMs) ? 0 : 1;
-    if (aWindow !== bWindow) return aWindow - bWindow;
+    const rankDiff = rank(a) - rank(b);
+    if (rankDiff !== 0) return rankDiff;
+    const aPct = a.allowanceUsedPct ?? 101;
+    const bPct = b.allowanceUsedPct ?? 101;
+    if (aPct !== bPct) return aPct - bPct;
     const aFree = isTokenHarborAvailable(a.availableAt, nowMs) ? 0 : 1;
     const bFree = isTokenHarborAvailable(b.availableAt, nowMs) ? 0 : 1;
     if (aFree !== bFree) return aFree - bFree;

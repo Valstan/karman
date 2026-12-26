@@ -116,7 +116,7 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
     }
   });
 
-  it('держит двухколоночную сетку и ставит неисчерпанные аккаунты выше исчерпанных', () => {
+  it('держит сетку, ставит свободные аккаунты с остатком выше активированных и исчерпанных', () => {
     const activeOk: TokenHarborAccountView = {
       ...active,
       id: 10,
@@ -161,5 +161,6 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
     expect(html).toContain('lg:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]');
     expect(html.indexOf('активный-ок')).toBeLessThan(html.indexOf('активный-исчерпан'));
     expect(html.indexOf('свободный-ок')).toBeLessThan(html.indexOf('свободный-исчерпан'));
+    expect(html.indexOf('свободный-ок')).toBeLessThan(html.indexOf('активный-ок'));
   });
 });
