@@ -24,6 +24,7 @@ import {
   createTokenHarborAccountsAction,
   releaseTokenHarborAccountAction,
   saveTokenHarborPasswordAction,
+  updateTokenHarborAccountAction,
 } from '@/lib/actions/tokenharbor';
 import type {
   TokenHarborAccountView,
@@ -266,6 +267,10 @@ export function TokenHarborPanel({
   const [copyingPassword, setCopyingPassword] = useState(false);
   const [copyDialogId, setCopyDialogId] = useState<number | null>(null);
   const [copyProject, setCopyProject] = useState('');
+  const [editAccountId, setEditAccountId] = useState<number | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editApiKey, setEditApiKey] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const previousTops = useRef(new Map<number, number>());
   const addFormRef = useRef<HTMLFormElement>(null);
@@ -339,10 +344,20 @@ export function TokenHarborPanel({
     copyDialogId === null
       ? null
       : (effectiveAccounts.find((account) => account.id === copyDialogId) ?? null);
+  const editAccount =
+    editAccountId === null
+      ? null
+      : (effectiveAccounts.find((account) => account.id === editAccountId) ?? null);
 
   function openCopyDialog(account: TokenHarborAccountView) {
     setCopyDialogId(account.id);
     setCopyProject(account.project ?? '');
+  }
+
+  function openEditDialog(account: TokenHarborAccountView) {
+    setEditAccountId(account.id);
+    setEditName(account.name);
+    setEditApiKey('');
   }
 
   async function addAccount(event: React.FormEvent<HTMLFormElement>) {
@@ -492,6 +507,34 @@ export function TokenHarborPanel({
     setPasswordInput('');
     setPasswordSaved(true);
     toast.success('Пароль сохранён');
+    router.refresh();
+  }
+
+  async function saveEdit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (editAccountId === null || savingEdit) return;
+    if (!editName.trim()) {
+      toast.error('Введите название');
+      return;
+    }
+    setSavingEdit(true);
+    const result = await updateTokenHarborAccountAction(editAccountId, {
+      name: editName,
+      apiKey: editApiKey,
+    });
+    setSavingEdit(false);
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
+    }
+    setEditAccountId(null);
+    setEditName('');
+    setEditApiKey('');
+    toast.success(
+      result.data?.keyChanged
+        ? 'Аккаунт сохранён; новый ключ проверится заново'
+        : 'Аккаунт сохранён',
+    );
     router.refresh();
   }
 
@@ -857,6 +900,16 @@ export function TokenHarborPanel({
                       >
                         {busyId === account.id ? 'Освобождаю…' : 'Освободить'}
                       </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busyId === account.id || copyingId === account.id}
+                        onClick={() => openEditDialog(account)}
+                        title="Изменить название или API-ключ"
+                      >
+                        Изменить
+                      </Button>
                     </div>
                   </div>
                 </article>
@@ -910,6 +963,65 @@ export function TokenHarborPanel({
           </section>
         </div>
       </div>
+
+      <Dialog
+        open={editAccountId !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditAccountId(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Изменить аккаунт</DialogTitle>
+            <DialogDescription>
+              {editAccount
+                ? `Аккаунт «${editAccount.name}». Можно поменять название и/или API-ключ.`
+                : 'Можно поменять название и/или API-ключ.'}{' '}
+              Пустое поле ключа — оставить текущий.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={saveEdit} className="grid gap-4" autoComplete="off">
+            <div className="grid gap-2">
+              <Label htmlFor="tokenharbor-edit-name">Название</Label>
+              <Input
+                id="tokenharbor-edit-name"
+                value={editName}
+                onChange={(event) => setEditName(event.target.value)}
+                autoComplete="off"
+                maxLength={120}
+                required
+                autoFocus
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="tokenharbor-edit-key">Новый API-ключ</Label>
+              <Input
+                id="tokenharbor-edit-key"
+                type="password"
+                value={editApiKey}
+                onChange={(event) => setEditApiKey(event.target.value)}
+                placeholder="Оставьте пустым, чтобы не менять"
+                autoComplete="new-password"
+              />
+              <p className="text-xs text-muted-foreground">
+                Если вставить новый ключ, отметка «Ключ отклонён» и старый остаток
+                сбросятся — ключ проверится заново. Окно 7 суток и занятость не
+                сбрасываются; при необходимости нажмите «Освободить».
+              </p>
+            </div>
+            <DialogFooter>
+              <DialogClose asChild>
+                <Button type="button" variant="outline">
+                  Отмена
+                </Button>
+              </DialogClose>
+              <Button type="submit" disabled={savingEdit}>
+                {savingEdit ? 'Сохраняю…' : 'Сохранить'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={copyDialogId !== null}

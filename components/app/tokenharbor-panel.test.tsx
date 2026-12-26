@@ -90,6 +90,7 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
     expect(html).toContain('role="progressbar"');
     expect(html).toContain('aria-valuenow="48"');
     expect(html).toContain('Скопировать пароль');
+    expect(html).toContain('Изменить');
     expect(html).toContain('Статистика по проектам');
     expect(html).toContain('сейчас в окне');
   });

@@ -6,6 +6,7 @@ import {
   tokenHarborCreateSchema,
   tokenHarborPasswordSchema,
   tokenHarborProjectSchema,
+  tokenHarborUpdateSchema,
 } from '@/lib/validation/tokenharbor';
 import { idValue } from '@/lib/validation/common';
 import {
@@ -15,6 +16,7 @@ import {
   getTokenHarborPassword,
   releaseTokenHarborAccount,
   setTokenHarborPassword,
+  updateTokenHarborAccount,
 } from '@/lib/services/tokenharbor';
 import { currentUserOrNull, revalidateAll, type ActionResult } from './_internal';
 
@@ -55,6 +57,26 @@ export async function createTokenHarborAccountsAction(
   const result = await createTokenHarborAccounts(user, list.items);
   if (!result.ok) return { ok: false, error: result.error };
   if (result.data.added > 0) revalidateAll();
+  return { ok: true, data: result.data };
+}
+
+/** Изменить название и/или API-ключ аккаунта. Пустой ключ — не менять. */
+export async function updateTokenHarborAccountAction(
+  id: number,
+  values: unknown,
+): Promise<ActionResult<{ id: number; name: string; keyChanged: boolean }>> {
+  const user = await currentUserOrNull();
+  if (!user) return { ok: false, error: 'Требуется авторизация' };
+  if (!user.isSuperuser) return { ok: false, error: 'Недостаточно прав' };
+  const parsedId = idValue().safeParse(id);
+  if (!parsedId.success) return { ok: false, error: 'Некорректный id' };
+  const parsed = tokenHarborUpdateSchema.safeParse(values);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? 'Некорректные данные' };
+  }
+  const result = await updateTokenHarborAccount(user, parsedId.data, parsed.data);
+  if (!result.ok) return { ok: false, error: result.error };
+  revalidateAll();
   return { ok: true, data: result.data };
 }
 

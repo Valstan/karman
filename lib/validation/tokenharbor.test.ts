@@ -4,6 +4,7 @@ import {
   TOKENHARBOR_BATCH_MAX,
   tokenHarborPasswordSchema,
   tokenHarborProjectSchema,
+  tokenHarborUpdateSchema,
 } from './tokenharbor';
 
 const key = (n: number) => `thk_live_test_key_${n}`;
@@ -102,5 +103,27 @@ describe('TokenHarbor: проект и общий пароль', () => {
     expect(tokenHarborPasswordSchema.safeParse({ password: 'x'.repeat(501) }).success).toBe(
       false,
     );
+  });
+});
+
+describe('TokenHarbor: редактирование аккаунта', () => {
+  it('название обязательно, ключ можно не менять', () => {
+    expect(tokenHarborUpdateSchema.safeParse({ name: 'новое', apiKey: '' }).success).toBe(true);
+    expect(tokenHarborUpdateSchema.safeParse({ name: 'новое' }).success).toBe(true);
+    expect(tokenHarborUpdateSchema.safeParse({ name: '   ', apiKey: '' }).success).toBe(false);
+  });
+
+  it('новый ключ проверяется теми же правилами, что при добавлении', () => {
+    expect(
+      tokenHarborUpdateSchema.safeParse({ name: 'новое', apiKey: 'short' }).success,
+    ).toBe(false);
+    expect(
+      tokenHarborUpdateSchema.safeParse({ name: 'новое', apiKey: 'bad key with spaces' })
+        .success,
+    ).toBe(false);
+    expect(
+      tokenHarborUpdateSchema.safeParse({ name: 'новое', apiKey: 'thk_live_valid_key_123' })
+        .success,
+    ).toBe(true);
   });
 });

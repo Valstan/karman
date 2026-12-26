@@ -8,21 +8,52 @@ import { z } from 'zod';
  * копируется в буфер как есть, и случайный перевод строки из письма не должен
  * попасть в секрет.
  */
+const tokenHarborNameSchema = z
+  .string()
+  .trim()
+  .min(1, 'Введите название ключа')
+  .max(120, 'Название — не длиннее 120 символов');
+
+const tokenHarborKeySchema = z
+  .string()
+  .trim()
+  .min(8, 'Введите API-ключ')
+  .max(500, 'API-ключ слишком длинный')
+  .regex(/^\S+$/, 'API-ключ не должен содержать пробелы');
+
 export const tokenHarborCreateSchema = z.object({
+  name: tokenHarborNameSchema,
+  apiKey: tokenHarborKeySchema,
+});
+
+export type TokenHarborCreateInput = z.infer<typeof tokenHarborCreateSchema>;
+
+/**
+ * Изменение аккаунта: название обязательно, ключ — необязателен. Пустая
+ * строка ключа означает «оставить текущий»; непустая — заменить.
+ */
+export const tokenHarborUpdateSchema = z.object({
+  // Поля правки написаны явно, а не ссылками на схемы создания: в Zod v4
+  // наследование не снимает .default(), и «не передали» ≠ «стёрли».
   name: z
     .string()
     .trim()
     .min(1, 'Введите название ключа')
     .max(120, 'Название — не длиннее 120 символов'),
   apiKey: z
-    .string()
-    .trim()
-    .min(8, 'Введите API-ключ')
-    .max(500, 'API-ключ слишком длинный')
-    .regex(/^\S+$/, 'API-ключ не должен содержать пробелы'),
+    .union([
+      z
+        .string()
+        .trim()
+        .min(8, 'Введите API-ключ')
+        .max(500, 'API-ключ слишком длинный')
+        .regex(/^\S+$/, 'API-ключ не должен содержать пробелы'),
+      z.literal(''),
+    ])
+    .optional(),
 });
 
-export type TokenHarborCreateInput = z.infer<typeof tokenHarborCreateSchema>;
+export type TokenHarborUpdateInput = z.infer<typeof tokenHarborUpdateSchema>;
 
 /**
  * Проект активации — свободный текст (сарафан, матрица РМЗ, …). Пустая
