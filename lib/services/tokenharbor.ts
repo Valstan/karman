@@ -53,6 +53,9 @@ export const TOKENHARBOR_ALLOWANCE_CONCURRENCY = 1;
 export const TOKENHARBOR_ALLOWANCE_DELAY_MS = 1_000;
 // После ошибки (в том числе 429) не долбим аккаунт 15 минут.
 export const TOKENHARBOR_ALLOWANCE_ERROR_BACKOFF_MS = 15 * 60 * 1000;
+// Автопроверка остатка — не дольше 2 часов после активации (в пределах
+// просьбы владельца «не дольше 3 часов»; за 2 часа не истратили — забыли).
+export const TOKENHARBOR_ALLOWANCE_TRACKING_MS = 2 * 60 * 60 * 1000;
 /** Произвольная константа advisory-lock: один обход остатков за раз. */
 export const TOKENHARBOR_ALLOWANCE_LOCK_KEY = 738_202;
 
@@ -140,6 +143,7 @@ export type TokenHarborAccountView = {
   allowanceUsedPct: number | null;
   allowanceExhausted: boolean | null;
   allowanceResetAt: string | null;
+  allowanceTrackedUntil: string | null;
   allowancePlan: string | null;
   allowanceCheckedAt: string | null;
   allowanceError: string | null;
@@ -207,6 +211,7 @@ export async function listTokenHarborAccounts(
       allowanceUsedPct: tokenHarborAccount.allowanceUsedPct,
       allowanceExhausted: tokenHarborAccount.allowanceExhausted,
       allowanceResetAt: tokenHarborAccount.allowanceResetAt,
+      allowanceTrackedUntil: tokenHarborAccount.allowanceTrackedUntil,
       allowancePlan: tokenHarborAccount.allowancePlan,
       allowanceCheckedAt: tokenHarborAccount.allowanceCheckedAt,
       allowanceError: tokenHarborAccount.allowanceError,
@@ -224,6 +229,7 @@ export async function listTokenHarborAccounts(
     windowStartedAt: isoOrNull(row.windowStartedAt),
     windowEndsAt: isoOrNull(row.windowEndsAt),
     allowanceResetAt: isoOrNull(row.allowanceResetAt),
+    allowanceTrackedUntil: isoOrNull(row.allowanceTrackedUntil),
     allowanceCheckedAt: isoOrNull(row.allowanceCheckedAt),
     allowanceErrorAt: isoOrNull(row.allowanceErrorAt),
     createdAt: isoOrNull(row.createdAt) ?? row.createdAt,
@@ -375,6 +381,9 @@ export async function updateTokenHarborAccount(
                 allowanceError: null,
                 allowanceErrorAt: null,
                 allowanceInvalid: false,
+                allowanceTrackedUntil: new Date(
+                  now.getTime() + TOKENHARBOR_ALLOWANCE_TRACKING_MS,
+                ).toISOString(),
               }
             : {}),
           updatedAt: nowIso,
@@ -582,6 +591,9 @@ export async function copyTokenHarborKey(
         windowStartedAt,
         windowEndsAt,
         project: nextProject,
+        allowanceTrackedUntil: new Date(
+          now.getTime() + TOKENHARBOR_ALLOWANCE_TRACKING_MS,
+        ).toISOString(),
         ...allowancePatch,
         updatedAt: nowIso,
       })
@@ -749,6 +761,9 @@ export async function issueTokenHarborKeyForOwner(
 ): Promise<TokenHarborOffer | TokenHarborMachineError> {
   const now = input.now ?? new Date();
   const nowIso = now.toISOString();
+  const trackingUntil = new Date(
+    now.getTime() + TOKENHARBOR_ALLOWANCE_TRACKING_MS,
+  ).toISOString();
   const consumer = tokenHarborConsumer(input.consumer, 'room');
   const currentAccountId = input.currentAccountId ?? null;
 
@@ -778,6 +793,10 @@ export async function issueTokenHarborKeyForOwner(
         ? existingWindowEnd!
         : tokenHarborAvailableAt(nowIso);
       const projectChanged = (current.project ?? '') !== consumer;
+      const rearmTracking =
+        !windowActive ||
+        projectChanged ||
+        isTokenHarborAvailable(current.availableAt, now);
       const allowancePatch = windowActive
         ? {}
         : {
@@ -799,6 +818,7 @@ export async function issueTokenHarborKeyForOwner(
           windowStartedAt,
           windowEndsAt,
           project: consumer,
+          ...(rearmTracking ? { allowanceTrackedUntil: trackingUntil } : {}),
           ...allowancePatch,
           updatedAt: nowIso,
         })
@@ -885,6 +905,7 @@ export async function issueTokenHarborKeyForOwner(
         windowStartedAt,
         windowEndsAt,
         project: consumer,
+        allowanceTrackedUntil: trackingUntil,
         ...allowancePatch,
         updatedAt: nowIso,
       })
@@ -1309,6 +1330,33 @@ async function recordAllowanceError(
     .where(eq(tokenHarborAccount.id, accountId));
 }
 
+async function applyAllowanceSuccess(
+  accountId: number,
+  data: TokenHarborAllowance,
+  nowIso: string,
+  extra: {
+    windowStartedAt?: string;
+    windowEndsAt?: string;
+    availableAt?: string;
+  } = {},
+): Promise<void> {
+  await db
+    .update(tokenHarborAccount)
+    .set({
+      ...extra,
+      allowanceUsedPct: data.usedPct,
+      allowanceExhausted: data.exhausted,
+      allowanceResetAt: data.resetAt,
+      allowancePlan: data.plan,
+      allowanceCheckedAt: nowIso,
+      allowanceError: null,
+      allowanceErrorAt: null,
+      allowanceInvalid: false,
+      updatedAt: nowIso,
+    })
+    .where(eq(tokenHarborAccount.id, accountId));
+}
+
 /**
  * Обход только тех аккаунтов, у которых сейчас идёт окно и есть что проверять:
  * лимит не исчерпан, ключ не отклонён, нет свежей ошибки. Исчерпанный аккаунт
@@ -1393,6 +1441,8 @@ export async function runTokenHarborAllowanceSweep(
       and(
         isNotNull(tokenHarborAccount.windowEndsAt),
         gt(tokenHarborAccount.windowEndsAt, nowIso),
+        isNotNull(tokenHarborAccount.allowanceTrackedUntil),
+        gt(tokenHarborAccount.allowanceTrackedUntil, nowIso),
         or(isNull(tokenHarborAccount.allowanceCheckedAt), recurring),
       ),
     )
@@ -1462,21 +1512,7 @@ export async function runTokenHarborAllowanceSweep(
           }
         }
 
-        await db
-          .update(tokenHarborAccount)
-          .set({
-            ...windowPatch,
-            allowanceUsedPct: result.data.usedPct,
-            allowanceExhausted: result.data.exhausted,
-            allowanceResetAt: result.data.resetAt,
-            allowancePlan: result.data.plan,
-            allowanceCheckedAt: nowIso,
-            allowanceError: null,
-            allowanceErrorAt: null,
-            allowanceInvalid: false,
-            updatedAt: nowIso,
-          })
-          .where(eq(tokenHarborAccount.id, row.id));
+        await applyAllowanceSuccess(row.id, result.data, nowIso, windowPatch);
         checked += 1;
         updated += 1;
       } finally {
@@ -1496,6 +1532,93 @@ export async function runTokenHarborAllowanceSweep(
     failed,
     skipped: 0,
     locked: false,
+  };
+}
+
+export type TokenHarborManualCheckResult =
+  | {
+      ok: true;
+      data: {
+        usedPct: number | null;
+        exhausted: boolean | null;
+        resetAt: string | null;
+        plan: string | null;
+        checkedAt: string;
+        error: string | null;
+        invalid: boolean;
+      };
+    }
+  | { ok: false; error: string };
+
+/**
+ * Разовая принудительная проверка остатка по кнопке «Проверить». Работает
+ * независимо от `allowance_tracked_until` (автопроверка уже могла остановиться),
+ * но саму метку не двигает и окно/занятость не трогает. Ошибка вендора
+ * записывается в allowance-поля и возвращается в `data.error`.
+ */
+export async function checkTokenHarborAllowanceForOwner(
+  user: SessionUser,
+  id: number,
+  now: Date = new Date(),
+  fetchImpl: typeof fetch = fetch,
+): Promise<TokenHarborManualCheckResult> {
+  const nowIso = now.toISOString();
+  const [row] = await db
+    .select()
+    .from(tokenHarborAccount)
+    .where(and(eq(tokenHarborAccount.id, id), ownership(user, tokenHarborAccount.userId)))
+    .limit(1);
+  if (!row) return { ok: false, error: 'Ключ не найден' };
+
+  let apiKey: string;
+  try {
+    apiKey = decryptSecret(
+      {
+        ciphertext: row.keyCiphertext,
+        iv: row.keyIv,
+        authTag: row.keyAuthTag,
+      },
+      tokenHarborAad(user.id, row.name),
+    );
+  } catch {
+    await recordAllowanceError(row.id, 'Не удалось расшифровать ключ', nowIso);
+    return { ok: false, error: 'Не удалось расшифровать ключ' };
+  }
+
+  const result = await fetchTokenHarborAllowance(apiKey, fetchImpl);
+  if (!result.ok) {
+    await recordAllowanceError(
+      row.id,
+      result.error,
+      nowIso,
+      result.status === 401 || result.status === 403,
+    );
+    return {
+      ok: true,
+      data: {
+        usedPct: row.allowanceUsedPct,
+        exhausted: row.allowanceExhausted,
+        resetAt: isoOrNull(row.allowanceResetAt),
+        plan: row.allowancePlan,
+        checkedAt: nowIso,
+        error: result.error,
+        invalid: row.allowanceInvalid || result.status === 401 || result.status === 403,
+      },
+    };
+  }
+
+  await applyAllowanceSuccess(row.id, result.data, nowIso);
+  return {
+    ok: true,
+    data: {
+      usedPct: result.data.usedPct,
+      exhausted: result.data.exhausted,
+      resetAt: result.data.resetAt,
+      plan: result.data.plan,
+      checkedAt: nowIso,
+      error: null,
+      invalid: false,
+    },
   };
 }
 

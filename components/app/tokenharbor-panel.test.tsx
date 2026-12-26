@@ -16,6 +16,7 @@ const base = {
   allowanceUsedPct: null,
   allowanceExhausted: null,
   allowanceResetAt: null,
+  allowanceTrackedUntil: null,
   allowancePlan: null,
   allowanceCheckedAt: null,
   allowanceError: null,
@@ -59,6 +60,7 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
     allowanceUsedPct: 48,
     allowanceExhausted: false,
     allowanceResetAt: '2026-12-30T10:00:00.000Z',
+    allowanceTrackedUntil: '2026-12-23T15:00:00.000Z',
     allowancePlan: 'Free tier',
     allowanceCheckedAt: '2026-12-23T12:55:00.000Z',
     allowanceError: null,
@@ -91,6 +93,7 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
     expect(html).toContain('aria-valuenow="48"');
     expect(html).toContain('Скопировать пароль');
     expect(html).toContain('Изменить');
+    expect(html).toContain('Принудительно проверить остаток');
     expect(html).toContain('Статистика по проектам');
     expect(html).toContain('сейчас в окне');
   });
