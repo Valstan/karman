@@ -122,8 +122,7 @@ describe('TokenHarbor: редактирование аккаунта', () => {
         .success,
     ).toBe(false);
     expect(
-      tokenHarborUpdateSchema.safeParse({ name: 'новое', apiKey: 'thk_live_valid_key_123' })
-        .success,
+      tokenHarborUpdateSchema.safeParse({ name: 'новое', apiKey: key(1) }).success,
     ).toBe(true);
   });
 });
