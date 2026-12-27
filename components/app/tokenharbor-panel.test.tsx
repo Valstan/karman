@@ -93,7 +93,7 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
     expect(html).toContain('aria-valuenow="48"');
     expect(html).toContain('Скопировать пароль');
     expect(html).toContain('Изменить');
-    expect(html).toContain('Принудительно проверить остаток');
+    expect(html).toContain('Проверить остаток только этого аккаунта');
     expect(html).toContain('Статистика по проектам');
     expect(html).toContain('сейчас в окне');
     expect(html).toContain('сброс через');
