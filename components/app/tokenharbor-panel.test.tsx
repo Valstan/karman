@@ -173,8 +173,8 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
     );
     expect(html).toContain('lg:grid-cols-[minmax(0,1fr)_360px]');
     expect(html).not.toContain('row-span-2');
-    expect(html).toContain('order-first flex flex-wrap gap-2');
-    expect(html).toContain('order-last min-w-0');
+    expect(html).not.toContain('order-first');
+    expect(html).not.toContain('order-last');
     expect(html.indexOf('>Статистика по проектам<')).toBeLessThan(
       html.indexOf('>Аккаунты<'),
     );
@@ -186,6 +186,24 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
     );
     expect(listHtml.indexOf('свободный-исчерпан')).toBeLessThan(
       listHtml.indexOf('активный-исчерпан'),
+    );
+    const cardClasses = [...html.matchAll(/<article[^>]*class="([^"]*)"/g)].map(
+      (match) => match[1],
+    );
+    expect(cardClasses).toHaveLength(5);
+    expect(cardClasses[0]).toContain('bg-muted');
+    expect(cardClasses[1]).toContain('bg-card');
+    expect(cardClasses[2]).toContain('bg-muted');
+    expect(cardClasses[3]).toContain('bg-card');
+    expect(cardClasses[4]).toContain('bg-muted');
+
+    const firstCardStart = listHtml.indexOf('<article');
+    const firstCardHtml = listHtml.slice(
+      firstCardStart,
+      listHtml.indexOf('</article>', firstCardStart),
+    );
+    expect(firstCardHtml.indexOf('Проект:')).toBeLessThan(
+      firstCardHtml.indexOf('Скопировать ключ'),
     );
   });
 
