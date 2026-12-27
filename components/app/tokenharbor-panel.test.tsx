@@ -96,6 +96,13 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
     expect(html).toContain('Принудительно проверить остаток');
     expect(html).toContain('Статистика по проектам');
     expect(html).toContain('сейчас в окне');
+    expect(html).toContain('сброс через');
+    expect(html).toContain('Free tier · проверка');
+    expect(html).not.toContain('Последнее копирование:');
+    expect(html).not.toContain('Сброс лимита TokenHarbor:');
+    expect(html).not.toContain('В окне 7 суток');
+    expect(html).not.toContain('Автопроверка');
+    expect(html).not.toContain('(МСК)');
   });
 
   it('показывает исчерпанный лимит, но кнопку копирования не прячет', () => {
@@ -113,6 +120,8 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
     );
     expect(html).toContain('Лимит исчерпан');
     expect(html).toContain('Скопировать ключ');
+    expect(html).not.toContain('Лимит исчерпан — проверка остановлена');
+    expect(html).not.toContain('Автопроверка остановлена');
     const copyButtons = html.match(/<button[^>]*>[^<]*Скопировать ключ<\/button>/g) ?? [];
     expect(copyButtons.length).toBeGreaterThan(0);
     for (const button of copyButtons) {
@@ -162,7 +171,13 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
         serverNow="2026-12-23T13:00:00.000Z"
       />,
     );
-    expect(html).toContain('lg:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]');
+    expect(html).toContain('lg:grid-cols-[minmax(0,1fr)_360px]');
+    expect(html).not.toContain('row-span-2');
+    expect(html).toContain('order-first flex flex-wrap gap-2');
+    expect(html).toContain('order-last min-w-0');
+    expect(html.indexOf('>Статистика по проектам<')).toBeLessThan(
+      html.indexOf('>Аккаунты<'),
+    );
     expect(html.indexOf('активный-ок')).toBeLessThan(html.indexOf('активный-исчерпан'));
     expect(html.indexOf('свободный-ок')).toBeLessThan(html.indexOf('свободный-исчерпан'));
     expect(html.indexOf('свободный-ок')).toBeLessThan(html.indexOf('активный-ок'));
