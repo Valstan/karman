@@ -355,3 +355,30 @@ describe('TokenHarbor: редактирование аккаунта', () => {
     });
   });
 });
+
+describe('TokenHarbor: порядок списка', () => {
+  it('сверху активированные по свежести, затем свободные, исчерпанные внизу', async () => {
+    const oldId = await makeKey('старый активный', 'order-old');
+    const freshId = await makeKey('свежий активный', 'order-fresh');
+    const freeId = await makeKey('свободный', 'order-free');
+    const exhaustedId = await makeKey('исчерпанный активный', 'order-exhausted');
+
+    await copyTokenHarborKey(owner, oldId, new Date('2026-12-23T09:00:00.000Z'));
+    await copyTokenHarborKey(owner, freshId, new Date('2026-12-23T11:00:00.000Z'));
+    await copyTokenHarborKey(owner, exhaustedId, new Date('2026-12-23T10:30:00.000Z'));
+    await refs.current!
+      .update(tokenHarborAccount)
+      .set({
+        allowanceUsedPct: 100,
+        allowanceExhausted: true,
+        allowanceResetAt: WINDOW_END,
+      })
+      .where(eq(tokenHarborAccount.id, exhaustedId));
+
+    const accounts = await listTokenHarborAccounts(owner, new Date('2026-12-23T12:00:00.000Z'));
+    const order = accounts
+      .filter((account) => [oldId, freshId, freeId, exhaustedId].includes(account.id))
+      .map((account) => account.id);
+    expect(order).toEqual([freshId, oldId, freeId, exhaustedId]);
+  });
+});

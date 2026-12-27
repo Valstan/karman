@@ -101,11 +101,12 @@ function remainingText(target: string, now: Date): string {
 
 /**
  * Тот же порядок, что на сервере:
- * 0 — свободные (не активированы) с остатком лимита,
- * 1 — активированные с остатком,
+ * 0 — активированные с остатком (свежие по времени активации выше),
+ * 1 — свободные (не активированы) с остатком лимита,
  * 2 — свободные исчерпанные,
- * 3 — активированные исчерпанные.
- * Внутри группы — больше остатка, затем свободные/занятые, затем имя.
+ * 3 — активированные исчерпанные (свежие по времени активации выше).
+ * Внутри группы после свежести — больше остатка, затем свободные/занятые,
+ * затем имя.
  */
 function sortAccounts(
   accounts: TokenHarborAccountView[],
@@ -113,13 +114,27 @@ function sortAccounts(
 ): TokenHarborAccountView[] {
   const nowMs = now.getTime();
   const rank = (account: TokenHarborAccountView): number => {
-    const exhausted = isExhausted(account, now) ? 1 : 0;
-    const activated = isWindowActive(account.windowEndsAt, now) ? 1 : 0;
-    return (exhausted ? 2 : 0) + activated;
+    const exhausted = isExhausted(account, now);
+    const activated = isWindowActive(account.windowEndsAt, now);
+    if (activated) return exhausted ? 3 : 0;
+    return exhausted ? 2 : 1;
+  };
+  const activationTime = (account: TokenHarborAccountView): number => {
+    const value = account.usedAt ?? account.windowStartedAt;
+    if (!value) return 0;
+    const ms = new Date(value).getTime();
+    return Number.isFinite(ms) ? ms : 0;
   };
   return [...accounts].sort((a, b) => {
-    const rankDiff = rank(a) - rank(b);
+    const aRank = rank(a);
+    const bRank = rank(b);
+    const rankDiff = aRank - bRank;
     if (rankDiff !== 0) return rankDiff;
+    if (aRank === 0 || aRank === 3) {
+      const aAt = activationTime(a);
+      const bAt = activationTime(b);
+      if (aAt !== bAt) return bAt - aAt;
+    }
     const aPct = a.allowanceUsedPct ?? 101;
     const bPct = b.allowanceUsedPct ?? 101;
     if (aPct !== bPct) return aPct - bPct;

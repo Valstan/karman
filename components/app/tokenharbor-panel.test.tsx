@@ -129,7 +129,7 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
     }
   });
 
-  it('держит сетку, ставит свободные аккаунты с остатком выше активированных и исчерпанных', () => {
+  it('держит сетку, ставит активированные выше свободных, а исчерпанные вниз', () => {
     const activeOk: TokenHarborAccountView = {
       ...active,
       id: 10,
@@ -178,8 +178,53 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
     expect(html.indexOf('>Статистика по проектам<')).toBeLessThan(
       html.indexOf('>Аккаунты<'),
     );
-    expect(html.indexOf('активный-ок')).toBeLessThan(html.indexOf('активный-исчерпан'));
-    expect(html.indexOf('свободный-ок')).toBeLessThan(html.indexOf('свободный-исчерпан'));
-    expect(html.indexOf('свободный-ок')).toBeLessThan(html.indexOf('активный-ок'));
+    const listHtml = html.slice(html.indexOf('data-account-id'));
+    expect(listHtml.indexOf('активный-ок')).toBeLessThan(listHtml.indexOf('самый-новый'));
+    expect(listHtml.indexOf('самый-новый')).toBeLessThan(listHtml.indexOf('свободный-ок'));
+    expect(listHtml.indexOf('свободный-ок')).toBeLessThan(
+      listHtml.indexOf('свободный-исчерпан'),
+    );
+    expect(listHtml.indexOf('свободный-исчерпан')).toBeLessThan(
+      listHtml.indexOf('активный-исчерпан'),
+    );
+  });
+
+  it('ставит свежий активированный аккаунт выше, даже если у него меньше остатка', () => {
+    const older = {
+      ...active,
+      id: 20,
+      name: 'старый-активен',
+      usedAt: '2026-12-23T09:00:00.000Z',
+      allowanceUsedPct: 5,
+      allowanceResetAt: '2026-12-30T10:00:00.000Z',
+    };
+    const recent = {
+      ...active,
+      id: 21,
+      name: 'свежий-активен',
+      usedAt: '2026-12-23T12:30:00.000Z',
+      allowanceUsedPct: 90,
+      allowanceResetAt: '2026-12-30T10:00:00.000Z',
+    };
+    const free = {
+      ...base,
+      id: 22,
+      name: 'свободный-ниже',
+      createdAt: '2026-12-23T09:00:00.000Z',
+    };
+
+    const html = renderToStaticMarkup(
+      <TokenHarborPanel
+        accounts={[free, older, recent]}
+        serverNow="2026-12-23T13:00:00.000Z"
+      />,
+    );
+    const listHtml = html.slice(html.indexOf('data-account-id'));
+    expect(listHtml.indexOf('свежий-активен')).toBeLessThan(
+      listHtml.indexOf('старый-активен'),
+    );
+    expect(listHtml.indexOf('старый-активен')).toBeLessThan(
+      listHtml.indexOf('свободный-ниже'),
+    );
   });
 });
