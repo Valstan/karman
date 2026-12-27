@@ -267,6 +267,43 @@ describe('TokenHarbor: фоновый обход остатков', () => {
     });
   });
 
+  it('за один тик проверяет один аккаунт и в следующий тик берёт другой', async () => {
+    const firstId = await makeKey('первый тик', 'tick-first');
+    const secondId = await makeKey('второй тик', 'tick-second');
+    await copyTokenHarborKey(owner, firstId, NOW);
+    await copyTokenHarborKey(owner, secondId, NOW);
+
+    const fetchImpl = vi.fn(async () => jsonResponse(freeTier)) as unknown as typeof fetch;
+    const firstTick = await runTokenHarborAllowanceSweep({
+      now: NOW,
+      fetchImpl,
+      delayMs: 0,
+      limit: 1,
+    });
+    expect(firstTick).toMatchObject({ total: 1, checked: 1, updated: 1 });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    const afterFirst = await listTokenHarborAccounts(owner, NOW);
+    expect(afterFirst.find((account) => account.id === firstId)?.allowanceCheckedAt).toBe(
+      NOW.toISOString(),
+    );
+    expect(afterFirst.find((account) => account.id === secondId)?.allowanceCheckedAt).toBeNull();
+
+    const secondNow = new Date(NOW.getTime() + 60_000);
+    const secondTick = await runTokenHarborAllowanceSweep({
+      now: secondNow,
+      fetchImpl,
+      delayMs: 0,
+      limit: 1,
+    });
+    expect(secondTick).toMatchObject({ total: 1, checked: 1, updated: 1 });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const afterSecond = await listTokenHarborAccounts(owner, secondNow);
+    expect(afterSecond.find((account) => account.id === secondId)?.allowanceCheckedAt).toBe(
+      secondNow.toISOString(),
+    );
+  });
+
   it('не проверяет исчерпанный аккаунт до сброса; после сброса — только вручную', async () => {
     const id = await makeKey('исчерпан', 'thk_live_allow_exhausted');
     await copyTokenHarborKey(owner, id, NOW);
@@ -376,7 +413,7 @@ describe('TokenHarbor: фоновый обход остатков', () => {
     expect(row?.allowanceTrackedUntil).toBe('2026-12-23T14:00:00.000Z');
   });
 
-  it('после повторного копирования исчерпанный аккаунт проверяется один раз', async () => {
+  it('исчерпанный аккаунт после повторного копирования не идёт в автообход, но проверяется вручную', async () => {
     const id = await makeKey('повтор', 'thk_live_allow_recopy');
     await copyTokenHarborKey(owner, id, NOW);
     await runTokenHarborAllowanceSweep({
@@ -405,7 +442,15 @@ describe('TokenHarbor: фоновый обход остатков', () => {
       fetchImpl: (async () => jsonResponse(freeTier)) as unknown as typeof fetch,
       delayMs: 0,
     });
-    expect(forced).toMatchObject({ total: 1, checked: 1 });
+    expect(forced).toMatchObject({ total: 0, checked: 0 });
+
+    const manual = await checkTokenHarborAllowanceForOwner(
+      owner,
+      id,
+      recopiedAt,
+      (async () => jsonResponse(freeTier)) as unknown as typeof fetch,
+    );
+    expect(manual.ok).toBe(true);
     const row = (await listTokenHarborAccounts(owner, recopiedAt)).find(
       (item) => item.id === id,
     );

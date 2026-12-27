@@ -50,15 +50,16 @@ const DAILY_BONUS_RETRY_MS = Number(process.env.MINIMAX_DAILY_BONUS_RETRY_MS || 
 // приложении; воркер только дёргает внутренний роут. Работает и без
 // Telegram-токена — мониторингу TokenHarbor Telegram не нужен.
 //
-// 27.12.2026 владелец: проверять только выбранный аккаунт по кнопке
-// «Проверить», иначе это спам и риск блокировки у вендора. Поэтому фоновый
-// обход всех аккаунтов по умолчанию ВЫКЛЮЧЕН; включает его только явный
-// TOKENHARBOR_ALLOWANCE_AUTO=1. Ручная кнопка работает независимо.
+// 27.12.2026 владелец: фоновый обход оставить, но проверять по одному
+// аккаунту за тик (самый давно проверенный) и только активированные не старше
+// 2 часов с остатком лимита. Иначе это спам и риск блокировки у вендора.
+// Автообход включён по умолчанию; TOKENHARBOR_ALLOWANCE_AUTO=0 выключает.
+// Ручная кнопка работает независимо.
 const TOKENHARBOR_ALLOWANCE_INTERVAL_MS = Number(
   process.env.TOKENHARBOR_ALLOWANCE_INTERVAL_MS || 5 * 60_000,
 );
 const TOKENHARBOR_ALLOWANCE_PATH = '/api/internal/tokenharbor/allowance';
-const TOKENHARBOR_ALLOWANCE_AUTO_ENABLED = process.env.TOKENHARBOR_ALLOWANCE_AUTO === '1';
+const TOKENHARBOR_ALLOWANCE_AUTO_ENABLED = process.env.TOKENHARBOR_ALLOWANCE_AUTO !== '0';
 // ⚠️ ФОНОВОГО ОСВОБОЖДЕНИЯ АККАУНТОВ БОЛЬШЕ НЕТ (решение владельца
 // 15.12.2026, 14:54). Проверка «сорвалась ли сессия» шла к вендору
 // (`credit/details`) каждые пять минут — это фоновой обход вендора, а он и
