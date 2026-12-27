@@ -160,26 +160,17 @@ function latestCreatedAccount(
 }
 
 /** Полоска остатка: использованное залито тёмным, неиспользованное — светлое. */
-function AllowanceBar({
-  account,
-  now,
-}: {
-  account: TokenHarborAccountView;
-  now: Date;
-}) {
+function AllowanceBar({ account }: { account: TokenHarborAccountView }) {
   const used = account.allowanceUsedPct;
-  const exhausted = isExhausted(account, now);
 
   if (used === null) {
     return (
       <div className="mt-2 text-sm text-muted-foreground">
-        {exhausted ? (
-          <span>Лимит исчерпан — мониторинг остановлен до сброса или новой активации.</span>
-        ) : account.allowanceError ? (
+        {account.allowanceError ? (
           <span className="text-red-600">
             Остаток не проверен: {account.allowanceError}
             {account.allowanceErrorAt
-              ? ` (${formatMoscow(account.allowanceErrorAt)} МСК)`
+              ? ` (${formatMoscow(account.allowanceErrorAt)})`
               : ''}
           </span>
         ) : account.allowancePlan ? (
@@ -195,8 +186,8 @@ function AllowanceBar({
   return (
     <div className="mt-2">
       <div className="flex items-center justify-between gap-3 text-xs">
-        <span className="font-medium">Использовано {used}%</span>
-        <span className="text-muted-foreground">Осталось {remaining}%</span>
+        <span className="whitespace-nowrap font-medium">Использовано {used}%</span>
+        <span className="whitespace-nowrap text-muted-foreground">Осталось {remaining}%</span>
       </div>
       <div
         role="progressbar"
@@ -211,22 +202,20 @@ function AllowanceBar({
           style={{ width: `${Math.min(100, Math.max(0, used))}%` }}
         />
       </div>
-      <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span>
-          {account.allowancePlan ? `${account.allowancePlan} · ` : ''}
-          {account.allowanceCheckedAt
-            ? `проверка ${formatMoscow(account.allowanceCheckedAt)} (МСК)`
-            : 'ещё не проверялось'}
+      <div className="mt-1 text-xs text-muted-foreground">
+        <span className="whitespace-nowrap">
+          {`${account.allowancePlan ? `${account.allowancePlan} · ` : ''}${
+            account.allowanceCheckedAt
+              ? `проверка ${formatMoscow(account.allowanceCheckedAt)}`
+              : 'ещё не проверялось'
+          }`}
         </span>
-        {exhausted && (
-          <span className="font-medium text-amber-800">Лимит исчерпан — проверка остановлена</span>
-        )}
       </div>
-      {account.allowanceError && !exhausted && (
+      {account.allowanceError && (
         <p className="mt-1 text-xs text-red-600">
           Последняя проверка не удалась: {account.allowanceError}
           {account.allowanceErrorAt
-            ? ` (${formatMoscow(account.allowanceErrorAt)} МСК)`
+            ? ` (${formatMoscow(account.allowanceErrorAt)})`
             : ''}
         </p>
       )}
@@ -281,6 +270,13 @@ export function TokenHarborPanel({
     const timer = window.setInterval(() => setNow(new Date()), 15_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') router.refresh();
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [router]);
 
   useEffect(() => {
     if (pinnedId === null || pinUntil === null) return;
@@ -589,8 +585,8 @@ export function TokenHarborPanel({
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(320px,380px)] lg:items-start">
-        <div className="order-1 flex min-w-0 flex-col gap-6 lg:order-none lg:col-start-2 lg:row-start-1">
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
+        <div className="order-1 flex min-w-0 flex-col gap-6 lg:order-2">
           <section className="rounded-lg border p-4">
             <div>
               <h2 className="text-lg font-semibold">Общий пароль аккаунтов</h2>
@@ -762,9 +758,50 @@ export function TokenHarborPanel({
           </form>
         )}
           </section>
+
+          <section className="flex flex-col gap-3">
+            <div>
+              <h2 className="text-lg font-semibold">Статистика по проектам</h2>
+              <p className="text-sm text-muted-foreground">
+                Для каких проектов аккаунты активировали чаще всего и сколько аккаунтов
+                сейчас в идущем окне.
+              </p>
+            </div>
+            {stats.length === 0 ? (
+              <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
+                Пока нет активаций с указанным проектом.
+              </p>
+            ) : (
+              <ul className="divide-y overflow-hidden rounded-lg border">
+                {stats.map((stat) => (
+                  <li
+                    key={stat.project}
+                    className="flex flex-wrap items-start justify-between gap-2 px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium">{stat.project}</p>
+                      {stat.lastActivatedAt && (
+                        <p className="text-xs text-muted-foreground">
+                          последняя: {formatMoscow(stat.lastActivatedAt)}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <span className="rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums">
+                        активаций: {stat.activations}
+                      </span>
+                      <span className="rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums">
+                        сейчас в окне: {stat.active}
+                      </span>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
         </div>
 
-        <div className="order-2 flex min-w-0 flex-col gap-6 lg:order-none lg:col-start-1 lg:row-start-1 lg:row-span-2">
+        <div className="order-2 flex min-w-0 flex-col gap-6 lg:order-1">
           <section className="flex flex-col gap-3">
         <div>
           <h2 className="text-lg font-semibold">Аккаунты</h2>
@@ -772,9 +809,10 @@ export function TokenHarborPanel({
             «Скопировать ключ» доступна всегда: первое копирование запускает окно 7
             суток + 1 час, повторное — продолжает его. «Освободить» снимает
             занятость для других проектов, но окно не сбрасывает. Остаток
-            бесплатного лимита TokenHarbor проверяется раз в 5 минут только у
-            активированных аккаунтов с неисчерпанным лимитом; исчерпанные не
-            опрашиваются до сброса или новой активации.
+            бесплатного лимита TokenHarbor проверяется раз в 5 минут у
+            активированных аккаунтов с неисчерпанным лимитом, но не дольше 2 часов
+            после активации; дальше — кнопкой «Проверить». Страница сама
+            обновляется раз в минуту.
           </p>
         </div>
 
@@ -795,7 +833,7 @@ export function TokenHarborPanel({
           >
             Последним забран ключ{' '}
             <span className="font-medium">«{lastTaken.name}»</span> —{' '}
-            {formatMoscow(lastTaken.usedAt)} (МСК).
+            {formatMoscow(lastTaken.usedAt)}.
           </p>
         )}
 
@@ -808,8 +846,16 @@ export function TokenHarborPanel({
             {orderedAccounts.map((account) => {
               const available = isAvailable(account.availableAt, now);
               const pinned = pinnedId === account.id;
-              const windowActive = isWindowActive(account.windowEndsAt, now);
               const exhausted = isExhausted(account, now);
+              const resetAt = account.allowanceResetAt ?? account.windowEndsAt;
+              const resetIn = resetAt ? remainingText(resetAt, now) : '';
+              const resetText = resetAt
+                ? resetIn
+                  ? `сброс через ${resetIn}`
+                  : 'сброс уже прошёл'
+                : account.usedAt
+                  ? 'сброс ещё не известен'
+                  : 'окно ещё не запускалось';
               return (
                 <article
                   key={account.id}
@@ -819,8 +865,8 @@ export function TokenHarborPanel({
                     pinned && 'border-primary/60 shadow-md',
                   )}
                 >
-                  <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
-                    <div className="min-w-0 flex-1">
+                  <div className="flex flex-col gap-3">
+                    <div className="order-last min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="truncate font-medium">{account.name}</h3>
                         <span
@@ -832,11 +878,6 @@ export function TokenHarborPanel({
                         >
                           {available ? 'Свободен' : 'Занят'}
                         </span>
-                        {windowActive && (
-                          <span className="rounded-full bg-sky-100 px-2 py-0.5 text-xs font-medium text-sky-800">
-                            В окне 7 суток
-                          </span>
-                        )}
                         {exhausted && (
                           <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">
                             Лимит исчерпан
@@ -847,65 +888,24 @@ export function TokenHarborPanel({
                             Ключ отклонён
                           </span>
                         )}
-                        {pinned && (
-                          <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
-                            Забран сейчас
-                          </span>
-                        )}
                       </div>
-                      <p className="mt-2 text-sm text-muted-foreground">
+                      <p className="mt-1 whitespace-nowrap text-sm text-muted-foreground">
                         Проект:{' '}
                         <span className="font-medium text-foreground">
                           {account.project ?? 'не указан'}
                         </span>
                       </p>
-                      <p className="mt-1 text-sm text-muted-foreground">
+                      <p
+                        className="mt-1 whitespace-nowrap text-sm text-muted-foreground"
+                        title={resetAt ? `Сброс лимита: ${formatMoscow(resetAt)}` : undefined}
+                      >
                         {account.usedAt
-                          ? `Последнее копирование: ${formatMoscow(account.usedAt)} (МСК)`
-                          : 'Ещё не использовался'}
+                          ? `${formatMoscow(account.usedAt)} — ${resetText}`
+                          : resetText}
                       </p>
-                      <p className="mt-1 text-sm">
-                        {windowActive ? (
-                          <span className="text-sky-800">
-                            Окно 7 суток + 1 час: до {formatMoscow(account.windowEndsAt)} (МСК) —
-                            через {remainingText(account.windowEndsAt!, now)}
-                          </span>
-                        ) : account.windowEndsAt ? (
-                          <span className="text-muted-foreground">
-                            Окно истекло {formatMoscow(account.windowEndsAt)} (МСК) — следующее
-                            копирование запустит новое
-                          </span>
-                        ) : (
-                          <span className="text-muted-foreground">
-                            Окно не запущено — первое копирование запустит 7 суток + 1 час
-                          </span>
-                        )}
-                      </p>
-                      {account.allowanceResetAt && (
-                        <p className="mt-1 text-sm text-muted-foreground">
-                          Сброс лимита TokenHarbor:{' '}
-                          {formatMoscow(account.allowanceResetAt)} (МСК)
-                          {new Date(account.allowanceResetAt).getTime() > now.getTime()
-                            ? ` — через ${remainingText(account.allowanceResetAt, now)}`
-                            : ' — уже прошёл, ждём обновления'}
-                        </p>
-                      )}
-                      <AllowanceBar account={account} now={now} />
-                      {windowActive && (
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          {account.allowanceInvalid
-                            ? 'Автопроверка остановлена — ключ отклонён'
-                            : exhausted
-                              ? 'Автопроверка остановлена — лимит исчерпан'
-                              : account.allowanceTrackedUntil &&
-                                  new Date(account.allowanceTrackedUntil).getTime() >
-                                    now.getTime()
-                                ? `Автопроверка до ${formatMoscow(account.allowanceTrackedUntil)} (МСК)`
-                                : 'Автопроверка остановлена — нажми «Проверить», чтобы обновить остаток'}
-                        </p>
-                      )}
+                      <AllowanceBar account={account} />
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="order-first flex flex-wrap gap-2">
                       <Button
                         type="button"
                         variant="outline"
@@ -984,48 +984,6 @@ export function TokenHarborPanel({
           </section>
         </div>
 
-        <div className="order-3 flex min-w-0 flex-col gap-6 lg:order-none lg:col-start-2 lg:row-start-2">
-          <section className="flex flex-col gap-3">
-            <div>
-              <h2 className="text-lg font-semibold">Статистика по проектам</h2>
-          <p className="text-sm text-muted-foreground">
-            Для каких проектов аккаунты активировали чаще всего и сколько аккаунтов
-            сейчас в идущем окне.
-          </p>
-        </div>
-        {stats.length === 0 ? (
-          <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">
-            Пока нет активаций с указанным проектом.
-          </p>
-        ) : (
-          <ul className="divide-y overflow-hidden rounded-lg border">
-            {stats.map((stat) => (
-              <li
-                key={stat.project}
-                className="flex flex-wrap items-start justify-between gap-2 px-3 py-2"
-              >
-                <div className="min-w-0">
-                  <p className="truncate font-medium">{stat.project}</p>
-                  {stat.lastActivatedAt && (
-                    <p className="text-xs text-muted-foreground">
-                      последняя: {formatMoscow(stat.lastActivatedAt)} (МСК)
-                    </p>
-                  )}
-                </div>
-                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                  <span className="rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums">
-                    активаций: {stat.activations}
-                  </span>
-                  <span className="rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums">
-                    сейчас в окне: {stat.active}
-                  </span>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-          </section>
-        </div>
       </div>
 
       <Dialog
@@ -1161,11 +1119,11 @@ export function TokenHarborPanel({
             <DialogDescription>
               {copyReceipt && (
                 <>
-                  Ключ «{copyReceipt.name}» скопирован {formatMoscow(copyReceipt.usedAt)} (МСК).{' '}
+                  Ключ «{copyReceipt.name}» скопирован {formatMoscow(copyReceipt.usedAt)}.{' '}
                   {copyReceipt.windowStarted
                     ? `Запущено окно 7 суток + 1 час: с ${formatMoscow(copyReceipt.windowStartedAt)} до `
                     : 'Окно 7 суток + 1 час уже идёт: до '}
-                  {formatMoscow(copyReceipt.windowEndsAt)} (МСК). Повторное копирование
+                  {formatMoscow(copyReceipt.windowEndsAt)}. Повторное копирование
                   отсчёт не сбрасывает.
                   {copyReceipt.project ? ` Проект: ${copyReceipt.project}.` : ''}
                 </>
