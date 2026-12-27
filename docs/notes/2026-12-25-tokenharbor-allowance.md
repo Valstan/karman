@@ -419,3 +419,20 @@ Free tier · проверка 25.12.2026, 22:12
   фонах;
 - тест: 5 карточек чередуются `bg-muted`/`bg-card`, информация в карточке идёт раньше
   кнопки.
+
+## 17. Общая логика сортировки и окна (27.12)
+
+Проверка кода после серии правок показала: правила занятости, окна 7 суток, признака
+«исчерпан» и сортировки карточек были продублированы в `lib/services/tokenharbor.ts` и
+`components/app/tokenharbor-panel.tsx`. Любая правка требовала синхронного изменения
+двух мест — источник расхождения.
+
+Вынесено в `lib/services/tokenharbor-sort.ts`:
+
+- `isTokenHarborAvailable`, `isTokenHarborWindowActive`, `effectiveTokenHarborExhausted`
+  (без `server-only`, пригодны для клиента);
+- `sortTokenHarborAccounts` — единый порядок для сервера и UI;
+- сервис реэкспортирует helpers, существующие импорты тестов не изменились.
+
+Дополнительно `refreshTokenHarborAllowances` передаёт `limit: options.limit ?? 1` — явный
+один аккаунт за тик, без случайного переопределения.
