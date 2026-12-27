@@ -31,6 +31,12 @@ import type {
   TokenHarborAccountView,
   TokenHarborProjectStat,
 } from '@/lib/services/tokenharbor';
+import {
+  effectiveTokenHarborExhausted,
+  isTokenHarborAvailable,
+  isTokenHarborWindowActive,
+  sortTokenHarborAccounts,
+} from '@/lib/services/tokenharbor-sort';
 import { cn } from '@/lib/utils';
 
 const MSK_FORMAT = new Intl.DateTimeFormat('ru-RU', {
@@ -67,26 +73,6 @@ function formatMoscow(value: string | null): string {
   return MSK_FORMAT.format(new Date(value));
 }
 
-function isAvailable(availableAt: string | null, now: Date | number): boolean {
-  if (!availableAt) return true;
-  const nowMs = typeof now === 'number' ? now : now.getTime();
-  return new Date(availableAt).getTime() <= nowMs;
-}
-
-function isWindowActive(windowEndsAt: string | null, now: Date): boolean {
-  if (!windowEndsAt) return false;
-  return new Date(windowEndsAt).getTime() > now.getTime();
-}
-
-function isExhausted(account: TokenHarborAccountView, now: Date): boolean {
-  const marked =
-    account.allowanceExhausted === true ||
-    (account.allowanceUsedPct !== null && account.allowanceUsedPct >= 100);
-  if (!marked) return false;
-  if (!account.allowanceResetAt) return true;
-  return new Date(account.allowanceResetAt).getTime() > now.getTime();
-}
-
 function remainingText(target: string, now: Date): string {
   const ms = new Date(target).getTime() - now.getTime();
   if (ms <= 0) return '';
@@ -97,55 +83,6 @@ function remainingText(target: string, now: Date): string {
   return [days ? `${days} д` : '', hours ? `${hours} ч` : '', `${minutes} мин`]
     .filter(Boolean)
     .join(' ');
-}
-
-/**
- * Тот же порядок, что на сервере:
- * 0 — активированные с остатком (свежие по времени активации выше),
- * 1 — свободные (не активированы) с остатком лимита,
- * 2 — свободные исчерпанные,
- * 3 — активированные исчерпанные (свежие по времени активации выше).
- * Внутри группы после свежести — больше остатка, затем свободные/занятые,
- * затем имя.
- */
-function sortAccounts(
-  accounts: TokenHarborAccountView[],
-  now: Date,
-): TokenHarborAccountView[] {
-  const nowMs = now.getTime();
-  const rank = (account: TokenHarborAccountView): number => {
-    const exhausted = isExhausted(account, now);
-    const activated = isWindowActive(account.windowEndsAt, now);
-    if (activated) return exhausted ? 3 : 0;
-    return exhausted ? 2 : 1;
-  };
-  const activationTime = (account: TokenHarborAccountView): number => {
-    const value = account.usedAt ?? account.windowStartedAt;
-    if (!value) return 0;
-    const ms = new Date(value).getTime();
-    return Number.isFinite(ms) ? ms : 0;
-  };
-  return [...accounts].sort((a, b) => {
-    const aRank = rank(a);
-    const bRank = rank(b);
-    const rankDiff = aRank - bRank;
-    if (rankDiff !== 0) return rankDiff;
-    if (aRank === 0 || aRank === 3) {
-      const aAt = activationTime(a);
-      const bAt = activationTime(b);
-      if (aAt !== bAt) return bAt - aAt;
-    }
-    const aPct = a.allowanceUsedPct ?? 101;
-    const bPct = b.allowanceUsedPct ?? 101;
-    if (aPct !== bPct) return aPct - bPct;
-    const aFree = isAvailable(a.availableAt, nowMs) ? 0 : 1;
-    const bFree = isAvailable(b.availableAt, nowMs) ? 0 : 1;
-    if (aFree !== bFree) return aFree - bFree;
-    const aAt = a.availableAt ? new Date(a.availableAt).getTime() : 0;
-    const bAt = b.availableAt ? new Date(b.availableAt).getTime() : 0;
-    if (aAt !== bAt) return aAt - bAt;
-    return a.name.localeCompare(b.name, 'ru');
-  });
 }
 
 function latestTakenAccount(
@@ -335,13 +272,13 @@ export function TokenHarborPanel({
     if (!local) return account;
     return { ...account, ...local };
   });
-  const sortedAccounts = sortAccounts(effectiveAccounts, now);
+  const sortedAccounts = sortTokenHarborAccounts(effectiveAccounts, now);
   const orderedAccounts = sortedAccounts;
   const inWindowCount = effectiveAccounts.filter((account) =>
-    isWindowActive(account.windowEndsAt, now),
+    isTokenHarborWindowActive(account.windowEndsAt, now),
   ).length;
   const withRemainingCount = effectiveAccounts.filter(
-    (account) => !isExhausted(account, now),
+    (account) => !effectiveTokenHarborExhausted(account, now),
   ).length;
   const lastTaken = latestTakenAccount(effectiveAccounts);
   const lastAdded = latestCreatedAccount(accounts);
@@ -862,9 +799,9 @@ export function TokenHarborPanel({
         ) : (
           <div ref={listRef} className="flex flex-col gap-3">
             {orderedAccounts.map((account, index) => {
-              const available = isAvailable(account.availableAt, now);
+              const available = isTokenHarborAvailable(account.availableAt, now);
               const pinned = pinnedId === account.id;
-              const exhausted = isExhausted(account, now);
+              const exhausted = effectiveTokenHarborExhausted(account, now);
               const cardShade = index % 2 === 0 ? 'bg-muted' : 'bg-card';
               const resetAt = account.allowanceResetAt ?? account.windowEndsAt;
               const resetIn = resetAt ? remainingText(resetAt, now) : '';

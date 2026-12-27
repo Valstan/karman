@@ -14,6 +14,18 @@ import { isUniqueViolation } from '@/lib/db/pg-error';
 import { pgAdvisoryLockPool, withSessionAdvisoryLock } from '@/lib/db/advisory-lock';
 import { resolvePoolOwner } from '@/lib/services/minimax';
 import { logAudit } from '@/lib/services/secrets/internal';
+import {
+  effectiveTokenHarborExhausted,
+  isTokenHarborAvailable,
+  isTokenHarborWindowActive,
+  sortTokenHarborAccounts,
+} from '@/lib/services/tokenharbor-sort';
+
+export {
+  effectiveTokenHarborExhausted,
+  isTokenHarborAvailable,
+  isTokenHarborWindowActive,
+};
 
 /**
  * База аккаунтов TokenHarbor (заказ владельца 23.12.2026; мониторинг остатка
@@ -34,10 +46,11 @@ import { logAudit } from '@/lib/services/secrets/internal';
  *
  * ## Остаток
  *
- * Фоновый обход раз в 5 минут читает `GET /api/cli/free-tier` только по
- * аккаунтам с идущим окном и неисчерпанным лимитом и складывает `used_pct`,
- * `exhausted`, `reset_at` и план в `allowance_*`. Это единственный источник
- * процента остатка: страница не ходит к вендору на каждый рендер.
+ * Фоновый обход раз в 5 минут читает `GET /api/cli/free-tier` по одному
+ * аккаунту за тик — только по аккаунтам с идущим окном, активацией не старше
+ * 2 часов и неисчерпанным лимитом — и складывает `used_pct`, `exhausted`,
+ * `reset_at` и план в `allowance_*`. Ручная кнопка проверяет выбранный аккаунт
+ * в любой момент. Страница не ходит к вендору на каждый рендер.
  */
 
 export const TOKENHARBOR_LIMIT_MS = 7 * 24 * 60 * 60 * 1000;
@@ -78,47 +91,6 @@ export function tokenHarborAvailableAt(usedAt: Date | string): string {
   const ms = new Date(usedAt).getTime();
   if (!Number.isFinite(ms)) throw new Error('Некорректное время использования ключа');
   return new Date(ms + TOKENHARBOR_COOLDOWN_MS).toISOString();
-}
-
-/** Занятость снята: ключ никогда не выдавался или срок занятости прошёл. */
-export function isTokenHarborAvailable(
-  availableAt: string | null | undefined,
-  now: Date | string | number = new Date(),
-): boolean {
-  if (!availableAt) return true;
-  const nowMs = typeof now === 'number' ? now : new Date(now).getTime();
-  return new Date(availableAt).getTime() <= nowMs;
-}
-
-/** Идёт ли сейчас окно 7 суток + 1 час (по КАРМАНУ). */
-export function isTokenHarborWindowActive(
-  windowEndsAt: string | null | undefined,
-  now: Date | string | number = new Date(),
-): boolean {
-  if (!windowEndsAt) return false;
-  const nowMs = typeof now === 'number' ? now : new Date(now).getTime();
-  return new Date(windowEndsAt).getTime() > nowMs;
-}
-
-/**
- * Исчерпан ли лимит по последним данным вендора. Если `reset_at` уже прошёл,
- * старые данные больше не считаем исчерпанием: следующий обход уточнит.
- */
-export function effectiveTokenHarborExhausted(
-  row: {
-    allowanceExhausted: boolean | null;
-    allowanceResetAt: string | null;
-    allowanceUsedPct?: number | null;
-  },
-  now: Date | string | number = new Date(),
-): boolean {
-  const marked =
-    row.allowanceExhausted === true ||
-    (typeof row.allowanceUsedPct === 'number' && row.allowanceUsedPct >= 100);
-  if (!marked) return false;
-  if (!row.allowanceResetAt) return true;
-  const nowMs = typeof now === 'number' ? now : new Date(now).getTime();
-  return new Date(row.allowanceResetAt).getTime() > nowMs;
 }
 
 function normalizeProject(value: string | null | undefined): string | null {
@@ -240,39 +212,7 @@ export async function listTokenHarborAccounts(
   }));
 
   const nowMs = now.getTime();
-  const rank = (account: TokenHarborAccountView): number => {
-    const exhausted = effectiveTokenHarborExhausted(account, nowMs);
-    const activated = isTokenHarborWindowActive(account.windowEndsAt, nowMs);
-    if (activated) return exhausted ? 3 : 0;
-    return exhausted ? 2 : 1;
-  };
-  const activationTime = (account: TokenHarborAccountView): number => {
-    const value = account.usedAt ?? account.windowStartedAt;
-    if (!value) return 0;
-    const ms = new Date(value).getTime();
-    return Number.isFinite(ms) ? ms : 0;
-  };
-  return normalized.sort((a, b) => {
-    const aRank = rank(a);
-    const bRank = rank(b);
-    const rankDiff = aRank - bRank;
-    if (rankDiff !== 0) return rankDiff;
-    if (aRank === 0 || aRank === 3) {
-      const aAt = activationTime(a);
-      const bAt = activationTime(b);
-      if (aAt !== bAt) return bAt - aAt;
-    }
-    const aPct = a.allowanceUsedPct ?? 101;
-    const bPct = b.allowanceUsedPct ?? 101;
-    if (aPct !== bPct) return aPct - bPct;
-    const aFree = isTokenHarborAvailable(a.availableAt, nowMs) ? 0 : 1;
-    const bFree = isTokenHarborAvailable(b.availableAt, nowMs) ? 0 : 1;
-    if (aFree !== bFree) return aFree - bFree;
-    const aAt = a.availableAt ? new Date(a.availableAt).getTime() : 0;
-    const bAt = b.availableAt ? new Date(b.availableAt).getTime() : 0;
-    if (aAt !== bAt) return aAt - bAt;
-    return a.name.localeCompare(b.name, 'ru');
-  });
+  return sortTokenHarborAccounts(normalized, nowMs);
 }
 
 /** Добавить аккаунт: ключ шифруется до записи и в БД не попадает открытым. */
@@ -1659,7 +1599,7 @@ export async function refreshTokenHarborAllowances(
   const outcome = await withSessionAdvisoryLock(
     pgAdvisoryLockPool(pool),
     TOKENHARBOR_ALLOWANCE_LOCK_KEY,
-    () => runTokenHarborAllowanceSweep({ limit: 1, ...options }),
+    () => runTokenHarborAllowanceSweep({ ...options, limit: options.limit ?? 1 }),
   );
   if (!outcome.acquired) {
     return { total: 0, checked: 0, updated: 0, failed: 0, skipped: 0, locked: true };
