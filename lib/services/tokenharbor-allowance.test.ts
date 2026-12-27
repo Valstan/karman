@@ -467,4 +467,32 @@ describe('TokenHarbor: фоновый обход остатков', () => {
     expect(row?.allowanceInvalid).toBe(false);
     expect(row?.allowanceError).toBeNull();
   });
+
+  it('ручная проверка ходит только в выбранный аккаунт и не трогает остальные', async () => {
+    const firstId = await makeKey('первый ручной', 'manual-first');
+    const secondId = await makeKey('второй ручной', 'manual-second');
+    await copyTokenHarborKey(owner, firstId, NOW);
+    await copyTokenHarborKey(owner, secondId, NOW);
+
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ ...freeTier, used_pct: 77, exhausted: false }),
+    ) as unknown as typeof fetch;
+    const checkedAt = new Date('2026-12-23T13:00:00.000Z');
+    const result = await checkTokenHarborAllowanceForOwner(
+      owner,
+      firstId,
+      checkedAt,
+      fetchImpl,
+    );
+    expect(result.ok).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    const accounts = await listTokenHarborAccounts(owner, checkedAt);
+    const first = accounts.find((item) => item.id === firstId);
+    const second = accounts.find((item) => item.id === secondId);
+    expect(first?.allowanceUsedPct).toBe(77);
+    expect(first?.allowanceCheckedAt).toBe(checkedAt.toISOString());
+    expect(second?.allowanceUsedPct).toBeNull();
+    expect(second?.allowanceCheckedAt).toBeNull();
+  });
 });

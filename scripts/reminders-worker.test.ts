@@ -117,7 +117,7 @@ describe('маркер «обход за сутки завершён»', () => {
 });
 
 describe('обход остатков TokenHarbor', () => {
-  it('идёт раз в 5 минут и зовёт внутренний роут', () => {
+  it('опциональный обход: интервал 5 минут и внутренний роут', () => {
     expect(TOKENHARBOR_ALLOWANCE_INTERVAL_MS).toBe(5 * 60_000);
     expect(TOKENHARBOR_ALLOWANCE_PATH).toBe('/api/internal/tokenharbor/allowance');
   });
