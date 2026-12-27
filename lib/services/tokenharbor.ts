@@ -194,7 +194,11 @@ export type TokenHarborProjectStat = {
   lastActivatedAt: string | null;
 };
 
-/** Список аккаунтов владельца: свободные сверху, затем ближайшие к освобождению. */
+/**
+ * Список аккаунтов владельца: сверху активированные (идёт окно 7 суток),
+ * свежие по времени активации выше; ниже свободные с остатком, затем
+ * исчерпанные. Внутри групп — больше остатка, затем имя.
+ */
 export async function listTokenHarborAccounts(
   user: SessionUser,
   now: Date = new Date(),
@@ -237,13 +241,27 @@ export async function listTokenHarborAccounts(
 
   const nowMs = now.getTime();
   const rank = (account: TokenHarborAccountView): number => {
-    const exhausted = effectiveTokenHarborExhausted(account, nowMs) ? 1 : 0;
-    const activated = isTokenHarborWindowActive(account.windowEndsAt, nowMs) ? 1 : 0;
-    return (exhausted ? 2 : 0) + activated;
+    const exhausted = effectiveTokenHarborExhausted(account, nowMs);
+    const activated = isTokenHarborWindowActive(account.windowEndsAt, nowMs);
+    if (activated) return exhausted ? 3 : 0;
+    return exhausted ? 2 : 1;
+  };
+  const activationTime = (account: TokenHarborAccountView): number => {
+    const value = account.usedAt ?? account.windowStartedAt;
+    if (!value) return 0;
+    const ms = new Date(value).getTime();
+    return Number.isFinite(ms) ? ms : 0;
   };
   return normalized.sort((a, b) => {
-    const rankDiff = rank(a) - rank(b);
+    const aRank = rank(a);
+    const bRank = rank(b);
+    const rankDiff = aRank - bRank;
     if (rankDiff !== 0) return rankDiff;
+    if (aRank === 0 || aRank === 3) {
+      const aAt = activationTime(a);
+      const bAt = activationTime(b);
+      if (aAt !== bAt) return bAt - aAt;
+    }
     const aPct = a.allowanceUsedPct ?? 101;
     const bPct = b.allowanceUsedPct ?? 101;
     if (aPct !== bPct) return aPct - bPct;
