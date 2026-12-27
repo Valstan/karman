@@ -1380,10 +1380,13 @@ async function applyAllowanceSuccess(
  * лимит не исчерпан, ключ не отклонён, нет свежей ошибки. Исчерпанный аккаунт
  * не дёргаем до сброса (`reset_at`) или новой активации; аккаунт без окна —
  * до следующего копирования/выдачи. После копирования `allowance_checked_at`
- * очищается и аккаунт проверяется один раз, даже если он был исчерпан.
+ * очищается: неисчерпанный аккаунт снова попадёт в обход, исчерпанный — только
+ * после `reset_at` или ручной кнопки.
  *
  * Запросы идут по одному с паузой: вендор режет частоту по IP. После ошибки
  * (в том числе 429) аккаунт не проверяется 15 минут.
+ * `limit` ограничивает число аккаунтов за проход (воркер берёт 1: один
+ * аккаунт за тик, самый давно проверенный / ещё не проверенный).
  *
  * Успешная проверка также подхватывает время сброса с сайта: окно
  * пересчитывается как `reset_at - 7 суток` … `reset_at + 1 час`, а занятость
@@ -1398,11 +1401,13 @@ export async function runTokenHarborAllowanceSweep(
     fetchImpl?: typeof fetch;
     concurrency?: number;
     delayMs?: number;
+    limit?: number;
   } = {},
 ): Promise<TokenHarborAllowanceSweepResult> {
   const now = options.now ?? new Date();
   const nowIso = now.toISOString();
   const fetchImpl = options.fetchImpl ?? fetch;
+  const limit = Math.max(1, Math.min(options.limit ?? 1000, 1000));
   const concurrency = Math.max(
     1,
     Math.min(options.concurrency ?? TOKENHARBOR_ALLOWANCE_CONCURRENCY, 20),
@@ -1436,14 +1441,6 @@ export async function runTokenHarborAllowanceSweep(
     isNotNull(tokenHarborAccount.allowanceUsedPct),
     isNotNull(tokenHarborAccount.allowanceError),
   );
-  const recurring = and(
-    eq(tokenHarborAccount.allowanceInvalid, false),
-    notExhausted,
-    hasRemaining,
-    noRecentError,
-    hasLimitOrError,
-  );
-
   const rows = await db
     .select({
       id: tokenHarborAccount.id,
@@ -1461,10 +1458,15 @@ export async function runTokenHarborAllowanceSweep(
         gt(tokenHarborAccount.windowEndsAt, nowIso),
         isNotNull(tokenHarborAccount.allowanceTrackedUntil),
         gt(tokenHarborAccount.allowanceTrackedUntil, nowIso),
-        or(isNull(tokenHarborAccount.allowanceCheckedAt), recurring),
+        eq(tokenHarborAccount.allowanceInvalid, false),
+        notExhausted,
+        hasRemaining,
+        noRecentError,
+        or(isNull(tokenHarborAccount.allowanceCheckedAt), hasLimitOrError),
       ),
     )
-    .orderBy(asc(tokenHarborAccount.id));
+    .orderBy(sql`${tokenHarborAccount.allowanceCheckedAt} asc nulls first`, asc(tokenHarborAccount.id))
+    .limit(limit);
 
   let checked = 0;
   let updated = 0;
@@ -1643,7 +1645,7 @@ export async function checkTokenHarborAllowanceForOwner(
 /**
  * Тот же обход, но под сессионной advisory-блокировкой: пересекающиеся тики
  * воркера не пойдут к вендору дважды. Если блокировку держит другой проход,
- * возвращается `locked: true` без работы.
+ * возвращается `locked: true` без работы. За тик — один аккаунт.
  */
 export async function refreshTokenHarborAllowances(
   options: {
@@ -1651,12 +1653,13 @@ export async function refreshTokenHarborAllowances(
     fetchImpl?: typeof fetch;
     concurrency?: number;
     delayMs?: number;
+    limit?: number;
   } = {},
 ): Promise<TokenHarborAllowanceSweepResult> {
   const outcome = await withSessionAdvisoryLock(
     pgAdvisoryLockPool(pool),
     TOKENHARBOR_ALLOWANCE_LOCK_KEY,
-    () => runTokenHarborAllowanceSweep(options),
+    () => runTokenHarborAllowanceSweep({ limit: 1, ...options }),
   );
   if (!outcome.acquired) {
     return { total: 0, checked: 0, updated: 0, failed: 0, skipped: 0, locked: true };
