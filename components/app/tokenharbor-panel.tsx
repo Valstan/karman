@@ -210,7 +210,7 @@ function AllowanceBar({ account }: { account: TokenHarborAccountView }) {
         aria-valuemin={0}
         aria-valuemax={100}
         aria-label={`Использовано ${used}% бесплатного лимита`}
-        className="mt-1 h-2 w-full overflow-hidden rounded-full bg-muted"
+        className="mt-1 h-2 w-full overflow-hidden rounded-full bg-muted-foreground/20"
       >
         <div
           className="h-full rounded-full bg-foreground transition-[width] duration-300 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"
@@ -861,10 +861,11 @@ export function TokenHarborPanel({
           </p>
         ) : (
           <div ref={listRef} className="flex flex-col gap-3">
-            {orderedAccounts.map((account) => {
+            {orderedAccounts.map((account, index) => {
               const available = isAvailable(account.availableAt, now);
               const pinned = pinnedId === account.id;
               const exhausted = isExhausted(account, now);
+              const cardShade = index % 2 === 0 ? 'bg-muted' : 'bg-card';
               const resetAt = account.allowanceResetAt ?? account.windowEndsAt;
               const resetIn = resetAt ? remainingText(resetAt, now) : '';
               const resetText = resetAt
@@ -880,11 +881,12 @@ export function TokenHarborPanel({
                   data-account-id={account.id}
                   className={cn(
                     'rounded-lg border p-4 transition-[border-color,box-shadow] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]',
+                    cardShade,
                     pinned && 'border-primary/60 shadow-md',
                   )}
                 >
                   <div className="flex flex-col gap-3">
-                    <div className="order-last min-w-0">
+                    <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="truncate font-medium">{account.name}</h3>
                         <span
@@ -923,7 +925,7 @@ export function TokenHarborPanel({
                       </p>
                       <AllowanceBar account={account} />
                     </div>
-                    <div className="order-first flex flex-wrap gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <Button
                         type="button"
                         variant="outline"
