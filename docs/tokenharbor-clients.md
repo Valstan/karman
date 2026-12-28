@@ -13,10 +13,18 @@ Authorization: Bearer skm_…            # токен комнаты с прав
 X-TokenHarbor-Project: sarafan         # необязательно; иначе slug комнаты
 ```
 
-Необязательный query `current_account_id=<id>` — «верни тот же ключ, который я уже держу».
-Нужен на heartbeat/restart, чтобы не тратить новый аккаунт. Если окно этого аккаунта уже
-истекло, KARMAN запустит новое; если аккаунт исчерпан/отклонён — выдаст следующий
-свободный.
+Query (все необязательны):
+
+- `current_account_id=<id>` — «верни тот же ключ, который я уже держу». Нужен на
+  heartbeat/restart, чтобы не тратить новый аккаунт. Если окно этого аккаунта уже
+  истекло, KARMAN запустит новое; если аккаунт исчерпан/отклонён — выдаст следующий
+  свободный. Проверяется раньше остальных фильтров: подходящий аккаунт вернётся, даже
+  если его id передан в `exclude` или он не проходит `min_idle_minutes`.
+- `min_idle_minutes=<n>` — не брать аккаунты, которые использовались последние n минут
+  (частотный лимит успевает остыть). Сверху ограничено 10080 (7 суток); `0` или нечисло —
+  без фильтра. Аккаунт без `used_at` подходит.
+- `exclude=<id,id>` — не брать перечисленные id: их уже держат другие провайдеры DSH.
+  До 200 id; мусорные значения игнорируются.
 
 Успех:
 
@@ -60,8 +68,8 @@ X-TokenHarbor-Project: sarafan         # необязательно; иначе 
 }
 ```
 
-`reason` — `all_busy` (аккаунты есть, но заняты/исчерпаны/отклонены) или `no_accounts`
-(база пуста). Ответ не кэшируется.
+`reason` — `all_busy` (аккаунты есть, но заняты/исчерпаны/отклонены или не прошли
+`min_idle_minutes`/`exclude`) или `no_accounts` (база пуста). Ответ не кэшируется.
 
 ## 2. Доклад о ключе
 
@@ -74,20 +82,69 @@ Content-Type: application/json
 { "account_id": 42, "outcome": "exhausted" }
 ```
 
+Вместо `account_id` можно передать `key` — сам API-ключ, который стоит в провайдере:
+сторож DSH знает ключ, а не id аккаунта. Нужен хотя бы один из двух; ключ ищется среди
+ключей пула владельца, не найден — 404.
+
 `outcome`:
 
-- `exhausted` — ключ отработал/лимит исчерпан. KARMAN держит аккаунт занятым до сброса
-  окна и не выдаёт его, пока не пройдёт `reset_at` (или пока фоновый обход не увидит
-  сброс; он идёт по одному аккаунту за тик, кнопка «Проверить» тоже доступна).
+- `exhausted` — ключ отработал/лимит исчерпан. KARMAN помечает аккаунт исчерпанным
+  (`used_pct = 100`) и держит занятым до конца окна; после `reset_at` аккаунт снова
+  доступен для выдачи.
 - `invalid` — ключ отклонён вендором. Аккаунт не выдаётся до следующей успешной проверки
   остатка (или пока владелец не поправит ключ).
 - `released` — проект перестал пользоваться ключом, но окно ещё идёт. KARMAN снимает
-  занятость (`available_at = null`), и ключ может взять другой проект; окно 7 суток +
+  занятость (`available_at = null`), ключ может взять другой проект; окно 7 суток +
   1 час НЕ сбрасывается.
+- `rate_limited` — частотный лимит (HTTP 429): аккаунт НЕ считается исчерпанным по
+  недельному лимиту, но его нельзя брать сразу снова. KARMAN снимает занятость и ставит
+  `used_at = сейчас`; чтобы он не выдавался в ближайшие 2 часа, следующий `available`
+  запрашивают с `min_idle_minutes=120`.
 
 Ответ: `{ account_id, outcome, state: "active" | "busy", exhausted, invalid, reset_at }`.
+`reset_at` — конец занятости/окна после доклада (`null` у `released` и `rate_limited`).
 
-## 3. Как это встраивается в клиент
+## 3. Каталог аккаунтов
+
+```http
+GET /api/tokenharbor/keys/catalog
+Authorization: Bearer skm_…            # тот же токен комнаты с правом записи
+```
+
+Нужен, когда потребитель хочет понять, какие аккаунты пула уже стоят в его провайдерах:
+`available` отдаёт только свободные, а занятые (но не в DSH) считает `all_busy`. Каталог
+возвращает все аккаунты владельца, **без открытых ключей** — только SHA-256-хэш ключа:
+
+```json
+{
+  "accounts": [
+    {
+      "id": 42,
+      "name": "основной",
+      "project": "sarafan",
+      "used_at": "2026-12-25T10:00:00.000Z",
+      "available_at": "2027-01-01T11:00:00.000Z",
+      "used_pct": 48,
+      "exhausted": false,
+      "reset_at": "2027-01-01T11:00:00.000Z",
+      "invalid": false,
+      "checked_at": "2026-12-25T10:05:00.000Z",
+      "key_hash": "…64 hex…"
+    }
+  ]
+}
+```
+
+- `key_hash` — SHA-256 (hex) самого API-ключа; сторож сравнивает его с хэшами ключей
+  своих провайдеров DSH, чтобы понять, какой аккаунт уже занят им, а какой можно забрать.
+- `exhausted` уже учитывает прошедший `reset_at` (устаревшее «исчерпан» не блокирует).
+- `reset_at` — когда сбросится лимит по последней проверке остатка (`null`, если проверки
+  не было); `checked_at` — время последней проверки остатка; `used_pct` — последний
+  известный процент использования.
+- Каталог только читает и ничего не занимает. Выбранный аккаунт забирают через
+  `available?current_account_id=<id>`.
+
+## 4. Как это встраивается в клиент
 
 1. **Старт/нужда в модели.** Проект вызывает `available` со своим
    `X-TokenHarbor-Project`. Получает `key`, `base_url`, `model_hint`.
@@ -96,8 +153,10 @@ Content-Type: application/json
    клиента base URL — `https://tokenharbor.ai` (без `/v1`), ключ тот же.
 3. **Heartbeat/restart.** Сохранить `account.id` и на следующем запросе передать
    `current_account_id=<id>`. KARMAN вернёт тот же ключ и не запустит новое окно.
-4. **Ключ исчерпан.** При 401/403/429 или ошибке квоты отправить `report` с
-   `outcome: "exhausted"` и `account_id`. На следующем запросе попросить новый ключ
+4. **Ключ исчерпан или ограничен.** При отказе по квоте/лимиту отправить `report` с
+   `outcome: "exhausted"`; при 429/частотном отказе — `outcome: "rate_limited"`, а новый
+   ключ запрашивать с `min_idle_minutes=120`; при отклонённом ключе — `outcome: "invalid"`.
+   Можно указать `account_id` или сам `key`. На следующем запросе попросить новый ключ
    (без `current_account_id` или с ним — KARMAN сам пропустит исчерпанный).
 5. **Проект закончил раньше срока.** Отправить `report` с `outcome: "released"` —
    ключ вернётся в оборот другому проекту, окно останется прежним.
@@ -105,8 +164,11 @@ Content-Type: application/json
    окно 7 суток + 1 час. Ничего сбрасывать вручную не нужно.
 7. **Не логировать ключ.** Он секрет: только память процесса или шифротекст; в логи и
    метрики не писать.
+8. **Ротация с каталогом.** Перед забором/сменой ключа сторож может прочитать `catalog`,
+   сверить `key_hash` с ключами провайдеров DSH, исключить чужие аккаунты через `exclude`
+   и взять кандидата через `available?current_account_id=<id>`.
 
-## 4. Что важно помнить
+## 5. Что важно помнить
 
 - **Права.** Нужен токен комнаты с правом записи (`can_write`). Read-only получает 403.
   Пул принадлежит владельцу комнаты.
@@ -117,9 +179,11 @@ Content-Type: application/json
   `account.used_pct`. Это бесплатное окно аккаунта; лимит
   конкретного ключа/модели или rate limit может сработать раньше. При отказе по лимиту
   клиент обязан отправить `report` с `outcome: "exhausted"` — KARMAN пометит аккаунт
-  исчерпанным, даже если `free-tier` ещё показывает остаток.
+  исчерпанным, даже если `free-tier` ещё показывает остаток. Частотный отказ (429) —
+  это `rate_limited`, а не исчерпанный недельный лимит.
 - **Окно.** `window_started_at/window_ends_at` — окно KARMAN (7 суток + 1 час буфера).
   `available_at` — занятость. Повторная выдача и `released` окно не сбрасывают.
+  `rate_limited` окно тоже не трогает.
 - **Пароль.** Общий пароль аккаунтов TokenHarbor — только для копирования владельцем со
   страницы `/tokenharbor`; в машинном контракте его нет и передавать его проектам не
   нужно.
@@ -127,7 +191,7 @@ Content-Type: application/json
   (`GET /api/cli/free-tier`), поэтому мониторинг идёт по уже лежащим в KARMAN ключам.
   Логин/пароль для этого не требуются.
 
-## 5. Мини-пример (TypeScript)
+## 6. Мини-пример (TypeScript)
 
 ```ts
 type Offer = {
@@ -138,9 +202,30 @@ type Offer = {
   reason: 'no_accounts' | 'all_busy' | null;
 };
 
-async function takeKey(project: string, currentAccountId?: number): Promise<Offer> {
+type CatalogEntry = {
+  id: number;
+  name: string;
+  project: string | null;
+  used_at: string | null;
+  available_at: string | null;
+  used_pct: number | null;
+  exhausted: boolean;
+  reset_at: string | null;
+  invalid: boolean;
+  checked_at: string | null;
+  key_hash: string;
+};
+
+async function takeKey(
+  project: string,
+  options: { currentAccountId?: number; minIdleMinutes?: number; exclude?: number[] } = {},
+): Promise<Offer> {
   const url = new URL('/api/tokenharbor/keys/available', KARMAN_URL);
-  if (currentAccountId) url.searchParams.set('current_account_id', String(currentAccountId));
+  if (options.currentAccountId) {
+    url.searchParams.set('current_account_id', String(options.currentAccountId));
+  }
+  if (options.minIdleMinutes) url.searchParams.set('min_idle_minutes', String(options.minIdleMinutes));
+  if (options.exclude?.length) url.searchParams.set('exclude', options.exclude.join(','));
   const res = await fetch(url, {
     headers: {
       Authorization: `Bearer ${KARMAN_ROOM_TOKEN}`,
@@ -151,7 +236,22 @@ async function takeKey(project: string, currentAccountId?: number): Promise<Offe
   return res.json();
 }
 
-async function reportKey(project: string, accountId: number, outcome: 'exhausted' | 'invalid' | 'released') {
+async function readCatalog(project: string): Promise<CatalogEntry[]> {
+  const res = await fetch(new URL('/api/tokenharbor/keys/catalog', KARMAN_URL), {
+    headers: {
+      Authorization: `Bearer ${KARMAN_ROOM_TOKEN}`,
+      'X-TokenHarbor-Project': project,
+    },
+  });
+  if (!res.ok) throw new Error(`TokenHarbor: HTTP ${res.status}`);
+  return ((await res.json()) as { accounts: CatalogEntry[] }).accounts;
+}
+
+async function reportKey(
+  project: string,
+  keyOrId: { accountId: number } | { key: string },
+  outcome: 'exhausted' | 'invalid' | 'released' | 'rate_limited',
+) {
   await fetch(new URL('/api/tokenharbor/keys/report', KARMAN_URL), {
     method: 'POST',
     headers: {
@@ -159,7 +259,7 @@ async function reportKey(project: string, accountId: number, outcome: 'exhausted
       'X-TokenHarbor-Project': project,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ account_id: accountId, outcome }),
+    body: JSON.stringify({ ...keyOrId, outcome }),
   });
 }
 ```

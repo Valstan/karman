@@ -455,3 +455,30 @@ Free tier · проверка 25.12.2026, 22:12
   кнопка «Скопировать пароль» остаётся в строке кнопок; убраны абзацы «Один пароль…» и
   «Пароль сохранён…»;
 - тест компонента проверяет новый компактный вид и отсутствие старых абзацев.
+
+## 19. Машинный API для сторожа DSH: доклад по ключу, холодные аккаунты, каталог (28.12)
+
+Сторож DSH (`@local/minigen-tokenharbor-watch`) держит пул провайдеров и меняет ключ в том
+провайдере, чей аккаунт упал по лимиту. KARMAN умел `available`/`report` только по
+`account_id`, а сторож знает ключ, а не id; и `available` отдавал только свободные
+аккаунты, поэтому занятые (но не в DSH) считались `all_busy`.
+
+- **PR #575 (28.12):** `report` принимает `key` вместо `account_id` (поиск — расшифровка
+  ключей пула владельца, в лог ключ не пишется) и исход `rate_limited` (частотный лимит:
+  аккаунт отпускается, `used_at = сейчас`, недельный лимит не помечается исчерпанным).
+  `available` получил `min_idle_minutes` (не брать недавно использованные) и `exclude`
+  (не брать перечисленные id — их держат другие провайдеры DSH).
+- **PR #576 (28.12):** `GET /api/tokenharbor/keys/catalog` — каталог аккаунтов пула для
+  сторожа: `{ accounts: [{ id, name, project, used_at, available_at, used_pct, exhausted,
+  reset_at, invalid, checked_at, key_hash }] }`. Открытых ключей нет — только
+  `key_hash` (sha256), чтобы сторож понял, какой аккаунт уже стоит в его провайдерах;
+  `exhausted` учитывает прошедший `reset_at`. Выбранный из каталога аккаунт забирают
+  через `available?current_account_id=<id>`.
+- **Проверки:** `npx vitest run lib/services/tokenharbor-machine.test.ts` — 11/11;
+  `npm run typecheck`, `npx eslint` по изменённым файлам — зелёные. Деплой после #576 —
+  run `52290816597`, успешен.
+- **Сторож DSH** (вне репо, профиль DSH `@local/minigen-tokenharbor-watch` v1.4.1) уже
+  ходит в `catalog`, `available` с `min_idle_minutes=120`/`exclude` и `report` по
+  `key`/`rate_limited`.
+- **Документация:** контракт — `docs/tokenharbor-clients.md` (§3 «Каталог аккаунтов»),
+  карта — `docs/PROJECT_LENS.md`.
