@@ -707,18 +707,20 @@
 - **Находки разведки #557 (02.12):** гонка предела файлов (уникальный индекс — миграция, по
   слову владельца). Разбор — `docs/notes/557-safe-maintenance.md` (§2.6).
   `added: 2026-12-02` `last-touch: 2026-12-03` `night: no (бой-БД)`
-- **Схема правки документа затирает поля — решение владельца (промт КАРМАНА #964, 03.12).**
+- **Схема правки документа затирает поля — частично исправлено (промт КАРМАНА #964, 03.12).**
   `documentUpdateSchema` построена через `documentCreateSchema.partial()`, а в Zod v4
   `.partial()` НЕ снимает `.default()`: `safeParse({ id: 5, title: 'Паспорт' })` → `description:
   ''`, `documentType: ''`, `documentNumber: ''`, `holder: ''`, `isActive: true`. **Достижимо из
-  интерфейса:** форма (`components/app/document-form-dialog.tsx`) НЕ шлёт `description` —
-  любая правка документа стирает его описание.
-  **Почему не исправлено в #964:** поведение закреплено гейтом
-  `lib/validation/form-boolean.test.ts:180` — менять закреплённое гейтом поведение решение
-  владельца (схема правки кредита исправлена: гейта на неё не было).
-  Признак проверки: та же проба `safeParse` — лишних ключей быть не должно. Разбор —
-  `docs/notes/964-safe-maintenance.md` (§1.2, §4).
-  `added: 2026-12-03` `last-touch: 2026-12-03` `night: no (владелец)`
+  интерфейса было:** форма (`components/app/document-form-dialog.tsx`) НЕ шлёт `description` —
+  любая правка документа стирала его описание.
+  **Исправлено 28.12:** `DocumentFormDialog` получает и отправляет `description`,
+  `listDocuments` его отдаёт — интерфейс больше не теряет описание. Схема и гейты
+  `form-boolean`/`update-schema` не менялись.
+  **Остаётся решение владельца:** прямой вызов `updateDocument`/`documentUpdateSchema` без
+  `description`/`isActive` (и других полей с `.default()`) всё ещё материализует умолчания;
+  менять контракт — отдельное решение. Признак проверки: та же проба `safeParse` — лишних
+  ключей быть не должно. Разбор — `docs/notes/964-safe-maintenance.md` (§1.2, §4).
+  `added: 2026-12-03` `last-touch: 2026-12-28` `night: no (владелец)`
 - **Живая сверка уникальности на проде — read-only проба `pg_indexes` (промт КАРМАНА #1251).**
   Гейт `lib/db/schema-drift.test.ts` сверяет код с базой, поднятой по миграциям
   репозитория (`scripts/bootstrap.sql` + `lib/db/migrations/*.sql`), — то есть с тем же,

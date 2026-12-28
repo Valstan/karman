@@ -3,7 +3,7 @@ import type { PGlite } from '@electric-sql/pglite';
 import { eq } from 'drizzle-orm';
 import { createTestDb, type TestDb } from '@/lib/db/test-db';
 import { authUser, documentsDocument } from '@/lib/db/schema';
-import { updateDocument } from '@/lib/services/documents';
+import { listDocuments, updateDocument } from '@/lib/services/documents';
 import type { SessionUser } from '@/lib/auth/rbac';
 
 /**
@@ -75,10 +75,10 @@ async function makeUser(username: string): Promise<SessionUser> {
 /** Категория 8 — «Прочее» (сид `scripts/bootstrap.sql`). */
 const CATEGORY_ID = 8;
 
-async function makeDocument(userId: number, title: string): Promise<number> {
+async function makeDocument(userId: number, title: string, description = ''): Promise<number> {
   const [row] = await refs.current!
     .insert(documentsDocument)
-    .values({ title, userId, categoryId: CATEGORY_ID })
+    .values({ title, description, userId, categoryId: CATEGORY_ID })
     .returning({ id: documentsDocument.id });
   return row!.id;
 }
@@ -128,5 +128,13 @@ describe('правка документа различает «нет докум
 
     await expect(updateDocument(owner, { id: docId, title: 'Мой заголовок' })).resolves.toBe(false);
     expect(await titleOf(docId)).toBe('Чужой паспорт');
+  });
+
+  it('listDocuments отдаёт description, чтобы форма правки его не потеряла', async () => {
+    const owner = await makeUser('owner');
+    const docId = await makeDocument(owner.id, 'Паспорт', 'старое описание');
+
+    const list = await listDocuments(owner);
+    expect(list.find((document) => document.id === docId)?.description).toBe('старое описание');
   });
 });
