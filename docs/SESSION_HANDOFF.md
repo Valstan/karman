@@ -447,8 +447,11 @@
 - **Сторож DSH** (вне репо, профиль DSH `@local/minigen-tokenharbor-watch` v1.4.1) уже
   ходит в `catalog`, `available` с `min_idle_minutes=120`/`exclude` и `report` по
   `key`/`rate_limited`.
-- **Документация:** контракт — `docs/tokenharbor-clients.md` (новый §3 «Каталог аккаунтов»,
-  `min_idle_minutes`/`exclude`, доклад по `key` и `rate_limited`), карта —
-  `docs/PROJECT_LENS.md`; разбор — `docs/notes/2026-12-25-tokenharbor-allowance.md` §19.
-- **Прод:** задеплоено 28.12 (run `52290816597`, успешен).
+- **Документация (PR #577, смержен 28.12, `cee8caf`):** контракт — `docs/tokenharbor-clients.md`
+  (новый §3 «Каталог аккаунтов», `min_idle_minutes`/`exclude`, доклад по `key` и
+  `rate_limited`), карта — `docs/PROJECT_LENS.md`; разбор —
+  `docs/notes/2026-12-25-tokenharbor-allowance.md` §19.
+- **Прод:** #576 — run `52290816597`; #577 (docs-only, ручной деплой) — run `52380882010`
+  (со второй попытки: `scp` транспортный сбой → `gh run rerun --failed` → smoke зелёный),
+  на бою `cee8caf`.
 - **Дальше:** за владельцем — проверить сторожа в живом цикле на провайдерах DSH.
