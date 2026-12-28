@@ -27,6 +27,7 @@ const DEFAULT_DOCUMENT_CATEGORY_ID = 8;
 export type DocumentListItem = {
   id: number;
   title: string;
+  description: string;
   documentType: string;
   documentNumber: string;
   issueDate: string | null;
@@ -99,6 +100,7 @@ export async function listDocuments(user: SessionUser): Promise<DocumentListItem
     .select({
       id: documentsDocument.id,
       title: documentsDocument.title,
+      description: documentsDocument.description,
       documentType: documentsDocument.documentType,
       documentNumber: documentsDocument.documentNumber,
       issueDate: documentsDocument.issueDate,

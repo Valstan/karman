@@ -423,3 +423,13 @@
   `lib/actions/secrets-cards.test.ts` (5 тестов). Пункт про дубли дополнен,
   остались прочие действия секретов и обвязка компонентов.
 - PR — #557.
+
+## Нить 28.12.2026 — правка документа сохраняет описание
+
+- `DocumentFormDialog` получил `description` в модель формы и payload; `listDocuments`
+  отдаёт `description`. Правка документа из интерфейса больше не обнуляет описание.
+  Схема `documentUpdateSchema` и гейты `form-boolean`/`update-schema` не менялись:
+  прямой вызов без `description`/`isActive` всё ещё материализует `.default()` — это
+  остаётся решением владельца.
+- Тесты: `components/app/document-form-dialog.test.ts` (payload содержит `description`),
+  `lib/services/documents.test.ts` (`listDocuments` отдаёт `description`).

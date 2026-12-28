@@ -46,8 +46,9 @@ import type { DocumentCategoryOption } from '@/lib/services/documents';
 
 type FieldRow = { name: string; value: string };
 
-type FormValues = {
+export type DocumentFormValues = {
   title: string;
+  description: string;
   documentType: string;
   documentNumber: string;
   issueDate: string;
@@ -63,6 +64,7 @@ type FormValues = {
 export type DocumentCoreValues = {
   id: number;
   title: string;
+  description: string;
   documentType: string;
   documentNumber: string;
   issueDate: string | null;
@@ -76,9 +78,10 @@ export type DocumentCoreValues = {
   categoryId: number;
 };
 
-function defaults(doc?: DocumentCoreValues): FormValues {
+function defaults(doc?: DocumentCoreValues): DocumentFormValues {
   return {
     title: doc?.title ?? '',
+    description: doc?.description ?? '',
     documentType: doc?.documentType ?? '',
     documentNumber: doc?.documentNumber ?? '',
     issueDate: doc?.issueDate ?? '',
@@ -98,6 +101,26 @@ function categoryFor(name: string, categories: DocumentCategoryOption[]): string
   const other = categories.find((c) => c.name === 'Прочее');
   const pick = exact ?? other ?? categories[0];
   return pick ? String(pick.id) : '';
+}
+
+/**
+ * Тело запроса для создания/правки. `description` едет всегда: форма его не
+ * редактирует, но `documentUpdateSchema` в Zod v4 материализует default(''),
+ * и без передачи поле затиралось бы (PENDING_FOLLOWUPS, #964).
+ */
+export function documentFormPayload(values: DocumentFormValues) {
+  return {
+    title: values.title,
+    description: values.description,
+    documentType: values.documentType,
+    documentNumber: values.documentNumber,
+    issueDate: values.issueDate === '' ? null : values.issueDate,
+    expiryDate: values.expiryDate === '' ? null : values.expiryDate,
+    issuingAuthority: values.issuingAuthority,
+    holder: values.holder,
+    isActive: values.isActive,
+    categoryId: Number(values.categoryId),
+  };
 }
 
 export function DocumentFormDialog({
@@ -126,7 +149,7 @@ export function DocumentFormDialog({
     reset,
     setValue,
     formState: { isSubmitting },
-  } = useForm<FormValues>({ defaultValues: defaults(document) });
+  } = useForm<DocumentFormValues>({ defaultValues: defaults(document) });
   const { fields, append, remove, replace } = useFieldArray({ control, name: 'fields' });
 
   // useWatch, а не watch(): watch() React Compiler не умеет мемоизировать.
@@ -134,22 +157,12 @@ export function DocumentFormDialog({
   const template = templateById(templateId);
   const coreless = template?.coreless === true;
 
-  async function onSubmit(values: FormValues) {
+  async function onSubmit(values: DocumentFormValues) {
     if (!values.categoryId) {
       toast.error('Выберите категорию');
       return;
     }
-    const payload = {
-      title: values.title,
-      documentType: values.documentType,
-      documentNumber: values.documentNumber,
-      issueDate: values.issueDate === '' ? null : values.issueDate,
-      expiryDate: values.expiryDate === '' ? null : values.expiryDate,
-      issuingAuthority: values.issuingAuthority,
-      holder: values.holder,
-      isActive: values.isActive,
-      categoryId: Number(values.categoryId),
-    };
+    const payload = documentFormPayload(values);
 
     if (isEdit && document) {
       const result = await updateDocumentAction({ id: document.id, ...payload });
