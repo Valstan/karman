@@ -31,18 +31,7 @@ export default async function TokenHarborPage() {
 
   return (
     <div className="mx-auto flex w-full max-w-screen-2xl flex-col gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold">ТокенХарбор</h1>
-        <p className="text-sm text-muted-foreground">
-          База аккаунтов TokenHarbor: добавляйте название и API-ключ. Копирование
-          запускает окно 7 суток + 1 час и не сбрасывает его при повторном
-          копировании. Остаток бесплатного лимита: фоновая автопроверка раз в 5
-          минут проверяет по одному аккаунту за тик — только активированные не
-          старше 2 часов и с остатком лимита. Кнопка «Проверить» проверяет
-          выбранный аккаунт в любой момент. После проверки страница обновляется.
-          Время — МСК.
-        </p>
-      </div>
+      <h1 className="text-2xl font-semibold">ТокенХарбор</h1>
       <TokenHarborPanel
         accounts={accounts}
         stats={stats}
