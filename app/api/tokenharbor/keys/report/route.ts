@@ -12,8 +12,11 @@ export const dynamic = 'force-dynamic';
 /**
  * `POST /api/tokenharbor/keys/report` — доклад держателя ключа.
  *
- * Тело (Zod): { account_id: positive int, outcome: 'exhausted' | 'invalid' |
- * 'released', reset_at?: ISO datetime }. Заголовок X-TokenHarbor-Project —
+ * Тело (Zod): { account_id?: positive int, key?: string, outcome: 'exhausted' |
+ * 'invalid' | 'released' | 'rate_limited', reset_at?: ISO datetime }. Нужен
+ * хотя бы один из account_id/key: сторож DSH знает ключ, а не id аккаунта.
+ * `rate_limited` отпускает аккаунт и ставит used_at=сейчас (2 часа не берём),
+ * не помечая недельный лимит исчерпанным. Заголовок X-TokenHarbor-Project —
  * имя потребителя для аудита.
  *
  * 200 → { account_id, outcome, state: 'active' | 'busy', exhausted, reset_at }
@@ -43,6 +46,7 @@ export async function POST(req: Request) {
   const project = req.headers.get('x-tokenharbor-project')?.trim().slice(0, 64) || null;
   const result = await reportTokenHarborKeyForConsumer(token, ip, {
     accountId: parsed.data.account_id,
+    key: parsed.data.key,
     outcome: parsed.data.outcome,
     project,
   });

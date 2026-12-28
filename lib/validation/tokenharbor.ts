@@ -82,12 +82,27 @@ export const tokenHarborBatchSchema = z.object({
   text: z.string().max(200_000, 'Список слишком большой'),
 });
 
-/** Доклад потребителя о ключе: исчерпан, недействителен или освобождён. */
-export const tokenHarborReportSchema = z.object({
-  account_id: z.number().int().positive('Некорректный id аккаунта'),
-  outcome: z.enum(['exhausted', 'invalid', 'released']),
-  reset_at: z.string().datetime().optional(),
-});
+/**
+ * Доклад потребителя о ключе: исчерпан, недействителен, освобождён или
+ * временно ограничен по частоте. Аккаунт можно указать id или самим ключом:
+ * сторож DSH знает ключ, который стоит в провайдере, а не id аккаунта.
+ */
+export const tokenHarborReportSchema = z
+  .object({
+    account_id: z.number().int().positive('Некорректный id аккаунта').optional(),
+    key: z
+      .string()
+      .trim()
+      .min(8, 'Введите API-ключ')
+      .max(500, 'API-ключ слишком длинный')
+      .regex(/^\S+$/, 'API-ключ не должен содержать пробелы')
+      .optional(),
+    outcome: z.enum(['exhausted', 'invalid', 'released', 'rate_limited']),
+    reset_at: z.string().datetime().optional(),
+  })
+  .refine((value) => value.account_id !== undefined || value.key !== undefined, {
+    message: 'Нужен account_id или key',
+  });
 
 export type TokenHarborReportInput = z.infer<typeof tokenHarborReportSchema>;
 

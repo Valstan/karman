@@ -18,6 +18,10 @@ export const dynamic = 'force-dynamic';
  * Query:
  *   current_account_id=<id> (необязательно) — вернуть тот же ключ, который
  *   потребитель уже держит, а не занимать следующий аккаунт.
+ *   min_idle_minutes=<n> (необязательно) — не брать аккаунты, которые
+ *   использовались последние n минут (частотный лимит успевает остыть).
+ *   exclude=<id,id> (необязательно) — не брать эти аккаунты: их уже держат
+ *   другие провайдеры DSH.
  *
  * 200 → { key, account: { id, name, title, email: null, used_at, available_at },
  *         lease: { consumer, leased_until }, base_url, model_hint, reason: null }
@@ -43,10 +47,24 @@ export async function GET(req: Request) {
     rawCurrent && /^\d+$/.test(rawCurrent) && Number(rawCurrent) > 0
       ? Number(rawCurrent)
       : undefined;
+  // Сторож DSH просит аккаунт, который не использовался последние N минут
+  // (частотный лимит успевает остыть), и может исключить аккаунты, уже
+  // занятые другими провайдерами.
+  const rawMinIdle = params.get('min_idle_minutes');
+  const minIdleMinutes =
+    rawMinIdle && /^\d+$/.test(rawMinIdle) ? Math.min(Number(rawMinIdle), 10080) : 0;
+  const rawExclude = params.get('exclude') ?? '';
+  const excludeAccountIds = rawExclude
+    .split(',')
+    .map((value) => Number(value.trim()))
+    .filter((value) => Number.isInteger(value) && value > 0)
+    .slice(0, 200);
   const project = req.headers.get('x-tokenharbor-project')?.trim().slice(0, 64) || null;
   const result = await issueTokenHarborKeyForConsumer(token, ip, {
     project,
     currentAccountId,
+    minIdleMs: minIdleMinutes * 60_000,
+    excludeAccountIds,
   });
   if ('error' in result) {
     return NextResponse.json({ error: result.error.error }, { status: result.error.status });

@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, asc, eq, gt, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNotNull, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 import { db, pool } from '@/lib/db/client';
 import {
   tokenHarborAccount,
@@ -606,7 +606,7 @@ export async function releaseTokenHarborAccount(
 }
 
 export type TokenHarborIssueReason = 'no_accounts' | 'all_busy';
-export type TokenHarborReportOutcome = 'exhausted' | 'invalid' | 'released';
+export type TokenHarborReportOutcome = 'exhausted' | 'invalid' | 'released' | 'rate_limited';
 
 /** Ответ машинной выдачи ключа (совместим с прежним контрактом сторожа). */
 export type TokenHarborOffer = {
@@ -715,7 +715,15 @@ function offerFromRow(
  */
 export async function issueTokenHarborKeyForOwner(
   owner: SessionUser,
-  input: { consumer: string; currentAccountId?: number | null; now?: Date },
+  input: {
+    consumer: string;
+    currentAccountId?: number | null;
+    now?: Date;
+    /** Не брать аккаунты, которые использовались позже, чем столько миллисекунд назад. */
+    minIdleMs?: number;
+    /** Явно не брать эти аккаунты (их уже держат другие провайдеры DSH). */
+    excludeAccountIds?: number[];
+  },
 ): Promise<TokenHarborOffer | TokenHarborMachineError> {
   const now = input.now ?? new Date();
   const nowIso = now.toISOString();
@@ -799,6 +807,14 @@ export async function issueTokenHarborKeyForOwner(
     if (currentOffer) return currentOffer;
   }
 
+  const excludeIds = (input.excludeAccountIds ?? []).filter(
+    (id) => Number.isInteger(id) && id > 0,
+  );
+  const idleCutoff =
+    input.minIdleMs && input.minIdleMs > 0
+      ? new Date(now.getTime() - input.minIdleMs).toISOString()
+      : null;
+
   const selected = await db.transaction(async (tx) => {
     const [row] = await tx
       .select()
@@ -821,6 +837,17 @@ export async function issueTokenHarborKeyForOwner(
             lt(tokenHarborAccount.allowanceUsedPct, 100),
             lte(tokenHarborAccount.allowanceResetAt, nowIso),
           ),
+          ...(excludeIds.length
+            ? [notInArray(tokenHarborAccount.id, excludeIds)]
+            : []),
+          ...(idleCutoff
+            ? [
+                or(
+                  isNull(tokenHarborAccount.usedAt),
+                  lte(tokenHarborAccount.usedAt, idleCutoff),
+                ),
+              ]
+            : []),
         ),
       )
       .orderBy(
@@ -908,7 +935,13 @@ export async function issueTokenHarborKeyForOwner(
 export async function issueTokenHarborKeyForConsumer(
   rawToken: string,
   ip: string | null,
-  options: { project?: string | null; currentAccountId?: number | null; now?: Date } = {},
+  options: {
+    project?: string | null;
+    currentAccountId?: number | null;
+    now?: Date;
+    minIdleMs?: number;
+    excludeAccountIds?: number[];
+  } = {},
 ): Promise<TokenHarborOffer | TokenHarborMachineError> {
   const resolved = await resolvePoolOwner(rawToken, ip);
   if (!resolved.ok) {
@@ -923,6 +956,8 @@ export async function issueTokenHarborKeyForConsumer(
     consumer,
     currentAccountId: options.currentAccountId,
     now: options.now,
+    minIdleMs: options.minIdleMs,
+    excludeAccountIds: options.excludeAccountIds,
   });
   if ('error' in result) return result;
 
@@ -951,7 +986,8 @@ export async function reportTokenHarborKeyForConsumer(
   rawToken: string,
   ip: string | null,
   input: {
-    accountId: number;
+    accountId?: number;
+    key?: string;
     outcome: TokenHarborReportOutcome;
     project?: string | null;
     now?: Date;
@@ -968,6 +1004,7 @@ export async function reportTokenHarborKeyForConsumer(
   );
   const result = await reportTokenHarborKeyForOwner(resolved.owner, {
     accountId: input.accountId,
+    key: input.key,
     outcome: input.outcome,
     consumer,
     now: input.now,
@@ -984,11 +1021,49 @@ export async function reportTokenHarborKeyForConsumer(
   return result;
 }
 
+/**
+ * Найти аккаунт по самому ключу. Сторож DSH знает ключ, который стоит в
+ * провайдере, но не id аккаунта в КАРМАНе; ключей в пуле сотни, поэтому
+ * расшифровываем по одному и сравниваем. Ключ в лог не пишем.
+ */
+async function findTokenHarborAccountIdByKey(
+  owner: SessionUser,
+  key: string,
+): Promise<number | null> {
+  const rows = await db
+    .select({
+      id: tokenHarborAccount.id,
+      name: tokenHarborAccount.name,
+      keyCiphertext: tokenHarborAccount.keyCiphertext,
+      keyIv: tokenHarborAccount.keyIv,
+      keyAuthTag: tokenHarborAccount.keyAuthTag,
+    })
+    .from(tokenHarborAccount)
+    .where(ownership(owner, tokenHarborAccount.userId));
+  for (const row of rows) {
+    try {
+      const value = decryptSecret(
+        {
+          ciphertext: row.keyCiphertext,
+          iv: row.keyIv,
+          authTag: row.keyAuthTag,
+        },
+        tokenHarborAad(owner.id, row.name),
+      );
+      if (value === key) return row.id;
+    } catch {
+      // Повреждённая запись не должна ломать поиск остальных.
+    }
+  }
+  return null;
+}
+
 /** Ядро доклада о ключе без разбора токена (для тестов и машинного роута). */
 export async function reportTokenHarborKeyForOwner(
   owner: SessionUser,
   input: {
-    accountId: number;
+    accountId?: number;
+    key?: string;
     outcome: TokenHarborReportOutcome;
     consumer: string;
     now?: Date;
@@ -996,12 +1071,18 @@ export async function reportTokenHarborKeyForOwner(
 ): Promise<TokenHarborReportResult> {
   const now = input.now ?? new Date();
   const nowIso = now.toISOString();
+  let accountId = input.accountId;
+  if (!accountId && input.key) {
+    accountId = (await findTokenHarborAccountIdByKey(owner, input.key)) ?? undefined;
+    if (!accountId) return { error: { status: 404, error: 'Ключ не найден' } };
+  }
+  if (!accountId) return { error: { status: 400, error: 'Нужен account_id или key' } };
   const [row] = await db
     .select()
     .from(tokenHarborAccount)
     .where(
       and(
-        eq(tokenHarborAccount.id, input.accountId),
+        eq(tokenHarborAccount.id, accountId),
         ownership(owner, tokenHarborAccount.userId),
       ),
     )
@@ -1016,6 +1097,16 @@ export async function reportTokenHarborKeyForOwner(
       .where(eq(tokenHarborAccount.id, row.id))
       .returning();
     if (released) updated = released;
+  } else if (input.outcome === 'rate_limited') {
+    // Частотный лимит: аккаунт не исчерпан, но его нельзя брать сразу снова.
+    // Освобождаем и ставим used_at=сейчас, чтобы фильтр «холодных» аккаунтов
+    // (min_idle_minutes) не выдал его в ближайшие 2 часа.
+    const [cooled] = await db
+      .update(tokenHarborAccount)
+      .set({ availableAt: null, usedAt: nowIso, updatedAt: nowIso })
+      .where(eq(tokenHarborAccount.id, row.id))
+      .returning();
+    if (cooled) updated = cooled;
   } else {
     const existingWindowEnd = isoOrNull(row.windowEndsAt);
     const windowActive = isTokenHarborWindowActive(existingWindowEnd, now);
