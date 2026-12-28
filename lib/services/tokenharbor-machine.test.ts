@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { eq } from 'drizzle-orm';
@@ -12,6 +11,7 @@ import {
   tokenHarborActivation,
 } from '@/lib/db/schema';
 import { hashToken } from '@/lib/secrets/token';
+import { hashSecret } from '@/lib/secrets/secret-key';
 import {
   copyTokenHarborKey,
   createTokenHarborAccount,
@@ -337,9 +337,7 @@ describe('TokenHarbor: машинная выдача ключей', () => {
     const entries = await listTokenHarborKeyCatalogForOwner(owner, NOW);
     expect(entries).toHaveLength(2);
     const firstEntry = entries.find((entry) => entry.id === first)!;
-    expect(firstEntry.key_hash).toBe(
-      createHash('sha256').update('thk_catalog_first').digest('hex'),
-    );
+    expect(firstEntry.key_hash).toBe(hashSecret('thk_catalog_first'));
     expect(firstEntry.exhausted).toBe(false);
     expect(entries.some((entry) => 'key' in entry)).toBe(false);
   });

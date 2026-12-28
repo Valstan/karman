@@ -1,5 +1,4 @@
 import 'server-only';
-import { createHash } from 'node:crypto';
 import { and, asc, eq, gt, isNotNull, isNull, lt, lte, notInArray, or, sql } from 'drizzle-orm';
 import { db, pool } from '@/lib/db/client';
 import {
@@ -11,6 +10,7 @@ import {
 } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import { decryptSecret, encryptSecret } from '@/lib/secrets/crypto';
+import { hashSecret } from '@/lib/secrets/secret-key';
 import { isUniqueViolation } from '@/lib/db/pg-error';
 import { pgAdvisoryLockPool, withSessionAdvisoryLock } from '@/lib/db/advisory-lock';
 import { resolvePoolOwner } from '@/lib/services/minimax';
@@ -766,7 +766,7 @@ export async function listTokenHarborKeyCatalogForOwner(
       reset_at: isoOrNull(row.allowanceResetAt),
       invalid: row.allowanceInvalid,
       checked_at: isoOrNull(row.allowanceCheckedAt),
-      key_hash: createHash('sha256').update(apiKey).digest('hex'),
+      key_hash: hashSecret(apiKey),
     });
   }
   return out;
