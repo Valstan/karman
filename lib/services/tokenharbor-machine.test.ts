@@ -286,6 +286,59 @@ describe('TokenHarbor: машинная выдача ключей', () => {
     );
   });
 
+  it('доклад по ключу находит аккаунт, rate_limited отпускает и остывает 2 часа', async () => {
+    const id = await makeKey('по ключу', 'thk_live_machine_by_key');
+    await issueTokenHarborKeyForOwner(owner, { consumer: 'MiniGen-DSH', now: NOW });
+
+    const unknown = await reportTokenHarborKeyForOwner(owner, {
+      key: 'thk_live_machine_unknown',
+      outcome: 'released',
+      consumer: 'MiniGen-DSH',
+      now: new Date(NOW.getTime() + 1000),
+    });
+    expect('error' in unknown).toBe(true);
+    if (!('error' in unknown)) return;
+    expect(unknown.error.status).toBe(404);
+
+    const reported = await reportTokenHarborKeyForOwner(owner, {
+      key: 'thk_live_machine_by_key',
+      outcome: 'rate_limited',
+      consumer: 'MiniGen-DSH',
+      now: new Date(NOW.getTime() + 1000),
+    });
+    if ('error' in reported) throw new Error(reported.error.error);
+    expect(reported.account_id).toBe(id);
+    expect(reported.state).toBe('active');
+
+    const hot = await issueTokenHarborKeyForOwner(owner, {
+      consumer: 'MiniGen-DSH',
+      minIdleMs: 2 * 60 * 60 * 1000,
+      now: new Date(NOW.getTime() + 2 * 60 * 1000),
+    });
+    if ('error' in hot) throw new Error(hot.error.error);
+    expect(hot.key).toBeNull();
+
+    const cold = await issueTokenHarborKeyForOwner(owner, {
+      consumer: 'MiniGen-DSH',
+      minIdleMs: 2 * 60 * 60 * 1000,
+      now: new Date(NOW.getTime() + 2 * 60 * 60 * 1000 + 5000),
+    });
+    if ('error' in cold) throw new Error(cold.error.error);
+    expect(cold.key).toBe('thk_live_machine_by_key');
+  });
+
+  it('exclude_account_ids не даёт выдать аккаунт, занятый другим провайдером', async () => {
+    const first = await makeKey('первый', 'thk_exclude_first');
+    const second = await makeKey('второй', 'thk_exclude_second');
+    const offer = await issueTokenHarborKeyForOwner(owner, {
+      consumer: 'MiniGen-DSH',
+      excludeAccountIds: [first],
+      now: NOW,
+    });
+    if ('error' in offer) throw new Error(offer.error.error);
+    expect(offer.account?.id).toBe(second);
+  });
+
   it('сначала докармливает аккаунт с идущим окном, потом берёт свободный', async () => {
     const activeId = await makeKey('в окне', 'thk_live_machine_active');
     const freeId = await makeKey('свободный', 'thk_live_machine_free_2');
