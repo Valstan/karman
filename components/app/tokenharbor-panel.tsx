@@ -539,7 +539,7 @@ export function TokenHarborPanel({
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
+      <div className="grid gap-6 lg:grid-cols-2 lg:items-start">
         <div className="order-1 flex min-w-0 flex-col gap-6 lg:order-2">
           <section className="rounded-lg border p-4">
             <div>

@@ -171,7 +171,7 @@ describe('TokenHarborPanel: окно, остаток и проект', () => {
         serverNow="2026-12-23T13:00:00.000Z"
       />,
     );
-    expect(html).toContain('lg:grid-cols-[minmax(0,1fr)_360px]');
+    expect(html).toContain('lg:grid-cols-2');
     expect(html).not.toContain('row-span-2');
     expect(html).not.toContain('order-first');
     expect(html).not.toContain('order-last');
