@@ -434,3 +434,21 @@
   остаётся решением владельца.
 - Тесты: `components/app/document-form-dialog.test.ts` (payload содержит `description`),
   `lib/services/documents.test.ts` (`listDocuments` отдаёт `description`).
+
+## Нить 28.12.2026 — TokenHarbor: машинный API для сторожа DSH
+
+- **PR #575:** `POST /api/tokenharbor/keys/report` принимает `key` вместо `account_id`
+  (сторож DSH знает ключ, а не id) и исход `rate_limited` (аккаунт отпускается,
+  `used_at = сейчас`, недельный лимит не помечается исчерпанным); `available` получил
+  `min_idle_minutes` и `exclude`.
+- **PR #576:** `GET /api/tokenharbor/keys/catalog` — каталог аккаунтов пула для сторожа:
+  без открытых ключей, только `key_hash` (sha256); `exhausted` учитывает прошедший
+  `reset_at`. Кандидат из каталога забирается через `available?current_account_id=<id>`.
+- **Сторож DSH** (вне репо, профиль DSH `@local/minigen-tokenharbor-watch` v1.4.1) уже
+  ходит в `catalog`, `available` с `min_idle_minutes=120`/`exclude` и `report` по
+  `key`/`rate_limited`.
+- **Документация:** контракт — `docs/tokenharbor-clients.md` (новый §3 «Каталог аккаунтов»,
+  `min_idle_minutes`/`exclude`, доклад по `key` и `rate_limited`), карта —
+  `docs/PROJECT_LENS.md`; разбор — `docs/notes/2026-12-25-tokenharbor-allowance.md` §19.
+- **Прод:** задеплоено 28.12 (run `52290816597`, успешен).
+- **Дальше:** за владельцем — проверить сторожа в живом цикле на провайдерах DSH.
