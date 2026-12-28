@@ -10,6 +10,7 @@ import {
 } from '@/lib/db/schema';
 import { ownership, type SessionUser } from '@/lib/auth/rbac';
 import { decryptSecret, encryptSecret } from '@/lib/secrets/crypto';
+import { hashSecret } from '@/lib/secrets/secret-key';
 import { isUniqueViolation } from '@/lib/db/pg-error';
 import { pgAdvisoryLockPool, withSessionAdvisoryLock } from '@/lib/db/advisory-lock';
 import { resolvePoolOwner } from '@/lib/services/minimax';
@@ -694,6 +695,90 @@ function offerFromRow(
     model_hint: TOKENHARBOR_MODEL_HINT,
     reason: null,
   };
+}
+
+/**
+ * Каталог аккаунтов для машинного потребителя (сторожа DSH): что есть в пуле,
+ * с каким остатком, занят ли и хэш ключа. Ключ открытым не отдаётся — хэш
+ * нужен, чтобы сторож понял, какой аккаунт уже стоит в провайдерах DSH, а
+ * какой можно забрать.
+ */
+export type TokenHarborKeyCatalogEntry = {
+  id: number;
+  name: string;
+  project: string | null;
+  used_at: string | null;
+  available_at: string | null;
+  used_pct: number | null;
+  exhausted: boolean;
+  reset_at: string | null;
+  invalid: boolean;
+  checked_at: string | null;
+  key_hash: string;
+};
+
+export async function listTokenHarborKeyCatalogForOwner(
+  owner: SessionUser,
+  now: Date = new Date(),
+): Promise<TokenHarborKeyCatalogEntry[]> {
+  const rows = await db
+    .select({
+      id: tokenHarborAccount.id,
+      name: tokenHarborAccount.name,
+      project: tokenHarborAccount.project,
+      usedAt: tokenHarborAccount.usedAt,
+      availableAt: tokenHarborAccount.availableAt,
+      allowanceUsedPct: tokenHarborAccount.allowanceUsedPct,
+      allowanceExhausted: tokenHarborAccount.allowanceExhausted,
+      allowanceResetAt: tokenHarborAccount.allowanceResetAt,
+      allowanceCheckedAt: tokenHarborAccount.allowanceCheckedAt,
+      allowanceInvalid: tokenHarborAccount.allowanceInvalid,
+      keyCiphertext: tokenHarborAccount.keyCiphertext,
+      keyIv: tokenHarborAccount.keyIv,
+      keyAuthTag: tokenHarborAccount.keyAuthTag,
+    })
+    .from(tokenHarborAccount)
+    .where(ownership(owner, tokenHarborAccount.userId));
+
+  const out: TokenHarborKeyCatalogEntry[] = [];
+  for (const row of rows) {
+    let apiKey: string;
+    try {
+      apiKey = decryptSecret(
+        {
+          ciphertext: row.keyCiphertext,
+          iv: row.keyIv,
+          authTag: row.keyAuthTag,
+        },
+        tokenHarborAad(owner.id, row.name),
+      );
+    } catch {
+      continue;
+    }
+    out.push({
+      id: row.id,
+      name: row.name,
+      project: row.project,
+      used_at: isoOrNull(row.usedAt),
+      available_at: isoOrNull(row.availableAt),
+      used_pct: row.allowanceUsedPct,
+      exhausted: effectiveTokenHarborExhausted(row, now),
+      reset_at: isoOrNull(row.allowanceResetAt),
+      invalid: row.allowanceInvalid,
+      checked_at: isoOrNull(row.allowanceCheckedAt),
+      key_hash: hashSecret(apiKey),
+    });
+  }
+  return out;
+}
+
+export async function listTokenHarborKeyCatalogForConsumer(
+  rawToken: string,
+  ip: string | null,
+): Promise<TokenHarborKeyCatalogEntry[] | TokenHarborMachineError> {
+  const resolved = await resolvePoolOwner(rawToken, ip);
+  if (!resolved.ok) return { error: resolved.error };
+  return listTokenHarborKeyCatalogForOwner(resolved.owner, new Date());
 }
 
 /**

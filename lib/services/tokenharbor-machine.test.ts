@@ -11,12 +11,14 @@ import {
   tokenHarborActivation,
 } from '@/lib/db/schema';
 import { hashToken } from '@/lib/secrets/token';
+import { hashSecret } from '@/lib/secrets/secret-key';
 import {
   copyTokenHarborKey,
   createTokenHarborAccount,
   issueTokenHarborKeyForConsumer,
   issueTokenHarborKeyForOwner,
   listTokenHarborAccounts,
+  listTokenHarborKeyCatalogForOwner,
   releaseTokenHarborAccount,
   reportTokenHarborKeyForOwner,
   reportTokenHarborKeyForConsumer,
@@ -325,6 +327,19 @@ describe('TokenHarbor: машинная выдача ключей', () => {
     });
     if ('error' in cold) throw new Error(cold.error.error);
     expect(cold.key).toBe('thk_live_machine_by_key');
+  });
+
+  it('каталог отдаёт аккаунты с остатком и хэшем ключа, без открытых ключей', async () => {
+    const first = await makeKey('каталог-1', 'thk_catalog_first');
+    await makeKey('каталог-2', 'thk_catalog_second');
+    await issueTokenHarborKeyForOwner(owner, { consumer: 'MiniGen-DSH', now: NOW });
+
+    const entries = await listTokenHarborKeyCatalogForOwner(owner, NOW);
+    expect(entries).toHaveLength(2);
+    const firstEntry = entries.find((entry) => entry.id === first)!;
+    expect(firstEntry.key_hash).toBe(hashSecret('thk_catalog_first'));
+    expect(firstEntry.exhausted).toBe(false);
+    expect(entries.some((entry) => 'key' in entry)).toBe(false);
   });
 
   it('exclude_account_ids не даёт выдать аккаунт, занятый другим провайдером', async () => {
