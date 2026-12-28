@@ -208,6 +208,7 @@ export function TokenHarborPanel({
   const hasPassword = passwordSet || passwordSaved;
   const [savingPassword, setSavingPassword] = useState(false);
   const [copyingPassword, setCopyingPassword] = useState(false);
+  const [passwordEditing, setPasswordEditing] = useState(false);
   const [copyDialogId, setCopyDialogId] = useState<number | null>(null);
   const [copyProject, setCopyProject] = useState('');
   const [editAccountId, setEditAccountId] = useState<number | null>(null);
@@ -483,8 +484,19 @@ export function TokenHarborPanel({
     }
     setPasswordInput('');
     setPasswordSaved(true);
+    setPasswordEditing(false);
     toast.success('Пароль сохранён');
     router.refresh();
+  }
+
+  function togglePasswordForm() {
+    if (passwordEditing) setPasswordInput('');
+    setPasswordEditing((open) => !open);
+  }
+
+  function closePasswordForm() {
+    setPasswordEditing(false);
+    setPasswordInput('');
   }
 
   async function saveEdit(event: React.FormEvent<HTMLFormElement>) {
@@ -544,64 +556,72 @@ export function TokenHarborPanel({
           <section className="rounded-lg border p-4">
             <div>
               <h2 className="text-lg font-semibold">Общий пароль аккаунтов</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Один пароль для всех аккаунтов TokenHarbor. Хранится в базе только в
-            зашифрованном виде.
-          </p>
-        </div>
-        <form
-          onSubmit={savePassword}
-          autoComplete="off"
-          className="mt-3 flex flex-col gap-3"
-        >
-          <div className="grid gap-2">
-            <Label htmlFor="tokenharbor-password">Пароль</Label>
-            <Input
-              id="tokenharbor-password"
-              type="password"
-              value={passwordInput}
-              onChange={(event) => setPasswordInput(event.target.value)}
-              placeholder={
-                hasPassword ? 'Введите новый пароль, чтобы заменить' : 'Введите общий пароль'
-              }
-              autoComplete="new-password"
-              className="w-full"
-            />
-          </div>
-          <div className="flex flex-wrap gap-2">
-          <Button type="submit" disabled={savingPassword || !passwordInput.trim()}>
-            {savingPassword ? 'Сохраняю…' : 'Сохранить пароль'}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={!hasPassword || copyingPassword}
-            onClick={copyPassword}
-            title={
-              hasPassword
-                ? 'Скопировать общий пароль аккаунтов в буфер'
-                : 'Сначала сохраните пароль'
-            }
-          >
-            {copyingPassword ? (
-              <>
-                <Loader2
-                  className="animate-spin motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-                Копирую…
-              </>
-            ) : (
-              'Скопировать пароль'
+              <p className="mt-1 text-sm text-muted-foreground">в зашифрованном виде.</p>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!hasPassword || copyingPassword}
+                onClick={copyPassword}
+                title={
+                  hasPassword
+                    ? 'Скопировать общий пароль аккаунтов в буфер'
+                    : 'Сначала задайте пароль'
+                }
+              >
+                {copyingPassword ? (
+                  <>
+                    <Loader2
+                      className="animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                    Копирую…
+                  </>
+                ) : (
+                  'Скопировать пароль'
+                )}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={savingPassword}
+                onClick={togglePasswordForm}
+              >
+                {passwordEditing ? 'Скрыть' : hasPassword ? 'Изменить пароль' : 'Задать пароль'}
+              </Button>
+            </div>
+            {passwordEditing && (
+              <form onSubmit={savePassword} autoComplete="off" className="mt-3 flex flex-col gap-3">
+                <div className="grid gap-2">
+                  <Label htmlFor="tokenharbor-password">Пароль</Label>
+                  <Input
+                    id="tokenharbor-password"
+                    type="password"
+                    value={passwordInput}
+                    onChange={(event) => setPasswordInput(event.target.value)}
+                    placeholder={
+                      hasPassword ? 'Введите новый пароль, чтобы заменить' : 'Введите общий пароль'
+                    }
+                    autoComplete="new-password"
+                    className="w-full"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button type="submit" disabled={savingPassword || !passwordInput.trim()}>
+                    {savingPassword ? 'Сохраняю…' : 'Сохранить пароль'}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={savingPassword}
+                    onClick={closePasswordForm}
+                  >
+                    Отмена
+                  </Button>
+                </div>
+              </form>
             )}
-          </Button>
-          </div>
-        </form>
-        <p className="mt-2 text-xs text-muted-foreground">
-          {hasPassword
-            ? 'Пароль сохранён. Кнопка «Скопировать пароль» отдаёт его в буфер.'
-            : 'Пароль ещё не задан.'}
-        </p>
           </section>
 
           <section className="rounded-lg border p-4">
@@ -757,27 +777,11 @@ export function TokenHarborPanel({
 
         <div className="order-2 flex min-w-0 flex-col gap-6 lg:order-1">
           <section className="flex flex-col gap-3">
-        <div>
-          <h2 className="text-lg font-semibold">Аккаунты</h2>
-          <p className="text-sm text-muted-foreground">
-            «Скопировать ключ» доступна всегда: первое копирование запускает окно 7
-            суток + 1 час, повторное — продолжает его. «Освободить» снимает
-            занятость для других проектов, но окно не сбрасывает. Остаток
-            бесплатного лимита TokenHarbor: фоновая автопроверка раз в 5 минут
-            проверяет по одному аккаунту за тик — только активированные не старше
-            2 часов и с остатком лимита. Кнопка «Проверить» проверяет выбранный
-            аккаунт в любой момент. После проверки страница обновляется; она также
-            сама перечитывает данные раз в минуту.
-          </p>
-        </div>
+        <h2 className="text-lg font-semibold">Аккаунты</h2>
 
         <p className="text-sm tabular-nums text-muted-foreground">
           Всего аккаунтов: {effectiveAccounts.length} · в окне: {inWindowCount} · с
           остатком: {withRemainingCount}
-        </p>
-        <p className="text-xs text-muted-foreground">
-          Сверху — активированные аккаунты, свежие по времени активации выше; затем
-          свободные с остатком лимита; исчерпанные — внизу.
         </p>
 
         {lastTaken?.usedAt && (
