@@ -1,0 +1,125 @@
+name: Prod probe (read-only)
+
+# ЧТО ЭТО. Единственный путь снять данные с боевой БД, когда до неё не доходит ssh
+# с машины агента: воркфлоу гоняет ОДИН файл из scripts/probes/ по ssh ключом
+# деплоя и печатает stdout.
+#
+# ЗАЧЕМ ИМЕННО ОН. Прямая проба с машины владельца не работает: алиас `karman`
+# указывает на старый бокс, на новом порт отвечает без SSH-баннера (известная
+# грабля dev-машины). Из CI тот же порт ходит — деплой 28.12 был зелёным. Читать
+# боевые данные нужно регулярно: сводки brain (Q4-ревизия доступов), признаки
+# программ (аудит, размер БД, личности ЕСА).
+#
+# ГРАНИЦЫ (та же логика, что у apply-migration.yml):
+#   - только `workflow_dispatch`, только из main — произвольных веток нет;
+#   - только файл из scripts/probes/ по имени: `^[a-z0-9][a-z0-9-]*\.sql$`;
+#   - произвольного SQL нет: скрипт scripts/prod_probe.sh проверяет, что каждое
+#     предложение — SELECT/WITH и слов записи нет, а сессия psql открыта с
+#     PGOPTIONS='-c default_transaction_read_only=on' (база отвергает запись сама);
+#   - деплоя тут нет, миграций тут нет, записи в БД нет;
+#   - координаты боевой машины в лог не печатаются (D-038): stderr ssh гасится,
+#     диагностика едет в stdout через `exec 2>&1` внутри удалённого шага.
+#
+# ЗАПУСК:
+#   gh workflow run prod-probe.yml --ref main -f probe=q4-secrets-audit.sql
+
+on:
+  workflow_dispatch:
+    inputs:
+      probe:
+        description: 'Файл из scripts/probes/ (например q4-secrets-audit.sql)'
+        type: string
+        required: true
+        default: 'q4-secrets-audit.sql'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+      DEPLOY_SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
+      DEPLOY_SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
+      DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+      DEPLOY_SSH_PORT: ${{ vars.DEPLOY_SSH_PORT }}
+    steps:
+      # Экшены запинены по SHA коммита, а не по тегу (C3, аудит #057) — как в
+      # apply-migration.yml и deploy-prod.yml.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Ref guard
+        run: |
+          set -e
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Проба гоняется только из main (сейчас $GITHUB_REF)."
+            exit 1
+          fi
+          PROBE="${{ inputs.probe }}"
+          if ! printf '%s' "$PROBE" | grep -qE '^[a-z0-9][a-z0-9-]*\.sql$'; then
+            echo "::error::Имя пробы должно быть вида q4-secrets-audit.sql"
+            exit 1
+          fi
+          if [ ! -f "scripts/probes/$PROBE" ]; then
+            echo "::error::Нет файла scripts/probes/$PROBE в main"
+            exit 1
+          fi
+          echo "проба: scripts/probes/$PROBE"
+
+      # Setup SSH — копия шага из apply-migration.yml: тот же ключ и тот же запиненный
+      # known_hosts. Правку сюда повторить и там.
+      - name: Setup SSH
+        run: |
+          set -e
+          MISSING=""
+          [ -z "$SSH_PRIVATE_KEY" ] && MISSING="$MISSING secrets.SSH_PRIVATE_KEY"
+          [ -z "$DEPLOY_SSH_HOST" ] && MISSING="$MISSING secrets.DEPLOY_SSH_HOST"
+          [ -z "$DEPLOY_SSH_PORT" ] && MISSING="$MISSING vars.DEPLOY_SSH_PORT"
+          [ -z "$DEPLOY_SSH_USER" ] && MISSING="$MISSING secrets.DEPLOY_SSH_USER"
+          [ -z "$DEPLOY_SSH_KNOWN_HOSTS" ] && MISSING="$MISSING secrets.DEPLOY_SSH_KNOWN_HOSTS"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Не заданы:$MISSING"
+            exit 1
+          fi
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519_karman_ci
+          chmod 600 ~/.ssh/id_ed25519_karman_ci
+          # Ключ хоста ПИНУЕТСЯ, а не добывается ssh-keyscan'ом на месте.
+          echo "$DEPLOY_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CFG
+          Host karman
+            HostName $DEPLOY_SSH_HOST
+            Port $DEPLOY_SSH_PORT
+            User $DEPLOY_SSH_USER
+            IdentityFile ~/.ssh/id_ed25519_karman_ci
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 30
+            ConnectTimeout 30
+            ConnectionAttempts 2
+          CFG
+          chmod 600 ~/.ssh/config
+
+      - name: Read-only probe
+        run: |
+          set -e
+          # Файл пробы и помощник подключения едут на бокс рядом: prod_probe.sh
+          # ищет pg-connect.sh в своём каталоге (тот же приём, что у
+          # scripts/migration_journal.sh).
+          scp -q "scripts/probes/${{ inputs.probe }}" karman:/tmp/karman-probe.sql
+          scp -q scripts/prod_probe.sh scripts/pg-connect.sh karman:/tmp/
+          # stderr ssh НЕ печатаем: при обрыве связи ssh печатает хост и порт
+          # отдельными словами, а это координаты боевой машины (D-038).
+          # Диагностика удалённого шага едет в stdout (в нём `exec 2>&1`).
+          ssh karman 'bash -s' 2>/dev/null <<'REMOTE'
+          set -euo pipefail
+          exec 2>&1
+          bash /tmp/prod_probe.sh /tmp/karman-probe.sql
+          rm -f /tmp/karman-probe.sql /tmp/prod_probe.sh /tmp/pg-connect.sh
+          REMOTE
