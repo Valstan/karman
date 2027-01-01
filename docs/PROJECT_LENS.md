@@ -445,6 +445,13 @@ shadcn/ui**, **Drizzle ORM** поверх **PostgreSQL**, **Zod** на всех 
   склейка пар промтов, рендер юнитов. В `scripts/tests/` — харнессы гейтов; симлинк для
   них создаёт `scripts/tests/make_symlink.mjs` (на виндовой машине `ln -s` делает КОПИЮ,
   а не симлинк, и гейт проверял не то).
+- **Чтение боевой БД без ssh с машины агента** — `scripts/prod_probe.sh` + SQL-файлы в
+  `scripts/probes/` (сейчас — `scripts/probes/q4-secrets-audit.sql`), гоняются воркфлоу
+  `.github/workflows/prod-probe.yml` (`workflow_dispatch`, только из `main`): ключ деплоя у
+  CI есть, а с машины владельца до боевой БД ssh не доходит. **Только чтение в два слоя:**
+  каждое предложение — `SELECT`/`WITH` (слов записи нет), и сессия `psql` открыта с
+  `PGOPTIONS='-c default_transaction_read_only=on'` — база отвергает запись сама. Пароль
+  роли — в `.pgpass`, не в `argv` (тот же приём, что в `scripts/pg-connect.sh`).
 - `.claude/commands/start.md`, `.claude/commands/close_session.md` — исполняемые памятки:
   открыть сессию и закрыть её.
 
