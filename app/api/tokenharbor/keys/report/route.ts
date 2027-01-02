@@ -15,6 +15,10 @@ export const dynamic = 'force-dynamic';
  * Тело (Zod): { account_id?: positive int, key?: string, outcome: 'exhausted' |
  * 'invalid' | 'released' | 'rate_limited', reset_at?: ISO datetime }. Нужен
  * хотя бы один из account_id/key: сторож DSH знает ключ, а не id аккаунта.
+ * `reset_at` — время реального сброса бесплатного лимита у вендора (если
+ * потребитель его знает): KARMAN пишет его в `allowance_reset_at`, и после
+ * сброса аккаунт перестаёт считаться исчерпанным, а обход остатка снова берёт
+ * его. Без этого поля сбросом считается конец окна KARMAN (7 суток).
  * `rate_limited` отпускает аккаунт и ставит used_at=сейчас (2 часа не берём),
  * не помечая недельный лимит исчерпанным. Заголовок X-TokenHarbor-Project —
  * имя потребителя для аудита.
@@ -48,6 +52,7 @@ export async function POST(req: Request) {
     accountId: parsed.data.account_id,
     key: parsed.data.key,
     outcome: parsed.data.outcome,
+    resetAt: parsed.data.reset_at,
     project,
   });
   if ('error' in result) {
