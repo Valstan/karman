@@ -1074,6 +1074,8 @@ export async function reportTokenHarborKeyForConsumer(
     accountId?: number;
     key?: string;
     outcome: TokenHarborReportOutcome;
+    /** Время сброса лимита у вендора, если потребитель его назвал (ISO). */
+    resetAt?: string | null;
     project?: string | null;
     now?: Date;
   },
@@ -1091,6 +1093,7 @@ export async function reportTokenHarborKeyForConsumer(
     accountId: input.accountId,
     key: input.key,
     outcome: input.outcome,
+    resetAt: input.resetAt,
     consumer,
     now: input.now,
   });
@@ -1143,6 +1146,19 @@ async function findTokenHarborAccountIdByKey(
   return null;
 }
 
+/**
+ * Время сброса лимита, названное потребителем доклада.
+ *
+ * Принимаем только настоящую дату: мусор в поле не должен становиться
+ * «сбросом» в БД. Дата нормализуется в ISO — сравнения идут по одному формату.
+ */
+function tokenHarborReportedResetAt(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const ms = new Date(value).getTime();
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
+}
+
 /** Ядро доклада о ключе без разбора токена (для тестов и машинного роута). */
 export async function reportTokenHarborKeyForOwner(
   owner: SessionUser,
@@ -1150,6 +1166,17 @@ export async function reportTokenHarborKeyForOwner(
     accountId?: number;
     key?: string;
     outcome: TokenHarborReportOutcome;
+    /**
+     * Время сброса лимита у вендора, если потребитель его назвал (ISO).
+     *
+     * Это ВТОРОЕ время, не занятость: по умолчанию «лимит исчерпан» мы
+     * приравнивали к концу нашего окна (7 суток) — то есть аккаунт мог лежать
+     * мёртвым заметно дольше реального сброса. Названный потребителем сброс
+     * пишется в `allowance_reset_at`: после него исчерпание перестаёт считаться
+     * (правило «reset_at прошёл — старые данные не считаются исчерпанием»), и
+     * обход снова берёт аккаунт.
+     */
+    resetAt?: string | null;
     consumer: string;
     now?: Date;
   },
@@ -1201,6 +1228,10 @@ export async function reportTokenHarborKeyForOwner(
     const windowEndsAt = windowActive
       ? existingWindowEnd!
       : tokenHarborAvailableAt(nowIso);
+    // Сброс лимита, названный потребителем: он знает время реального обновления
+    // бесплатного лимита у вендора. Без него мы считаем сбросом конец своего
+    // окна — и тогда исчерпанный аккаунт лежит мёртвым дольше нужного.
+    const reportedResetAt = tokenHarborReportedResetAt(input.resetAt);
     const [blocked] = await db
       .update(tokenHarborAccount)
       .set(
@@ -1212,7 +1243,7 @@ export async function reportTokenHarborKeyForOwner(
               windowEndsAt,
               allowanceUsedPct: 100,
               allowanceExhausted: true,
-              allowanceResetAt: windowEndsAt,
+              allowanceResetAt: reportedResetAt ?? windowEndsAt,
               allowanceCheckedAt: nowIso,
               allowanceError: null,
               allowanceErrorAt: null,
